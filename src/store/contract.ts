@@ -327,11 +327,12 @@ export interface GroupListQuery {
   limit?: number;
 }
 
-/** An event name with its volume (pickers). */
+/** An event name with its volume (pickers). See `EventStore.eventNames` for precision. */
 export interface EventNameStat {
   event: string;
   type: EventType;
   count: number;
+  /** Epoch ms; for activity names with rollups, the UTC start of the last day seen. */
   lastSeen: number;
 }
 
@@ -390,7 +391,14 @@ export interface EventStore {
   trends(query: TrendsQuery): Promise<TrendsResult>;
   funnel(query: FunnelQuery): Promise<FunnelResult>;
   retention(query: RetentionQuery): Promise<RetentionResult>;
-  /** Event names seen in the project, by count desc. */
+  /**
+   * Event names seen in the project (non-bot), by count desc then name. Never a full scan:
+   * activity names (track / page / screen) come from the daily rollups — `count` is exact and
+   * `lastSeen` is the UTC start of the last day seen (approximate per day); `$identify` /
+   * `$group` / `$alias` (and every name when the store keeps no rollups) are counted over the
+   * 90 days up to the project's latest event, with an exact `lastSeen` (names older than that
+   * window are absent).
+   */
   eventNames(project: string): Promise<EventNameStat[]>;
   /**
    * Bare top-level keys of `properties` (`"plan"`, not `"properties.plan"`) over the latest 1000

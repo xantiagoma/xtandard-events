@@ -26,6 +26,7 @@ import {
   DEFAULT_CAPABILITIES,
   OTHER_VALUE,
   type EventStore,
+  type EventNameStat,
   type EventStoreCapabilities,
   type FunnelLine,
   type Group,
@@ -33,7 +34,15 @@ import {
   type Person,
   type TrendsLine,
 } from "../contract.ts";
-import { canUseRollups, newPersonId, PROPERTY_KEY_SAMPLE } from "../shared.ts";
+import {
+  activityTypeOf,
+  canUseRollups,
+  compareEventNames,
+  EVENT_NAME_WINDOW_MS,
+  newPersonId,
+  NON_ACTIVITY_EVENTS,
+  PROPERTY_KEY_SAMPLE,
+} from "../shared.ts";
 import {
   breakdownExpr,
   bucketExpr,
@@ -100,6 +109,7 @@ const toEvent = (r: Row): StoredEvent => ({
 });
 
 const ACTIVITY_SQL = sql.raw(`(${ACTIVITY_TYPES.map((t) => `'${t}'`).join(", ")})`);
+const BOOKKEEPING_SQL = sql.raw(`(${NON_ACTIVITY_EVENTS.map((e) => `'${e}'`).join(", ")})`);
 
 const list = (values: readonly unknown[]): SQL =>
   sql.join(
@@ -774,17 +784,41 @@ SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, (rt.t - c.cs) /
     },
 
     async eventNames(project) {
-      const rows = await exec.all(
-        sql`SELECT e.event, e."type", COUNT(*) AS n, MAX(e."timestamp") AS last_seen FROM ${T.events} e WHERE e.project = ${project} AND ${notBot} GROUP BY e.event, e."type"`,
+      const out: EventNameStat[] = [];
+      if (capabilities.rollups) {
+        const rows = await exec.all(
+          sql`SELECT r.event, SUM(r.count) AS n, MAX(r.day) AS last_day FROM ${T.rollups} r WHERE r.project = ${project} AND r.count > 0 GROUP BY r.event`,
+        );
+        for (const r of rows) {
+          const event = String(r.event);
+          out.push({
+            event,
+            type: activityTypeOf(event),
+            count: num(r.n),
+            lastSeen: num(r.last_day),
+          });
+        }
+      }
+      // The bounded scan: the window up to the latest non-bot event (one index lookup).
+      const [latest] = await exec.all(
+        sql`SELECT MAX(e."timestamp") AS mx FROM ${T.events} e WHERE e.project = ${project} AND ${notBot}`,
       );
-      return rows
-        .map((r) => ({
-          event: String(r.event),
-          type: r.type as EventType,
-          count: num(r.n),
-          lastSeen: num(r.last_seen),
-        }))
-        .sort((a, b) => b.count - a.count || cmpStr(a.event, b.event) || cmpStr(a.type, b.type));
+      if (latest?.mx !== null && latest?.mx !== undefined) {
+        const since = num(latest.mx) - EVENT_NAME_WINDOW_MS;
+        const names = capabilities.rollups ? sql` AND e.event IN ${BOOKKEEPING_SQL}` : sql``;
+        const rows = await exec.all(
+          sql`SELECT e.event, e."type", COUNT(*) AS n, MAX(e."timestamp") AS last_seen FROM ${T.events} e WHERE e.project = ${project}${names} AND e."timestamp" >= ${since} AND ${notBot} GROUP BY e.event, e."type"`,
+        );
+        for (const r of rows) {
+          out.push({
+            event: String(r.event),
+            type: r.type as EventType,
+            count: num(r.n),
+            lastSeen: num(r.last_seen),
+          });
+        }
+      }
+      return out.sort(compareEventNames);
     },
 
     async propertyKeys(project, event) {

@@ -258,6 +258,7 @@ export interface Events<C extends Catalog | undefined = undefined> {
     retention(q: RetentionQuery): Promise<RetentionResult>;
     /** Event list / live stream / timelines. */
     events(q: EventListQuery): Promise<Page<StoredEvent>>;
+    /** Event names by volume (see `EventStore.eventNames`); cached per project for 10 s. */
     eventNames(project: string): Promise<EventNameStat[]>;
     propertyKeys(project: string, event?: string): Promise<string[]>;
   };
@@ -319,6 +320,9 @@ export function toNdjson(
   });
 }
 
+/** How long `query.eventNames()` answers from a per-project cache (ms). */
+export const EVENT_NAMES_TTL_MS = 10_000;
+
 let warnedMemoryStorage = false;
 
 /** Create the events engine. */
@@ -375,6 +379,8 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
     afterMerge: (e) => after({ type: "person.merge", ...e, at: at() }),
     mergeRefused: (e) => after({ type: "person.merge_refused", ...e, at: at() }),
   });
+
+  const eventNameCache = new Map<string, { at: number; value: EventNameStat[] }>();
 
   const requireCapability = (flag: keyof EventStoreCapabilities, what: string) => {
     if (!store.capabilities[flag]) throw new UnsupportedError(`This event store has no ${what}`);
@@ -680,7 +686,12 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
       },
       async eventNames(project) {
         await registry.require(project);
-        return store.eventNames(project);
+        // Pickers and widgets ask often (any viewer can); a short per-project cache bounds it.
+        const hit = eventNameCache.get(project);
+        if (hit && now() - hit.at < EVENT_NAMES_TTL_MS) return hit.value.map((x) => ({ ...x }));
+        const value = await store.eventNames(project);
+        eventNameCache.set(project, { at: now(), value });
+        return value.map((x) => ({ ...x }));
       },
       async propertyKeys(project, event) {
         await registry.require(project);
@@ -706,6 +717,7 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         const result = await identity.serialize(project, () =>
           store.deletePerson(project, personId),
         );
+        eventNameCache.delete(project);
         await after({ type: "person.delete", project, personId, result, actor, at: at() });
         return result;
       },
@@ -771,6 +783,7 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         }
         await before({ type: "project.delete", project, actor });
         await identity.serialize(id, () => store.deleteProject(id));
+        eventNameCache.delete(id);
         if (project.createdAt !== new Date(0).toISOString()) await registry.delete(id);
         await after({ type: "project.delete", project, actor, at: at() });
       },

@@ -5,7 +5,7 @@
  */
 
 import { createIdGenerator } from "@xtandard/kit/util";
-import { SPECIAL_EVENTS } from "../schema.ts";
+import { SPECIAL_EVENTS, type EventType } from "../schema.ts";
 import { DAY_MS } from "../reports/time.ts";
 import { ANY_EVENT, type NormalizedTrends } from "../reports/validate.ts";
 
@@ -13,7 +13,7 @@ import { ANY_EVENT, type NormalizedTrends } from "../reports/validate.ts";
 export const PROPERTY_KEY_SAMPLE = 1000;
 
 /** Event names that never reach the rollups (identify / group / alias bookkeeping). */
-const NON_ACTIVITY_EVENTS: readonly string[] = [
+export const NON_ACTIVITY_EVENTS: readonly string[] = [
   SPECIAL_EVENTS.identify,
   SPECIAL_EVENTS.group,
   SPECIAL_EVENTS.alias,
@@ -42,3 +42,22 @@ const ids = createIdGenerator({ format: "ulid", prefixes: ["prs"] });
 
 /** A new person id: `prs_` + a ULID (the kit's id generator; sorts by creation time). */
 export const newPersonId = (): string => ids.newId("prs");
+
+/**
+ * How far back `eventNames()` scans the events table: the 90 days up to the project's latest
+ * non-bot event (bookkeeping names, and every name when the store keeps no rollups).
+ */
+export const EVENT_NAME_WINDOW_MS = 90 * DAY_MS;
+
+/** The call type of an activity event name as the rollups store it (`$page`, `$screen`, else track). */
+export const activityTypeOf = (event: string): EventType =>
+  event === SPECIAL_EVENTS.page ? "page" : event === SPECIAL_EVENTS.screen ? "screen" : "track";
+
+/** `eventNames()` order: count desc, then event and type by code point. */
+export function compareEventNames(
+  a: { event: string; type: string; count: number },
+  b: { event: string; type: string; count: number },
+): number {
+  const cmp = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
+  return b.count - a.count || cmp(a.event, b.event) || cmp(a.type, b.type);
+}

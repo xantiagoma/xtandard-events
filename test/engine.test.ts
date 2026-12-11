@@ -672,7 +672,7 @@ describe("queries", () => {
   });
 
   test("event names, property keys, lists, export and NDJSON", async () => {
-    const { events } = setup();
+    const { events, advance } = setup();
     await events.track({ anonymousId: "a", event: "A", properties: { k: 1 } });
     await events.group({ anonymousId: "a", groupId: "g1" });
     expect((await events.query.eventNames("default")).map((e) => e.event).sort()).toEqual([
@@ -680,13 +680,18 @@ describe("queries", () => {
       "A",
     ]);
     expect(await events.query.propertyKeys("default", "A")).toContain("k");
+    // eventNames is cached per project for 10 s (engine clock).
+    await events.track({ anonymousId: "a", event: "B" });
+    expect((await events.query.eventNames("default")).map((e) => e.event)).not.toContain("B");
+    advance(10_000);
+    expect((await events.query.eventNames("default")).map((e) => e.event)).toContain("B");
     expect((await events.persons.list({ project: "default" })).items).toHaveLength(1);
     expect((await events.groups.list({ project: "default" })).items.map((g) => g.id)).toEqual([
       "g1",
     ]);
     const exported: string[] = [];
     for await (const e of events.export({ project: "default" })) exported.push(e.event);
-    expect(exported).toEqual(["A", "$group"]);
+    expect(exported).toEqual(["A", "$group", "B"]);
     expect(() => events.export({ project: "" })).toThrow(/project/);
 
     const text = await new Response(toNdjson(events.export({ project: "default" }))).text();
@@ -695,7 +700,7 @@ describe("queries", () => {
         .trim()
         .split("\n")
         .map((l) => JSON.parse(l).event),
-    ).toEqual(["A", "$group"]);
+    ).toEqual(["A", "$group", "B"]);
     expect(await new Response(toNdjson([{ a: 1 }, { b: 2 }])).text()).toBe('{"a":1}\n{"b":2}\n');
   });
 });

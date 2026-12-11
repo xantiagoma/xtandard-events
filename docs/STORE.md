@@ -60,6 +60,10 @@ text in PLAN.md "Report semantics" and ADR 0005):
 - **Rollup fast path.** `daily_rollups` (written in the insert transaction, decremented by
   `deletePerson`) answer trends when every series is a plain `total` without `where`, there is no
   breakdown, and `from` / `to` are UTC midnights. `fromRollups: true` says so.
+- **Event names** (`eventNames`, the pickers) never scan the whole table: activity names come from
+  `daily_rollups` (exact `count`, `lastSeen` = UTC start of the last day seen); `$identify` /
+  `$group` / `$alias` — and every name when rollups are off — are counted over the 90 days up to
+  the project's latest event (exact `lastSeen`). The engine caches the answer per project for 10 s.
 
 ### Filters and fields
 

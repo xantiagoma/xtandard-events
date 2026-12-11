@@ -525,21 +525,54 @@ export function runEventStoreConformance(
     describe("pickers", () => {
       test("eventNames by count, lastSeen; propertyKeys sorted", async (s) => {
         const p = freshProject("pick");
+        const D = 86_400_000;
         await s.insertEvents([
           makeEvent(p, { event: "A", timestamp: 10, properties: { x: 1, b: 2 } }),
           makeEvent(p, { event: "B", timestamp: 30, properties: { y: 1 } }),
-          makeEvent(p, { event: "A", timestamp: 20, properties: { a: 1 } }),
+          makeEvent(p, { event: "A", timestamp: D + 20, properties: { a: 1 } }),
           makeEvent(p, { event: "$page", type: "page", timestamp: 5, properties: { path: "/" } }),
-          makeEvent(p, { event: "A", timestamp: 99, properties: { botonly: 1 }, bot: true }),
+          makeEvent(p, { event: "A", timestamp: 2 * D, properties: { botonly: 1 }, bot: true }),
         ]);
+        // Activity names come from the daily rollups (lastSeen: the UTC day start); without
+        // rollups, from the 90 days up to the latest event.
         expect(await s.eventNames(p)).toEqual([
-          { event: "A", type: "track", count: 2, lastSeen: 20 },
-          { event: "$page", type: "page", count: 1, lastSeen: 5 },
-          { event: "B", type: "track", count: 1, lastSeen: 30 },
+          { event: "A", type: "track", count: 2, lastSeen: s.capabilities.rollups ? D : D + 20 },
+          { event: "$page", type: "page", count: 1, lastSeen: s.capabilities.rollups ? 0 : 5 },
+          { event: "B", type: "track", count: 1, lastSeen: s.capabilities.rollups ? 0 : 30 },
         ]);
         expect(await s.propertyKeys(p)).toEqual(["a", "b", "path", "x", "y"]);
         expect(await s.propertyKeys(p, "A")).toEqual(["a", "b", "x"]);
         expect(await s.eventNames(freshProject("pick"))).toEqual([]);
+      });
+    });
+
+    describe("pickers (bounded)", () => {
+      test("eventNames: bookkeeping names over the 90 days up to the latest event; never a full scan", async (s) => {
+        const p = freshProject("pick90");
+        const D = 86_400_000;
+        const identify = { type: "identify" as const, event: "$identify" };
+        await s.insertEvents([
+          makeEvent(p, { event: "A", timestamp: 10 }),
+          makeEvent(p, { ...identify, timestamp: 1 }), // outside the window
+          makeEvent(p, { ...identify, timestamp: 50 * D }),
+          makeEvent(p, { ...identify, timestamp: 100 * D + 7 }), // the latest non-bot event
+          makeEvent(p, { type: "group", event: "$group", timestamp: 60 * D }),
+          makeEvent(p, { event: "C", timestamp: 99 * D + 3 }),
+          makeEvent(p, { ...identify, timestamp: 200 * D, bot: true }), // bots never count
+        ]);
+        const names = await s.eventNames(p);
+        const expected = [
+          { event: "$identify", type: "identify", count: 2, lastSeen: 100 * D + 7 },
+          { event: "$group", type: "group", count: 1, lastSeen: 60 * D },
+          ...(s.capabilities.rollups ? [{ event: "A", type: "track", count: 1, lastSeen: 0 }] : []),
+          {
+            event: "C",
+            type: "track",
+            count: 1,
+            lastSeen: s.capabilities.rollups ? 99 * D : 99 * D + 3,
+          },
+        ];
+        expect(names).toEqual(expected);
       });
     });
 

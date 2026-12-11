@@ -52,7 +52,15 @@ import {
   type TrendsQuery,
   type TrendsResult,
 } from "./contract.ts";
-import { canUseRollups, newPersonId, PROPERTY_KEY_SAMPLE } from "./shared.ts";
+import {
+  activityTypeOf,
+  canUseRollups,
+  compareEventNames,
+  EVENT_NAME_WINDOW_MS,
+  newPersonId,
+  NON_ACTIVITY_EVENTS,
+  PROPERTY_KEY_SAMPLE,
+} from "./shared.ts";
 
 /** Options for {@link createMemoryEventStore}. */
 export interface MemoryEventStoreOptions {
@@ -438,20 +446,34 @@ export function createMemoryEventStore(options: MemoryEventStoreOptions = {}): E
       const s = projects.get(project);
       if (!s) return [];
       const stats = new Map<string, EventNameStat>();
+      if (capabilities.rollups) {
+        for (const [key, count] of s.rollups) {
+          if (count <= 0) continue;
+          const sep = key.indexOf("\u0000");
+          const day = Number(key.slice(0, sep));
+          const event = key.slice(sep + 1);
+          const cur = stats.get(event);
+          if (cur) {
+            cur.count += count;
+            cur.lastSeen = Math.max(cur.lastSeen, day);
+          } else stats.set(event, { event, type: activityTypeOf(event), count, lastSeen: day });
+        }
+      }
+      // The bounded scan: the window up to the latest non-bot event.
+      let latest = -Infinity;
+      for (const e of s.events) if (!e.bot && e.timestamp > latest) latest = e.timestamp;
+      const since = latest - EVENT_NAME_WINDOW_MS;
       for (const e of s.events) {
-        if (e.bot) continue;
-        const key = `${e.type}\u0000${e.event}`;
+        if (e.bot || e.timestamp < since) continue;
+        if (capabilities.rollups && !NON_ACTIVITY_EVENTS.includes(e.event)) continue;
+        const key = `${e.type}\u0000${e.event}\u0000scan`;
         const cur = stats.get(key);
         if (cur) {
           cur.count++;
           cur.lastSeen = Math.max(cur.lastSeen, e.timestamp);
         } else stats.set(key, { event: e.event, type: e.type, count: 1, lastSeen: e.timestamp });
       }
-      return [...stats.values()].sort(
-        (a, b) =>
-          b.count - a.count ||
-          (a.event < b.event ? -1 : a.event > b.event ? 1 : a.type < b.type ? -1 : 1),
-      );
+      return [...stats.values()].sort(compareEventNames);
     },
 
     async propertyKeys(project, event) {
