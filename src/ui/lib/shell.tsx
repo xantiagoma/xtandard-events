@@ -12,6 +12,7 @@ import type { EventStoreCapabilities, PanelAction, PanelConfig, ViewerScope } fr
 export const MUTATING_ACTIONS: ReadonlySet<string> = new Set([
   "persons:write",
   "projects:write",
+  "projects:delete",
   "keys:write",
   "viewer-token:create",
 ]);

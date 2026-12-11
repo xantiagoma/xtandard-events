@@ -276,6 +276,7 @@ function ProjectDetail({ project }: { project: Project }) {
 function SettingsCard({ project }: { project: Project }) {
   const { can, go } = useShell();
   const editable = can("projects:write") && !project.static;
+  const deletable = can("projects:delete") && !project.static;
   const [name, setName] = React.useState(project.name);
   const [ipMode, setIpMode] = React.useState(project.ipMode);
   const [botMode, setBotMode] = React.useState(project.botMode);
@@ -312,7 +313,7 @@ function SettingsCard({ project }: { project: Project }) {
         project.static ? "Declared in code: change it in createEvents({ projects })." : undefined
       }
       actions={
-        editable ? (
+        deletable ? (
           <Button
             variant="danger"
             size="sm"

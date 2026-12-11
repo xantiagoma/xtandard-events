@@ -286,6 +286,7 @@ const COLLECTION: Record<EventsAction, EventsResource> = {
   "export:run": { type: "export" },
   "projects:read": { type: "project" },
   "projects:write": { type: "project" },
+  "projects:delete": { type: "project" },
   "keys:read": { type: "key" },
   "keys:write": { type: "key" },
   "viewer-token:create": { type: "viewer-token" },
@@ -495,7 +496,7 @@ const ROUTES: ApiRoute[] = [
     operationId: "deleteProject",
     summary: "Delete a project, its write keys and ALL its events and persons",
     tag: "projects",
-    action: "projects:write",
+    action: "projects:delete",
     resource: res("project"),
     response: { status: 204, description: "Deleted" },
     async handle(c) {

@@ -373,6 +373,42 @@ describe("query + admin API", () => {
     ).toBe(201);
   });
 
+  test("DELETE a project needs projects:delete, not projects:write", async () => {
+    const users = [
+      { username: "editor", password: "e", roles: ["editor"] },
+      { username: "admin", password: "a", roles: ["admin"] },
+    ];
+    const { handler, events } = setup({
+      auth: basicAuth({ users }),
+      authorization: rolesAuthorization({
+        policy: { admin: "*", editor: ["projects:read", "projects:write"] },
+      }),
+    });
+    await events.projects.create({ id: "doomed" });
+    const as = (u: string, p: string) => ({ authorization: `Basic ${btoa(`${u}:${p}`)}` });
+    const renamed = await handler.fetch(
+      req("/api/projects/doomed", {
+        method: "PATCH",
+        headers: as("editor", "e"),
+        json: { name: "Doomed" },
+      }),
+    );
+    expect(renamed.status).toBe(200);
+    const denied = await handler.fetch(
+      req("/api/projects/doomed", { method: "DELETE", headers: as("editor", "e") }),
+    );
+    expect(denied.status).toBe(403);
+    const editorConfig = await body<PanelConfig>(
+      await handler.fetch(req("/config", { headers: as("editor", "e") })),
+    );
+    expect(editorConfig.allowed).toContain("projects:write");
+    expect(editorConfig.allowed).not.toContain("projects:delete");
+    const deleted = await handler.fetch(
+      req("/api/projects/doomed", { method: "DELETE", headers: as("admin", "a") }),
+    );
+    expect(deleted.status).toBe(204);
+  });
+
   test("delegated auth + authorization see { type, project, id }", async () => {
     const seen: unknown[] = [];
     const { handler } = await seeded({

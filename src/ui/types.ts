@@ -59,6 +59,7 @@ export type PanelAction =
   | "export:run"
   | "projects:read"
   | "projects:write"
+  | "projects:delete"
   | "keys:read"
   | "keys:write"
   | "viewer-token:create"

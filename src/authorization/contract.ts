@@ -25,11 +25,18 @@ const ACTIONS = defineActions({
     "export:run",
     "projects:read",
     "projects:write",
+    "projects:delete",
     "keys:read",
     "keys:write",
     "viewer-token:create",
   ],
-  mutating: ["persons:write", "projects:write", "keys:write", "viewer-token:create"],
+  mutating: [
+    "persons:write",
+    "projects:write",
+    "projects:delete",
+    "keys:write",
+    "viewer-token:create",
+  ],
 });
 
 /** Every authorizable action of the API. */

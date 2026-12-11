@@ -94,7 +94,7 @@ Every `/api/*` route is authorized with an action and a resource `{ type, projec
 | `POST /api/projects`                        | `projects:write`      | `201` the project. Body `{ id, name?, ipMode?, botMode?, clientGroups? }`                    |
 | `GET /api/projects/:p`                      | `projects:read`       | The project                                                                                  |
 | `PATCH /api/projects/:p`                    | `projects:write`      | The project. Body `{ name?, ipMode?, botMode?, clientGroups? }`; declared ones → `423`       |
-| `DELETE /api/projects/:p`                   | `projects:write`      | `204`; its keys, events and persons are gone                                                 |
+| `DELETE /api/projects/:p`                   | `projects:delete`     | `204`; its keys, events and persons are gone                                                 |
 | `GET /api/projects/:p/keys`                 | `keys:read`           | `{ keys }` (revoked ones included, `revokedAt` set)                                          |
 | `POST /api/projects/:p/keys`                | `keys:write`          | `201` the `WriteKey` (with `key`). Body `{ label? }`                                         |
 | `DELETE /api/projects/:p/keys/:key`         | `keys:write`          | The revoked `WriteKey` (soft: kept, ingest with it → `401`)                                  |
