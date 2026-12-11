@@ -27,6 +27,7 @@ export default defineConfig(
       "src/entry-drizzle-pg.ts",
       "src/entry-drizzle-mysql.ts",
       "src/entry-drizzle-sqlite.ts",
+      "src/entry-react.ts",
     ],
     typecheck: true,
     coverage: {

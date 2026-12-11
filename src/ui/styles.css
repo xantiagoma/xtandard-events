@@ -1,0 +1,93 @@
+/*
+ * The admin shell's stylesheet. Tailwind, the `@theme` mapping, the base layer and the shared token
+ * set are `@xtandard/kit/ui`'s; it replaces `@import "tailwindcss"` (never import Tailwind twice).
+ * Below are the events brand tokens: the family's largely neutral palette with lime as the single
+ * accent — the deep lime (AA on white) in light mode, the bright lime on charcoal in dark — and a
+ * chart palette led by lime, then blue, amber, rose and violet.
+ */
+@import "@xtandard/kit/ui/styles.css";
+
+/* ── Light (default) ─────────────────────────────────────────────────────── */
+:root {
+  color-scheme: light;
+  --radius: 0.625rem;
+
+  --background: oklch(0.99 0.002 247);
+  --foreground: oklch(0.2 0.008 247);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.2 0.008 247);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.2 0.008 247);
+
+  --primary: oklch(0.2 0.008 247);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.965 0.003 247);
+  --secondary-foreground: oklch(0.22 0.008 247);
+  --muted: oklch(0.965 0.003 247);
+  --muted-foreground: oklch(0.5 0.012 247);
+
+  --accent: oklch(0.532 0.157 131.6); /* xe-lime-text #4D7C0F — AA on white */
+  --accent-foreground: oklch(0.99 0 0);
+
+  --success: oklch(0.52 0.13 160);
+  --warning: oklch(0.57 0.15 55);
+  --info: oklch(0.52 0.16 250);
+  --destructive: oklch(0.57 0.21 25);
+
+  --border: oklch(0.2 0.008 247 / 11%);
+  --input: oklch(0.2 0.008 247 / 14%);
+  --ring: oklch(0.648 0.2 131.7);
+
+  --chart-1: oklch(0.62 0.19 131.7); /* xe-lime-deep */
+  --chart-2: oklch(0.55 0.16 245);
+  --chart-3: oklch(0.7 0.15 70);
+  --chart-4: oklch(0.6 0.2 16);
+  --chart-5: oklch(0.56 0.17 300);
+  --chart-track: oklch(0.2 0.008 247 / 7%);
+
+  --shadow-sm: 0 1px 2px oklch(0.2 0.02 247 / 0.06);
+  --shadow-md: 0 2px 4px oklch(0.2 0.02 247 / 0.05), 0 8px 20px oklch(0.2 0.02 247 / 0.08);
+  --shadow-lg: 0 16px 40px oklch(0.2 0.02 247 / 0.16);
+}
+
+/* ── Dark ────────────────────────────────────────────────────────────────── */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --background: oklch(0.165 0.006 247); /* xe-ink */
+  --foreground: oklch(0.97 0 0);
+  --card: oklch(0.205 0.006 247);
+  --card-foreground: oklch(0.97 0 0);
+  --popover: oklch(0.225 0.006 247);
+  --popover-foreground: oklch(0.97 0 0);
+
+  --primary: oklch(0.97 0 0);
+  --primary-foreground: oklch(0.19 0.008 247);
+  --secondary: oklch(0.27 0.006 247);
+  --secondary-foreground: oklch(0.97 0 0);
+  --muted: oklch(0.27 0.006 247);
+  --muted-foreground: oklch(0.68 0.008 247);
+
+  --accent: oklch(0.86 0.21 128); /* xe-lime #A3E635 */
+  --accent-foreground: oklch(0.18 0.01 247);
+
+  --success: oklch(0.74 0.16 160);
+  --warning: oklch(0.8 0.15 75);
+  --info: oklch(0.7 0.14 245);
+  --destructive: oklch(0.66 0.2 25);
+
+  --border: oklch(1 0 0 / 11%);
+  --input: oklch(1 0 0 / 14%);
+  --ring: oklch(0.86 0.21 128);
+
+  --chart-1: oklch(0.86 0.21 128);
+  --chart-2: oklch(0.7 0.14 245);
+  --chart-3: oklch(0.8 0.15 75);
+  --chart-4: oklch(0.68 0.2 16);
+  --chart-5: oklch(0.72 0.15 300);
+  --chart-track: oklch(1 0 0 / 8%);
+
+  --shadow-sm: 0 1px 2px oklch(0 0 0 / 0.3);
+  --shadow-md: 0 2px 4px oklch(0 0 0 / 0.3), 0 10px 28px oklch(0 0 0 / 0.45);
+  --shadow-lg: 0 18px 48px oklch(0 0 0 / 0.55);
+}
