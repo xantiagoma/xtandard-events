@@ -73,8 +73,11 @@ const panel = eventsPanel({
   events,
   basePath: "/events",
   // the panel and /api need a login; ingest only needs a write key
-  auth: basicAuth({ users: [{ username: "admin", passwordHash: process.env.ADMIN_HASH! }] }),
-  authorization: rolesAuthorization({ admin: ["*"] }),
+  auth: basicAuth({
+    users: [{ username: "admin", passwordHash: process.env.ADMIN_HASH!, roles: ["admin"] }],
+  }),
+  authorization: rolesAuthorization(), // viewer / analyst / admin
+  viewer: { secret: process.env.EVENTS_VIEWER_SECRET! }, // accept widget tokens (step 7)
 });
 
 Bun.serve({ port: 3000, routes: { "/events": panel.fetch, "/events/*": panel.fetch } });
@@ -158,7 +161,6 @@ const token = await createViewerToken(process.env.EVENTS_VIEWER_SECRET!, {
   group: "acme", // the signed-in customer's account: only its events
   expiresIn: "1h",
 });
-// pass `viewer: { secret: process.env.EVENTS_VIEWER_SECRET! }` to eventsPanel() to accept it
 ```
 
 ```tsx
