@@ -1,0 +1,236 @@
+/**
+ * Report builder state ↔ API bodies: what the Insights / Funnels / Retention views keep in the URL,
+ * how untrusted URL state is normalized, and the request body each sends. Pure.
+ *
+ * @module
+ */
+
+import type { ColumnFilter } from "@xtandard/lib/filters";
+import type {
+  FunnelQuery,
+  Interval,
+  RetentionQuery,
+  TrendsQuery,
+  TrendsSeries,
+  Where,
+} from "../types.ts";
+import { normalizeRange, rangeBounds, type DateRange } from "./range.ts";
+
+/** A series' math as the builder shows it (`groups` = uniques of accounts). */
+export type MathKey = "total" | "uniques" | "groups" | "sum";
+
+/** One Insights series. */
+export interface SeriesState {
+  event: string;
+  math: MathKey;
+  /** For `sum`: a `properties.` path. */
+  property?: string;
+}
+
+/** The Insights builder. */
+export interface InsightsState {
+  series: SeriesState[];
+  interval: Interval;
+  /** Breakdown field; `""` for none. */
+  breakdown: string;
+  where: Where;
+  range: DateRange;
+  chart: "line" | "bar";
+}
+
+/** The Funnels builder. */
+export interface FunnelsState {
+  steps: string[];
+  /** Conversion window in ms. */
+  windowMs: number;
+  unit: "person" | "group";
+  breakdown: string;
+  where: Where;
+  range: DateRange;
+}
+
+/** The Retention builder. */
+export interface RetentionState {
+  /** `""` = first seen. */
+  startEvent: string;
+  returnEvent: string;
+  interval: Interval;
+  periods: number;
+  where: Where;
+  range: DateRange;
+}
+
+export const MATH_OPTIONS: { value: MathKey; label: string }[] = [
+  { value: "total", label: "Total events" },
+  { value: "uniques", label: "Unique people" },
+  { value: "groups", label: "Unique accounts" },
+  { value: "sum", label: "Sum of property" },
+];
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+export const WINDOW_OPTIONS: { value: number; label: string }[] = [
+  { value: HOUR, label: "1 hour" },
+  { value: DAY, label: "1 day" },
+  { value: 7 * DAY, label: "7 days" },
+  { value: 14 * DAY, label: "14 days" },
+  { value: 30 * DAY, label: "30 days" },
+  { value: 90 * DAY, label: "90 days" },
+];
+
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === "object" && !Array.isArray(v);
+const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
+
+/** Keep well-formed column filters only. */
+export function normalizeWhere(v: unknown): Where {
+  if (!Array.isArray(v)) return [];
+  return v.filter(
+    (f): f is ColumnFilter =>
+      isObj(f) &&
+      typeof f.field === "string" &&
+      isObj(f.filter) &&
+      typeof f.filter.kind === "string" &&
+      typeof f.filter.operator === "string",
+  );
+}
+
+const interval = (v: unknown): Interval => (v === "week" ? "week" : "day");
+
+/** Normalize Insights state from the URL. */
+export function normalizeInsights(raw: unknown, defaultEvent = "$any"): InsightsState {
+  const r = isObj(raw) ? raw : {};
+  const series = (Array.isArray(r.series) ? r.series : [])
+    .filter(isObj)
+    .slice(0, 5)
+    .map((s): SeriesState => {
+      const math = MATH_OPTIONS.some((m) => m.value === s.math) ? (s.math as MathKey) : "total";
+      return {
+        event: str(s.event, defaultEvent) || defaultEvent,
+        math,
+        ...(math === "sum" ? { property: str(s.property) } : {}),
+      };
+    });
+  return {
+    series: series.length ? series : [{ event: defaultEvent, math: "total" }],
+    interval: interval(r.interval),
+    breakdown: str(r.breakdown),
+    where: normalizeWhere(r.where),
+    range: normalizeRange(r.range),
+    chart: r.chart === "bar" ? "bar" : "line",
+  };
+}
+
+/** Normalize Funnels state from the URL. */
+export function normalizeFunnels(raw: unknown, maxSteps = 6): FunnelsState {
+  const r = isObj(raw) ? raw : {};
+  const steps = (Array.isArray(r.steps) ? r.steps : []).map((s) => str(s)).slice(0, maxSteps);
+  while (steps.length < 2) steps.push("");
+  const windowMs = WINDOW_OPTIONS.some((w) => w.value === r.windowMs)
+    ? (r.windowMs as number)
+    : 14 * DAY;
+  return {
+    steps,
+    windowMs,
+    unit: r.unit === "group" ? "group" : "person",
+    breakdown: str(r.breakdown),
+    where: normalizeWhere(r.where),
+    range: normalizeRange(r.range),
+  };
+}
+
+/** Normalize Retention state from the URL. */
+export function normalizeRetention(raw: unknown): RetentionState {
+  const r = isObj(raw) ? raw : {};
+  const periods =
+    typeof r.periods === "number" && Number.isInteger(r.periods)
+      ? Math.min(26, Math.max(1, r.periods))
+      : 8;
+  const iv = interval(r.interval ?? "week");
+  return {
+    startEvent: str(r.startEvent),
+    returnEvent: str(r.returnEvent, "$any") || "$any",
+    interval: iv,
+    periods,
+    where: normalizeWhere(r.where),
+    range: normalizeRange(r.range, { preset: iv === "week" ? "90d" : "30d" }),
+  };
+}
+
+/** The label of a series in results and the legend. */
+export function seriesLabel(s: SeriesState, eventLabel: (e: string) => string): string {
+  const ev = eventLabel(s.event);
+  switch (s.math) {
+    case "uniques":
+      return `${ev} · people`;
+    case "groups":
+      return `${ev} · accounts`;
+    case "sum":
+      return `${ev} · sum of ${s.property || "?"}`;
+    default:
+      return ev;
+  }
+}
+
+/** The `POST trends` body; `null` while a series is incomplete. */
+export function trendsBody(
+  state: InsightsState,
+  eventLabel: (e: string) => string,
+  now?: number,
+): Omit<TrendsQuery, "project"> | null {
+  const series: TrendsSeries[] = [];
+  for (const s of state.series) {
+    if (!s.event) return null;
+    if (s.math === "sum" && !s.property) return null;
+    series.push({
+      event: s.event,
+      math: s.math === "groups" ? "uniques" : s.math,
+      ...(s.math === "groups" ? { unit: "group" as const } : {}),
+      ...(s.math === "sum"
+        ? {
+            property: s.property!.startsWith("properties.")
+              ? s.property!
+              : `properties.${s.property}`,
+          }
+        : {}),
+      label: seriesLabel(s, eventLabel),
+    });
+  }
+  return {
+    ...rangeBounds(state.range, now),
+    interval: state.interval,
+    series,
+    ...(state.breakdown.trim() ? { breakdown: { field: state.breakdown.trim() } } : {}),
+    ...(state.where.length ? { where: state.where } : {}),
+  };
+}
+
+/** The `POST funnel` body; `null` while fewer than two steps are picked. */
+export function funnelBody(state: FunnelsState, now?: number): Omit<FunnelQuery, "project"> | null {
+  const steps = state.steps.filter(Boolean);
+  if (steps.length < 2) return null;
+  return {
+    ...rangeBounds(state.range, now),
+    steps: steps.map((event) => ({ event })),
+    windowMs: state.windowMs,
+    unit: state.unit,
+    ...(state.breakdown.trim() ? { breakdown: { field: state.breakdown.trim() } } : {}),
+    ...(state.where.length ? { where: state.where } : {}),
+  };
+}
+
+/** The `POST retention` body. */
+export function retentionBody(
+  state: RetentionState,
+  now?: number,
+): Omit<RetentionQuery, "project"> {
+  return {
+    ...rangeBounds(state.range, now),
+    interval: state.interval,
+    periods: state.periods,
+    returnEvent: state.returnEvent,
+    ...(state.startEvent ? { startEvent: state.startEvent } : {}),
+    ...(state.where.length ? { where: state.where } : {}),
+  };
+}
