@@ -116,11 +116,23 @@ export interface ProjectRegistry {
   require(id: string): Promise<Project>;
   /** Every project (static first, then stored, by id). */
   list(): Promise<Project[]>;
+  /** Validate a creation and build the project, without writing (throws like `create`). */
+  draftCreate(input: CreateProjectInput): Promise<Project>;
   create(input: CreateProjectInput): Promise<Project>;
+  /** Validate an update and build `[next, previous]`, without writing. */
+  draftUpdate(id: string, patch: UpdateProjectInput): Promise<[Project, Project]>;
   /** Returns `[next, previous]`. */
   update(id: string, patch: UpdateProjectInput): Promise<[Project, Project]>;
   /** Removes the project and its write keys; returns the removed project. */
   delete(id: string): Promise<Project>;
+  /** Validate and build a new write key, without writing. */
+  draftKey(project: string, input?: CreateWriteKeyInput): Promise<WriteKey>;
+  /** Store a key built by {@link ProjectRegistry.draftKey}. */
+  saveKey(key: WriteKey): Promise<void>;
+  /** A write key as stored (revoked included; static keys too), uncached; `null` if unknown. */
+  getKey(key: string): Promise<WriteKey | null>;
+  /** Whether a write key is declared in code. */
+  isStaticKey(key: string): boolean;
   /** Create a write key for a project. */
   createKey(project: string, input?: CreateWriteKeyInput): Promise<WriteKey>;
   /** A project's write keys (static and stored, revoked included), newest first. */
@@ -233,6 +245,12 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
     },
 
     async create(input) {
+      const project = await registry.draftCreate(input);
+      await storage.setItem(projectKey(project.id), project);
+      return project;
+    },
+
+    async draftCreate(input) {
       assertProjectId(input?.id);
       assertModes(input);
       assertMutable(input.id);
@@ -251,11 +269,16 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
         createdAt: at,
         updatedAt: at,
       };
-      await storage.setItem(projectKey(project.id), project);
       return project;
     },
 
     async update(id, patch) {
+      const [next, previous] = await registry.draftUpdate(id, patch);
+      await storage.setItem(projectKey(id), next);
+      return [next, previous];
+    },
+
+    async draftUpdate(id, patch) {
       assertMutable(id);
       assertModes(patch ?? {});
       const previous = await registry.require(id);
@@ -267,7 +290,6 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
         updatedAt: iso(),
       };
       if (previous.createdAt === EPOCH) next.createdAt = next.updatedAt;
-      await storage.setItem(projectKey(id), next);
       return [next, previous];
     },
 
@@ -284,6 +306,24 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
     },
 
     async createKey(project, input = {}) {
+      const key = await registry.draftKey(project, input);
+      await registry.saveKey(key);
+      return key;
+    },
+
+    async saveKey(key) {
+      await storage.setItem(writeKeyKey(key.key), key);
+      cache.delete(key.key);
+    },
+
+    isStaticKey: (key) => staticKeys.has(key),
+
+    async getKey(key) {
+      if (typeof key !== "string" || key.length === 0) return null;
+      return staticKeys.get(key) ?? ((await storage.getItem(writeKeyKey(key))) as WriteKey | null);
+    },
+
+    async draftKey(project, input = {}) {
       assertMutable(project);
       await registry.require(project);
       if (
@@ -301,8 +341,6 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
         createdAt: iso(),
         revokedAt: null,
       };
-      await storage.setItem(writeKeyKey(key.key), key);
-      cache.delete(key.key);
       return key;
     },
 

@@ -35,12 +35,7 @@ export interface IngestMeta {
 }
 
 /** Why a message was not stored. */
-export type IngestRejectionCode =
-  | "invalid"
-  | "too_large"
-  | "catalog_violation"
-  | "unknown_event"
-  | "duplicate_in_batch";
+export type IngestRejectionCode = "invalid" | "too_large" | "catalog_violation" | "unknown_event";
 
 /** One rejected message in an {@link IngestResult}. */
 export interface IngestRejection {
@@ -52,6 +47,8 @@ export interface IngestRejection {
   code: IngestRejectionCode;
   /** Human-readable reason. */
   reason: string;
+  /** `catalog_violation`: what the event's schema reported. */
+  issues?: { message: string; path?: string }[];
 }
 
 /** The outcome of `events.ingest()`. */
