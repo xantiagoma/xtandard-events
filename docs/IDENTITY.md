@@ -95,8 +95,10 @@ hooks (the audit bridge records them). Look a person up by any of its ids with
 
 ## Concurrency
 
-Within one process, identity steps are serialized **per project** with a small async mutex, so
-concurrent batches can't race a merge. Across processes, `ensurePerson` is an insert-if-absent on
+Within one process, identity steps and the insert of a batch's events are serialized **per
+project** with a small async mutex, together with merges, person erases and project deletes: a
+batch can't race a merge, and an erase can't slip between a batch's identity step and its insert
+(which would leave an event of the erased person behind). Across processes, `ensurePerson` is an insert-if-absent on
 the `(project, distinctId)` key and merges are idempotent re-points; last writer wins on traits.
 
 Identity runs before the events are inserted (each event's `groupId` depends on it), so a retried

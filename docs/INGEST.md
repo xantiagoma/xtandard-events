@@ -137,7 +137,7 @@ dropped under the default `botMode: "drop"`; the response is still `200`.
    are stored with `bot: true` and `context.bot = true`, skip identity, and no report counts them.
 7. **Geo, then IP.** The `geo` lookup runs on the raw IP, then the project's `ipMode` applies.
 8. **Hooks.** `before("ingest")` receives the prepared events (it may deny the batch).
-9. **Identity** (serialized per project) — [IDENTITY.md](./IDENTITY.md); it also sets each event's
+9. **Identity** (serialized per project, together with step 10) — [IDENTITY.md](./IDENTITY.md); it also sets each event's
    `groupId`.
 10. **Store.** `store.insertEvents` — idempotent by `(project, messageId)`; duplicates (also within
     one batch) are counted in `duplicates`, not stored twice. `after("ingest")` gets the stored

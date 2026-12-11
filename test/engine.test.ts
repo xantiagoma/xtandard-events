@@ -6,6 +6,8 @@ import type { AfterEvent, BeforeEvent, EventsHooks } from "../src/hooks/contract
 import { headerGeo } from "../src/ingest/geo.ts";
 import { createMemoryStorage } from "../src/storage/memory.ts";
 import { createMemoryEventStore } from "../src/store/memory.ts";
+import type { EventStore } from "../src/store/contract.ts";
+import type { StoredEvent } from "../src/schema.ts";
 import type { Catalog } from "../src/catalog.ts";
 
 const DAY = 86_400_000;
@@ -527,6 +529,35 @@ describe("tracking plan", () => {
 });
 
 describe("GDPR", () => {
+  test("an erase that interleaves with an in-flight ingest leaves nothing behind", async () => {
+    const base = createMemoryEventStore();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let gated = false;
+    const store: EventStore = Object.assign(Object.create(base) as EventStore, {
+      insertEvents: async (e: StoredEvent[]) => {
+        if (gated) await gate;
+        return base.insertEvents(e);
+      },
+    });
+    const events = createEvents({ store, storage: createMemoryStorage() });
+    await events.identify({ userId: "alice", traits: { email: "a@example.com" }, messageId: "m1" });
+    const person = await events.persons.byDistinctId("default", "alice");
+    gated = true;
+    const inflight = events.ingest([
+      { type: "track", userId: "alice", event: "Paid", messageId: "m2" },
+    ]);
+    await new Promise((r) => setTimeout(r, 10));
+    const erased = events.persons.delete("default", person!.id);
+    await new Promise((r) => setTimeout(r, 10));
+    gated = false;
+    release();
+    await inflight;
+    await erased;
+    expect((await events.query.events({ project: "default" })).items).toEqual([]);
+    expect(await events.persons.byDistinctId("default", "alice")).toBeNull();
+  });
+
   test("export then delete a person (all mapped ids), with hooks", async () => {
     const { events, after, before } = setup();
     await events.page({ anonymousId: "a1" });

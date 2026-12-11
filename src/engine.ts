@@ -4,8 +4,8 @@
  *
  * - **Ingest** — `ingest(messages, meta)` is the one write path (HTTP, CLI importer and the
  *   in-process `track` / `identify` / `page` / `screen` / `group` / `alias` all use it):
- *   normalize → tracking plan → bots → geo + IP mode → `before("ingest")` → identity (serialized
- *   per project) → `store.insertEvents` (idempotent by `messageId`) → `after("ingest")`.
+ *   normalize → tracking plan → bots → geo + IP mode → `before("ingest")` → identity and
+ *   `store.insertEvents` (idempotent by `messageId`), serialized per project → `after("ingest")`.
  * - **Reads** — `query.*`, `persons.*`, `groups.*`, `export()`: validated here (limits →
  *   `ReportLimitError`, malformed → `ValidationError`, missing store capability →
  *   `UnsupportedError`), computed by the store.
@@ -533,10 +533,12 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
           });
           event.groupId = outcome.groupId;
         }
+        // Inside the lock: identity and insert are atomic against merges and erases in this
+        // process, so an erase can't run between them and leave an orphaned event (I2).
+        const result = await store.insertEvents(events);
+        inserted = new Set(result.inserted);
+        duplicates += result.duplicates.length;
       });
-      const result = await store.insertEvents(events);
-      inserted = new Set(result.inserted);
-      duplicates += result.duplicates.length;
     }
 
     const stored = events.filter((e) => inserted.has(e.messageId));
