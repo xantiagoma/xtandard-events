@@ -676,15 +676,24 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
             : sql`e."timestamp" > ${q.from} AND e."timestamp" < ${q.to + W}`;
         const extra = k === 0 ? sql`, e.id AS id, ${bv} AS bv` : sql``;
         ctes.push(
-          sql`${sql.raw(`s${k}`)} AS (${stepSource(q.project, q.unit, step.event, step.where, range, extra)})`,
+          sql`${sql.raw(`s${k}`)} AS MATERIALIZED (${stepSource(q.project, q.unit, step.event, step.where, range, extra)})`,
         );
       });
-      ctes.push(sql`c0 AS (SELECT u, t AS t0, id, bv FROM s0)`);
+      ctes.push(sql`c0 AS MATERIALIZED (SELECT u, t AS t0, id, bv FROM s0)`);
+      // Step k: the earliest step-k event strictly after t(k-1), kept when <= t0 + window. Chain
+      // rows and step-k events are interleaved per unit and scanned newest first with a running
+      // MIN (a frame from UNBOUNDED PRECEDING, so incremental): at equal times the chain row
+      // sorts first (kind DESC), so same-millisecond events never count as "later".
       for (let k = 1; k < n; k++) {
-        const prev = Array.from({ length: k - 1 }, (_, j) => `c.t${j + 1}`);
-        const carried = ["c.u", "c.t0", "c.id", "c.bv", ...prev].join(", ");
+        const carried = ["t0", "id", "bv", ...Array.from({ length: k - 1 }, (_, j) => `t${j + 1}`)];
+        const prev = k === 1 ? "t0" : `t${k - 1}`;
+        const cols = carried.join(", ");
+        const nulls = carried.map(() => "NULL").join(", ");
         ctes.push(
-          sql`${sql.raw(`c${k}`)} AS (SELECT ${sql.raw(carried)}, MIN(x.t) AS ${sql.raw(`t${k}`)} FROM ${sql.raw(`c${k - 1}`)} c LEFT JOIN ${sql.raw(`s${k}`)} x ON x.u = c.u AND x.t > ${sql.raw(`c.t${k - 1}`)} AND x.t <= c.t0 + ${W} GROUP BY ${sql.raw(carried)})`,
+          sql`${sql.raw(`u${k}`)} AS MATERIALIZED (SELECT u, ${sql.raw(prev)} AS tt, 1 AS kind, ${sql.raw(cols)} FROM ${sql.raw(`c${k - 1}`)} WHERE ${sql.raw(prev)} IS NOT NULL UNION ALL SELECT u, t AS tt, 0 AS kind, ${sql.raw(nulls)} FROM ${sql.raw(`s${k}`)})`,
+        );
+        ctes.push(
+          sql`${sql.raw(`c${k}`)} AS MATERIALIZED (SELECT u, ${sql.raw(cols)}, CASE WHEN nx <= t0 + ${W} THEN nx END AS ${sql.raw(`t${k}`)} FROM (SELECT ${sql.raw(`u${k}`)}.*, MIN(CASE WHEN kind = 0 THEN tt END) OVER (PARTITION BY u ORDER BY tt DESC, kind DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS nx FROM ${sql.raw(`u${k}`)}) z WHERE kind = 1 UNION ALL SELECT u, ${sql.raw(cols)}, NULL FROM ${sql.raw(`c${k - 1}`)} WHERE ${sql.raw(prev)} IS NULL)`,
         );
       }
       const depthCases = Array.from(
@@ -743,7 +752,7 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
       const ret = sql`SELECT ${PERSON_EXPR} AS u, e."timestamp" AS t FROM ${T.events} e ${identityJoin} WHERE e.project = ${q.project} AND ${notBot} AND ${matchExpr(q.returnEvent)} AND ${filterExpr(d, q.where)} AND e."timestamp" >= ${starts[0]!} AND e."timestamp" < ${lastEnd}`;
       const Psql = sql.raw(String(P));
       const rows = await exec.all(
-        sql`WITH en AS (${entry}), c AS (SELECT en.u, en.t, ${bucketExpr(sql`en.t`, q.interval)} AS cs FROM en), rt AS (${ret})
+        sql`WITH en AS MATERIALIZED (${entry}), c AS MATERIALIZED (SELECT en.u, en.t, ${bucketExpr(sql`en.t`, q.interval)} AS cs FROM en), rt AS MATERIALIZED (${ret})
 SELECT cs, -1 AS k, COUNT(*) AS n FROM c GROUP BY cs
 UNION ALL
 SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, (rt.t - c.cs) / ${Psql} AS k FROM c JOIN rt ON rt.u = c.u AND rt.t >= c.t AND rt.t < c.cs + ${q.periods * P}) z GROUP BY z.cs, z.k`,
