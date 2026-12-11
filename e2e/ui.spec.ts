@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-// The admin SPA served by the kit panel over the isolated mock API (e2e/mock-api.ts). Panels:
+// The admin SPA served by the real handler over the seeded demo (e2e/server.ts). Panels:
 // `/` (every action), `/readonly/` (readonly: writes hidden) and `/analyst/` (read actions only).
 
 /** Pick `option` in the kit dropdown labelled `label`. */
@@ -142,10 +142,13 @@ test("projects: create a key, copy it, revoke it", async ({ page }) => {
   await expect(page.getByText("@segment/analytics-next")).toBeVisible();
 });
 
-test("an empty project teaches how to send the first event", async ({ page }) => {
+test("an empty project teaches how to send the first event", async ({ page, request }) => {
+  const { keys } = (await (await request.get("/api/projects/marketing/keys")).json()) as {
+    keys: { key: string }[];
+  };
   await page.goto("/?project=marketing");
   await expect(page.getByTestId("no-events")).toContainText("No events yet");
-  await expect(page.getByText("wk_marketing_", { exact: false }).first()).toBeVisible();
+  await expect(page.getByText(keys[0]!.key, { exact: false }).first()).toBeVisible();
 });
 
 test("project switcher keeps the view and moves the data", async ({ page }) => {

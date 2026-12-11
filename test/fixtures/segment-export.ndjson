@@ -1,0 +1,5 @@
+{"type":"identify","userId":"u1","anonymousId":"a1","traits":{"email":"ana@acme.test"},"messageId":"s-1","timestamp":"2026-11-30T10:00:00.000Z"}
+{"type":"track","userId":"u1","event":"Signed Up","properties":{"plan":"pro"},"messageId":"s-2","timestamp":"2026-11-30T10:05:00.000Z"}
+
+{"type":"page","anonymousId":"a2","name":"Home","properties":{"path":"/"},"messageId":"s-3","timestamp":"2026-11-30T11:00:00.000Z"}
+{"type":"track","event":"Orphan","messageId":"s-4","timestamp":"2026-11-30T12:00:00.000Z"}
