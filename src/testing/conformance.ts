@@ -498,6 +498,33 @@ export function runEventStoreConformance(
 
       test("bad cursors and bad fields are ValidationErrors", async (s) => {
         const p = freshProject("bad");
+        // All-digit path segments are refused: Postgres would index into arrays, SQLite and the
+        // reference would not.
+        expect(
+          await errorName(() =>
+            s.events({
+              project: p,
+              where: [
+                {
+                  field: "properties.items.0.sku",
+                  filter: { kind: "text", operator: "eq", value: "A1" },
+                },
+              ],
+            }),
+          ),
+        ).toBe("ValidationError");
+        expect(
+          await errorName(() =>
+            s.trends({
+              project: p,
+              from: 0,
+              to: 86_400_000,
+              interval: "day",
+              series: [{ event: "$any", math: "total" }],
+              breakdown: { field: "properties.items.0.sku" },
+            }),
+          ),
+        ).toBe("ValidationError");
         // Out-of-range or fractional times / cursor positions never reach the database.
         const cursor = (key: unknown) =>
           btoa(JSON.stringify(key)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");

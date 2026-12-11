@@ -85,9 +85,13 @@ describe("fields", () => {
       "ip",
       "x.y",
       3,
+      // All-digit segments (array indexes on Postgres only) are refused.
+      "properties.items.0.sku",
+      "properties.0",
     ]) {
       expect(parseField(bad)).toBeNull();
     }
+    expect(parseField("properties.a1.2b")).toMatchObject({ path: ["a1", "2b"] });
     expect(fieldName(parseField("traits.email")!)).toBe("traits.email");
   });
 

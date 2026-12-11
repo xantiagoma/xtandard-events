@@ -2,7 +2,8 @@
  * The filter / breakdown field grammar (ADR 0005) and the typed reads every store agrees on.
  *
  * A field is one of {@link FILTER_FIELDS} (a top-level text column) or a dot path into a JSON
- * column: `properties.<path>`, `context.<path>`, `traits.<path>` (segments `[A-Za-z0-9_$-]+`).
+ * column: `properties.<path>`, `context.<path>`, `traits.<path>` (segments `[A-Za-z0-9_$-]+`, not
+ * all digits — paths never index into arrays).
  *
  * JSON values are read **by type**, so every engine gives the same answer:
  *
@@ -35,11 +36,14 @@ export type FieldRef =
   | { type: "json"; root: JsonRoot; path: string[] };
 
 const SEGMENT = /^[A-Za-z0-9_$-]+$/;
+/** Postgres `#>` would index arrays with these; SQLite and the reference treat them as keys. */
+const ALL_DIGITS = /^[0-9]+$/;
 const ROOTS: readonly JsonRoot[] = ["properties", "context", "traits"];
 
 /**
  * Parse a field name per the grammar, or `null` when it is not allowed. Path segments are
- * restricted to `[A-Za-z0-9_$-]+`, which is what lets SQL stores inline them as identifiers.
+ * restricted to `[A-Za-z0-9_$-]+`, which is what lets SQL stores inline them as identifiers, and
+ * may not be all digits (Postgres would read them as array indexes; the other stores would not).
  */
 export function parseField(field: unknown): FieldRef | null {
   if (typeof field !== "string" || field.length > 256) return null;
@@ -51,7 +55,8 @@ export function parseField(field: unknown): FieldRef | null {
   const root = field.slice(0, dot) as JsonRoot;
   if (!ROOTS.includes(root)) return null;
   const path = field.slice(dot + 1).split(".");
-  if (path.length === 0 || path.length > 8 || !path.every((s) => SEGMENT.test(s))) return null;
+  if (path.length === 0 || path.length > 8) return null;
+  if (!path.every((s) => SEGMENT.test(s) && !ALL_DIGITS.test(s))) return null;
   return { type: "json", root, path };
 }
 

@@ -72,7 +72,9 @@ text in PLAN.md "Report semantics" and ADR 0005):
 column filters. A field is a top-level column (`event`, `type`, `distinctId`, `userId`,
 `anonymousId`, `groupId`, `country`, `region`, `city`; kinds `text` / `enum`) or a path into a JSON
 column: `properties.<path>`, `context.<path>`, `traits.<path>` with segments `[A-Za-z0-9_$-]+`
-(kinds `text`, `enum`, `number`, `boolean`). Anything else is a `ValidationError`.
+(kinds `text`, `enum`, `number`, `boolean`). A segment may not be all digits: paths never index
+into arrays (`properties.items.0.sku` is refused — Postgres would read `0` as an index, SQLite and
+the reference as a key). Anything else is a `ValidationError`.
 
 JSON values are read **by type** on every engine: a `text` filter sees strings only, a `number`
 filter numbers only (the string `"12"` is not `12`), a `boolean` filter booleans only. NULLs follow
