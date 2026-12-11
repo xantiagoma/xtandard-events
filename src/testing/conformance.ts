@@ -477,6 +477,32 @@ export function runEventStoreConformance(
         ).toEqual(pick((e) => e.timestamp >= BASE + 3 * HOUR && e.timestamp < BASE + 6 * HOUR));
       });
 
+      test("like is case-sensitive with Postgres semantics (escapes, wildcards); ilike is not", async (s) => {
+        const p = freshProject("like");
+        const plans = ["Pro", "pro", "Pro_x", "Pro%", "[Pro]*", "Pr?o", "PRO"];
+        await s.insertEvents(plans.map((plan) => makeEvent(p, { properties: { plan } })));
+        const match = async (operator: "like" | "ilike", value: string) =>
+          (
+            await s.events({
+              project: p,
+              limit: 100,
+              where: [{ field: "properties.plan", filter: { kind: "text", operator, value } }],
+            })
+          ).items
+            .map((e) => e.properties.plan as string)
+            .sort();
+        const sorted = (xs: string[]) => [...xs].sort();
+        expect(await match("like", "Pro%")).toEqual(sorted(["Pro", "Pro_x", "Pro%"]));
+        expect(await match("like", "_ro")).toEqual(sorted(["Pro", "pro"]));
+        expect(await match("like", "Pro\\_x")).toEqual(["Pro_x"]);
+        expect(await match("like", "Pro\\%")).toEqual(["Pro%"]);
+        expect(await match("like", "[Pro]%")).toEqual(["[Pro]*"]);
+        expect(await match("like", "%]*")).toEqual(["[Pro]*"]);
+        expect(await match("like", "Pr?%")).toEqual(["Pr?o"]);
+        expect(await match("like", "P%O")).toEqual(["PRO"]);
+        expect(await match("ilike", "pro")).toEqual(sorted(["Pro", "pro", "PRO"]));
+      });
+
       test("live mode: after a cursor, oldest first by receivedAt", async (s) => {
         const { p, events } = await seed(s);
         const start = await s.events({ project: p, after: "" });

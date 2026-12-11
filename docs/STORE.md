@@ -119,6 +119,11 @@ await store.migrate();
 - Needs SQLite 3.38+ (the JSON `->` operator); every current driver bundles a newer one.
 - JSON is `text`, booleans `0` / `1`, times `integer` epoch ms. `eventsSqliteSchema(prefix?)`
   returns the Drizzle schema.
+- Text matching follows Postgres: the `like` filter is case-sensitive (rendered as `GLOB` with a
+  translated pattern, `\` escapes honoured). Case-insensitive matching — `ilike`, `notIlike`,
+  `contains`, `startsWith`, `endsWith` and the persons / accounts `search` — uses SQLite's
+  `LIKE` / `lower()`, which fold **ASCII letters only**: `"É"` and `"é"` differ on SQLite, not on
+  Postgres or the memory store.
 
 ## Table layout
 

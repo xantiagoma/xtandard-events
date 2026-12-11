@@ -44,7 +44,7 @@ export interface Dialect {
   jsonBool(col: SQL, path: readonly string[]): SQL;
   /** The breakdown text at `path`: a string, or the JSON text of a number / boolean, else NULL. */
   jsonBreakdown(col: SQL, path: readonly string[]): SQL;
-  /** `expr LIKE pattern` (case-sensitive on Postgres, ASCII case-insensitive on SQLite). */
+  /** `expr LIKE pattern` with `\` escapes, case-sensitive (SQLite renders it as `GLOB`). */
   like(expr: SQL, pattern: string): SQL;
   /** Case-insensitive LIKE (Postgres `ILIKE`, SQLite `LIKE`). */
   ilike(expr: SQL, pattern: string): SQL;
@@ -89,6 +89,26 @@ export const pgDialect: Dialect = {
   jsonKeys: (col, alias) => sql`jsonb_object_keys(${col}) AS ${sql.raw(alias)}(key)`,
 };
 
+/**
+ * Translate a `LIKE … ESCAPE '\\'` pattern to an equivalent SQLite `GLOB` pattern (GLOB is
+ * case-sensitive, like Postgres `LIKE`): `%` → `*`, `_` → `?`, a backslash makes the next
+ * character literal, and GLOB's own metacharacters (`*`, `?`, `[`) are matched literally through
+ * one-character classes (`[*]`). A trailing lone backslash is a literal backslash.
+ */
+export function likeToGlob(pattern: string): string {
+  let out = "";
+  const literal = (ch: string) => (ch === "*" || ch === "?" || ch === "[" ? `[${ch}]` : ch);
+  const chars = [...pattern];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (ch === "\\" && i + 1 < chars.length) out += literal(chars[++i]!);
+    else if (ch === "%") out += "*";
+    else if (ch === "_") out += "?";
+    else out += literal(ch);
+  }
+  return out;
+}
+
 /** SQLite (JSON as text, booleans as 0/1, `->` needs SQLite 3.38+). */
 export const sqliteDialect: Dialect = {
   engine: "sqlite",
@@ -103,7 +123,9 @@ export const sqliteDialect: Dialect = {
     sql`(CASE json_type(${col}, ${sqlitePath(path)}) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END)`,
   jsonBreakdown: (col, path) =>
     sql`(CASE json_type(${col}, ${sqlitePath(path)}) WHEN 'text' THEN json_extract(${col}, ${sqlitePath(path)}) WHEN 'integer' THEN (${col} -> ${sqlitePath(path)}) WHEN 'real' THEN (${col} -> ${sqlitePath(path)}) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' END)`,
-  like: (expr, pattern) => sql`(${expr} LIKE ${pattern} ESCAPE '\\')`,
+  // Case-sensitive like Postgres: GLOB with a translated pattern (SQLite's LIKE ignores ASCII case).
+  like: (expr, pattern) => sql`(${expr} GLOB ${likeToGlob(pattern)})`,
+  // SQLite's LIKE folds ASCII letters only (no Unicode case folding).
   ilike: (expr, pattern) => sql`(${expr} LIKE ${pattern} ESCAPE '\\')`,
   binary: (expr) => expr,
   least: (a, b) => sql`min(${a}, ${b})`,
