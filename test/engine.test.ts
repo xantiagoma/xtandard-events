@@ -452,6 +452,44 @@ describe("ingest", () => {
   });
 });
 
+describe("client groups", () => {
+  test('clientGroups "ignore": write-key ingest can\'t set context.groupId or send group calls', async () => {
+    const { events, store } = setup();
+    await events.projects.create({ id: "web", clientGroups: "ignore" });
+    const key = await events.keys.create("web");
+    // Server-side (in-process) calls are trusted: u1 belongs to acme.
+    await events.group({ project: "web", userId: "u1", groupId: "acme" });
+    const r = await events.ingest(
+      [
+        { type: "track", userId: "u1", event: "Viewed", context: { groupId: "victim" } },
+        { type: "group", userId: "u1", groupId: "victim", traits: { name: "Pwned" } },
+      ],
+      { writeKey: key.key },
+    );
+    expect(r).toMatchObject({ accepted: 1, dropped: 1, rejected: [] });
+    const viewed = (await store.events({ project: "web" })).items.find(
+      (e) => e.event === "Viewed",
+    )!;
+    expect(viewed.groupId).toBe("acme");
+    expect(await events.groups.get("web", "victim")).toBeNull();
+    expect((await events.persons.byDistinctId("web", "u1"))!.groups).toEqual(["acme"]);
+    // In-process calls with context.groupId are still trusted.
+    await events.track({
+      project: "web",
+      userId: "u1",
+      event: "Did",
+      context: { groupId: "beta" },
+    });
+    const did = (await store.events({ project: "web" })).items.find((e) => e.event === "Did")!;
+    expect(did.groupId).toBe("beta");
+    // The default ("trust") keeps Segment's behaviour.
+    expect((await events.projects.get("default"))!.clientGroups ?? "trust").toBe("trust");
+    await expect(
+      events.projects.create({ id: "bad", clientGroups: "nope" as never }),
+    ).rejects.toMatchObject({ name: "ValidationError" });
+  });
+});
+
 describe("tracking plan", () => {
   const catalog = defineCatalog({
     events: {

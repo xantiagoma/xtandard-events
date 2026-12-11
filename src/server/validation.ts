@@ -12,21 +12,24 @@ import * as v from "valibot";
 const nonEmpty = v.pipe(v.string(), v.minLength(1, "must not be empty"));
 const ipMode = v.picklist(["hash", "drop", "keep"]);
 const botMode = v.picklist(["drop", "keep"]);
+const clientGroups = v.picklist(["trust", "ignore"]);
 const name = v.pipe(v.string(), v.maxLength(200, "must be at most 200 characters"));
 
-/** `POST /api/projects`: `{ id, name?, ipMode?, botMode? }`. */
+/** `POST /api/projects`: `{ id, name?, ipMode?, botMode?, clientGroups? }`. */
 export const createProjectBodySchema = v.object({
   id: nonEmpty,
   name: v.optional(name),
   ipMode: v.optional(ipMode),
   botMode: v.optional(botMode),
+  clientGroups: v.optional(clientGroups),
 });
 
-/** `PATCH /api/projects/:project`: any of `name`, `ipMode`, `botMode`. */
+/** `PATCH /api/projects/:project`: any of `name`, `ipMode`, `botMode`, `clientGroups`. */
 export const updateProjectBodySchema = v.object({
   name: v.optional(name),
   ipMode: v.optional(ipMode),
   botMode: v.optional(botMode),
+  clientGroups: v.optional(clientGroups),
 });
 
 /** `POST /api/projects/:project/keys`: `{ label? }`. */

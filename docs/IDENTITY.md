@@ -67,6 +67,25 @@ membership's seen range widens with each `group` call). Each event's `groupId` c
 Activity events (track / page / screen) widen their account's `lastSeen`. Account timelines and
 `unit: "group"` reports read the `groupId` column.
 
+### Who may name an account
+
+Segment's trust model: whoever holds a write key can send `group` calls and `context.groupId`. A
+browser write key is public, so any visitor can put events into another account's reports or join
+its member list — which matters when accounts are your tenants (the [widget](./WIDGET.md)).
+Send `group` calls and `context.groupId` **server-side** (in-process calls, or a server-only
+write key), and set the project's `clientGroups: "ignore"`:
+
+```ts
+await events.projects.update("app", { clientGroups: "ignore" });
+```
+
+With `"ignore"`, messages ingested **with a write key** (the HTTP routes) can't name an account:
+`context.groupId` is ignored (the event takes the person's current account) and `group` calls are
+dropped (counted in `dropped`). In-process calls (`events.group()`, `events.track({ context })`,
+`events.ingest(…, { project })`) are always trusted. Server SDKs that post over HTTP with a write
+key are treated like browsers, so call `group` in-process when you use `"ignore"`. The default is
+`"trust"`.
+
 ## Hooks
 
 | Hook                   | Phase          | Fields                                                    |

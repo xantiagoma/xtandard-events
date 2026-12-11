@@ -40,7 +40,14 @@ import {
   revokeKey,
   updateProject,
 } from "../api.ts";
-import type { BotMode, IpMode, Project, ViewerTokenResult, WriteKey } from "../types.ts";
+import type {
+  BotMode,
+  ClientGroupsMode,
+  IpMode,
+  Project,
+  ViewerTokenResult,
+  WriteKey,
+} from "../types.ts";
 import { errorMessage } from "../types.ts";
 import { CodeBlock } from "../components/CodeBlock.tsx";
 import { DateRangePicker, Field } from "../components/fields.tsx";
@@ -58,6 +65,10 @@ const IP_MODES: { value: IpMode; label: string; description: string }[] = [
 const BOT_MODES: { value: BotMode; label: string; description: string }[] = [
   { value: "drop", label: "Drop", description: "bots never stored (default)" },
   { value: "keep", label: "Keep", description: "stored, excluded from reports" },
+];
+const CLIENT_GROUPS: { value: ClientGroupsMode; label: string; description: string }[] = [
+  { value: "trust", label: "Trust", description: "write keys may set accounts (default)" },
+  { value: "ignore", label: "Ignore", description: "only server-side calls set accounts" },
 ];
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
@@ -268,14 +279,23 @@ function SettingsCard({ project }: { project: Project }) {
   const [name, setName] = React.useState(project.name);
   const [ipMode, setIpMode] = React.useState(project.ipMode);
   const [botMode, setBotMode] = React.useState(project.botMode);
+  const savedGroups = project.clientGroups ?? "trust";
+  const [clientGroups, setClientGroups] = React.useState<ClientGroupsMode>(savedGroups);
   const [deleting, setDeleting] = React.useState(false);
   const [typed, setTyped] = React.useState("");
-  const dirty = name !== project.name || ipMode !== project.ipMode || botMode !== project.botMode;
-  const save = useWrite(() => updateProject(project.id, { name: name.trim(), ipMode, botMode }), {
-    success: "Saved the project",
-    error: "Could not save the project",
-    invalidate: [keys.projects, keys.config],
-  });
+  const dirty =
+    name !== project.name ||
+    ipMode !== project.ipMode ||
+    botMode !== project.botMode ||
+    clientGroups !== savedGroups;
+  const save = useWrite(
+    () => updateProject(project.id, { name: name.trim(), ipMode, botMode, clientGroups }),
+    {
+      success: "Saved the project",
+      error: "Could not save the project",
+      invalidate: [keys.projects, keys.config],
+    },
+  );
   const remove = useWrite(() => deleteProject(project.id), {
     success: `Deleted project ${project.id}`,
     error: "Could not delete the project",
@@ -333,6 +353,15 @@ function SettingsCard({ project }: { project: Project }) {
               onValueChange={(v) => setBotMode(v as BotMode)}
               options={BOT_MODES}
               aria-label="Bots"
+            />
+          </Field>
+          <Field label="Accounts from write keys">
+            <Dropdown
+              value={clientGroups}
+              disabled={!editable}
+              onValueChange={(v) => setClientGroups(v as ClientGroupsMode)}
+              options={CLIENT_GROUPS}
+              aria-label="Accounts from write keys"
             />
           </Field>
         </div>

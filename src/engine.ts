@@ -441,6 +441,14 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         continue;
       }
       const m = r.message;
+      // A write key may be public (browser): with clientGroups "ignore" it can't name accounts.
+      if (meta.writeKey !== undefined && project.clientGroups === "ignore") {
+        if (m.type === "group") {
+          dropped++;
+          continue;
+        }
+        m.contextGroupId = null;
+      }
       if (seen.has(m.messageId)) {
         duplicates++;
         continue;

@@ -66,6 +66,12 @@ const where: Schema = {
 const breakdown: Schema = obj({ field: str, limit: int }, ["field"]);
 const ipMode: Schema = { type: "string", enum: ["hash", "drop", "keep"] };
 const botMode: Schema = { type: "string", enum: ["drop", "keep"] };
+const clientGroups: Schema = {
+  type: "string",
+  enum: ["trust", "ignore"],
+  description:
+    'Account data from write-key ingest: "ignore" drops `group` calls and ignores `context.groupId`.',
+};
 const eventType: Schema = {
   type: "string",
   enum: ["track", "page", "screen", "identify", "group", "alias"],
@@ -149,6 +155,7 @@ const schemas: Record<string, Schema> = {
       name: str,
       ipMode,
       botMode,
+      clientGroups,
       timezone: { type: "string", enum: ["UTC"] },
       static: { ...bool, description: "Declared in code (read-only)." },
       createdAt: time,
@@ -163,10 +170,11 @@ const schemas: Record<string, Schema> = {
       name: str,
       ipMode,
       botMode,
+      clientGroups,
     },
     ["id"],
   ),
-  UpdateProject: obj({ name: str, ipMode, botMode }),
+  UpdateProject: obj({ name: str, ipMode, botMode, clientGroups }),
   WriteKey: obj(
     { key: str, project: str, label: str, createdAt: time, revokedAt: { ...nullableStr } },
     ["key", "project", "label", "createdAt", "revokedAt"],

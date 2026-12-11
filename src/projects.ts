@@ -18,7 +18,7 @@
 import { ValidationError } from "@xtandard/kit/util";
 import { NotFoundError, ReadonlyError, UnknownProjectError } from "./errors.ts";
 import { projectKey, projectsPrefix, writeKeyKey, writeKeysPrefix } from "./keys.ts";
-import type { BotMode, IpMode, Project, WriteKey } from "./schema.ts";
+import type { BotMode, ClientGroupsMode, IpMode, Project, WriteKey } from "./schema.ts";
 import type { EventsStorage } from "./storage/contract.ts";
 
 /** The project id grammar: lowercase, digits, `_` and `-`, 1–63 characters. */
@@ -38,6 +38,8 @@ export interface StaticProjectInput {
   writeKeys?: readonly string[];
   ipMode?: IpMode;
   botMode?: BotMode;
+  /** Account data from write-key ingest (default `"trust"`). */
+  clientGroups?: ClientGroupsMode;
 }
 
 /** Input of `projects.create()`. */
@@ -46,6 +48,8 @@ export interface CreateProjectInput {
   name?: string;
   ipMode?: IpMode;
   botMode?: BotMode;
+  /** Account data from write-key ingest (default `"trust"`). */
+  clientGroups?: ClientGroupsMode;
 }
 
 /** Input of `projects.update()`. */
@@ -53,6 +57,8 @@ export interface UpdateProjectInput {
   name?: string;
   ipMode?: IpMode;
   botMode?: BotMode;
+  /** Account data from write-key ingest (default `"trust"`). */
+  clientGroups?: ClientGroupsMode;
 }
 
 /** Input of `keys.create()`. */
@@ -63,6 +69,7 @@ export interface CreateWriteKeyInput {
 
 const IP_MODES: readonly IpMode[] = ["hash", "drop", "keep"];
 const BOT_MODES: readonly BotMode[] = ["drop", "keep"];
+const CLIENT_GROUPS: readonly ClientGroupsMode[] = ["trust", "ignore"];
 const EPOCH = new Date(0).toISOString();
 
 /** Throw a {@link ValidationError} unless `id` is a valid project id. */
@@ -74,13 +81,24 @@ export function assertProjectId(id: unknown, path = "id"): asserts id is string 
   }
 }
 
-function assertModes(input: { ipMode?: unknown; botMode?: unknown; name?: unknown }): void {
+function assertModes(input: {
+  ipMode?: unknown;
+  botMode?: unknown;
+  clientGroups?: unknown;
+  name?: unknown;
+}): void {
   const issues = [];
   if (input.ipMode !== undefined && !IP_MODES.includes(input.ipMode as IpMode)) {
     issues.push({ path: "ipMode", message: `must be one of ${IP_MODES.join(", ")}` });
   }
   if (input.botMode !== undefined && !BOT_MODES.includes(input.botMode as BotMode)) {
     issues.push({ path: "botMode", message: `must be one of ${BOT_MODES.join(", ")}` });
+  }
+  if (
+    input.clientGroups !== undefined &&
+    !CLIENT_GROUPS.includes(input.clientGroups as ClientGroupsMode)
+  ) {
+    issues.push({ path: "clientGroups", message: `must be one of ${CLIENT_GROUPS.join(", ")}` });
   }
   if (input.name !== undefined && (typeof input.name !== "string" || input.name.length > 200)) {
     issues.push({ path: "name", message: "must be a string of at most 200 characters" });
@@ -164,6 +182,7 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
       name: input.name ?? input.id,
       ipMode: input.ipMode ?? defaults.ipMode,
       botMode: input.botMode ?? defaults.botMode,
+      clientGroups: input.clientGroups ?? "trust",
       timezone: "UTC",
       static: true,
       createdAt: EPOCH,
@@ -198,6 +217,7 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
     name: "Default",
     ipMode: defaults.ipMode,
     botMode: defaults.botMode,
+    clientGroups: "trust",
     timezone: "UTC",
     createdAt: EPOCH,
     updatedAt: EPOCH,
@@ -265,6 +285,7 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
         name: input.name ?? input.id,
         ipMode: input.ipMode ?? defaults.ipMode,
         botMode: input.botMode ?? defaults.botMode,
+        clientGroups: input.clientGroups ?? "trust",
         timezone: "UTC",
         createdAt: at,
         updatedAt: at,
@@ -287,6 +308,7 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.ipMode !== undefined ? { ipMode: patch.ipMode } : {}),
         ...(patch.botMode !== undefined ? { botMode: patch.botMode } : {}),
+        ...(patch.clientGroups !== undefined ? { clientGroups: patch.clientGroups } : {}),
         updatedAt: iso(),
       };
       if (previous.createdAt === EPOCH) next.createdAt = next.updatedAt;

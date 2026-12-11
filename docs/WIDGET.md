@@ -47,7 +47,13 @@ scoped to one project — and optionally one account (a Segment group).
 | the scope (`project / account`) in the header         | delete, export, every write                                  |
 
 The scoping is the server's, not the UI's: a viewer token's queries get `groupId = group` added
-server-side, and every other project answers `403`. Default `allow` is `["events:read"]`; add
+server-side, and every other project answers `403`.
+
+**What lands in an account is up to your ingest.** An event's account comes from `group` calls
+and `context.groupId`, and a browser write key is public: by default anyone holding it can send
+events into another tenant's account, or join its member list, and that tenant's widget shows them.
+Send `group` / `context.groupId` server-side only and set the project's `clientGroups: "ignore"`
+(see [IDENTITY.md](./IDENTITY.md#who-may-name-an-account)). Default `allow` is `["events:read"]`; add
 `persons:read` to let customers browse their own members.
 
 ## Server setup

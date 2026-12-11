@@ -87,34 +87,34 @@ INVALID_MESSAGE` / `413 MESSAGE_TOO_LARGE` on the single-message routes.
 Every `/api/*` route is authorized with an action and a resource `{ type, project, id? }`
 ([AUTHORIZATION.md](./AUTHORIZATION.md)). Paths are relative to `basePath`.
 
-| Method + path                               | Action                | Returns                                                                 |
-| ------------------------------------------- | --------------------- | ----------------------------------------------------------------------- |
-| `GET /config`, `GET /api/config`            | —                     | The panel bootstrap (below)                                             |
-| `GET /api/projects`                         | `projects:read`       | `{ projects }` (stored + declared in code, filtered by `events:read`)   |
-| `POST /api/projects`                        | `projects:write`      | `201` the project. Body `{ id, name?, ipMode?, botMode? }`              |
-| `GET /api/projects/:p`                      | `projects:read`       | The project                                                             |
-| `PATCH /api/projects/:p`                    | `projects:write`      | The project. Body `{ name?, ipMode?, botMode? }`; declared ones → `423` |
-| `DELETE /api/projects/:p`                   | `projects:write`      | `204`; its keys, events and persons are gone                            |
-| `GET /api/projects/:p/keys`                 | `keys:read`           | `{ keys }` (revoked ones included, `revokedAt` set)                     |
-| `POST /api/projects/:p/keys`                | `keys:write`          | `201` the `WriteKey` (with `key`). Body `{ label? }`                    |
-| `DELETE /api/projects/:p/keys/:key`         | `keys:write`          | The revoked `WriteKey` (soft: kept, ingest with it → `401`)             |
-| `POST /api/projects/:p/viewer-tokens`       | `viewer-token:create` | `201 { token, project, group?, allow, expiresAt }`                      |
-| `POST /api/projects/:p/trends`              | `events:read`         | `TrendsResult` ([STORE.md](./STORE.md))                                 |
-| `POST /api/projects/:p/funnel`              | `events:read`         | `FunnelResult`; `501` when the store has no funnels                     |
-| `POST /api/projects/:p/retention`           | `events:read`         | `RetentionResult`                                                       |
-| `GET /api/projects/:p/events`               | `events:read`         | `{ items, next }` newest first, or the live stream (`after`)            |
-| `GET /api/projects/:p/event-names`          | `events:read`         | `{ events: [{ event, type, count, lastSeen }] }` (bounded, cached 10 s) |
-| `GET /api/projects/:p/property-keys?event=` | `events:read`         | `{ keys }`: `properties.<key>` paths (a group viewer: its account's)    |
-| `GET /api/projects/:p/catalog`              | `events:read`         | `{ events, unknown, onViolation }` (the tracking plan)                  |
-| `GET /api/projects/:p/export?from&to`       | `export:run`          | NDJSON stream, oldest first, bots included                              |
-| `GET /api/projects/:p/persons`              | `persons:read`        | `{ items, next }`; `search`, `groupId`, `cursor`, `limit`               |
-| `GET /api/projects/:p/persons/:id`          | `persons:read`        | The person                                                              |
-| `GET /api/projects/:p/persons/:id/events`   | `persons:read`        | Its timeline (every distinct id), newest first                          |
-| `DELETE /api/projects/:p/persons/:id`       | `persons:write`       | GDPR erase: `{ events, identities }` deleted                            |
-| `GET /api/projects/:p/persons/:id/export`   | `persons:export`      | GDPR access: `{ person, groups, events }` as a JSON download            |
-| `GET /api/projects/:p/groups`               | `persons:read`        | Accounts `{ items, next }`; `search`, `cursor`, `limit`                 |
-| `GET /api/projects/:p/groups/:id`           | `persons:read`        | The account (`memberCount`, traits)                                     |
-| `GET /api/projects/:p/groups/:id/events`    | `persons:read`        | The account's events, newest first                                      |
+| Method + path                               | Action                | Returns                                                                                |
+| ------------------------------------------- | --------------------- | -------------------------------------------------------------------------------------- |
+| `GET /config`, `GET /api/config`            | —                     | The panel bootstrap (below)                                                            |
+| `GET /api/projects`                         | `projects:read`       | `{ projects }` (stored + declared in code, filtered by `events:read`)                  |
+| `POST /api/projects`                        | `projects:write`      | `201` the project. Body `{ id, name?, ipMode?, botMode?, clientGroups? }`              |
+| `GET /api/projects/:p`                      | `projects:read`       | The project                                                                            |
+| `PATCH /api/projects/:p`                    | `projects:write`      | The project. Body `{ name?, ipMode?, botMode?, clientGroups? }`; declared ones → `423` |
+| `DELETE /api/projects/:p`                   | `projects:write`      | `204`; its keys, events and persons are gone                                           |
+| `GET /api/projects/:p/keys`                 | `keys:read`           | `{ keys }` (revoked ones included, `revokedAt` set)                                    |
+| `POST /api/projects/:p/keys`                | `keys:write`          | `201` the `WriteKey` (with `key`). Body `{ label? }`                                   |
+| `DELETE /api/projects/:p/keys/:key`         | `keys:write`          | The revoked `WriteKey` (soft: kept, ingest with it → `401`)                            |
+| `POST /api/projects/:p/viewer-tokens`       | `viewer-token:create` | `201 { token, project, group?, allow, expiresAt }`                                     |
+| `POST /api/projects/:p/trends`              | `events:read`         | `TrendsResult` ([STORE.md](./STORE.md))                                                |
+| `POST /api/projects/:p/funnel`              | `events:read`         | `FunnelResult`; `501` when the store has no funnels                                    |
+| `POST /api/projects/:p/retention`           | `events:read`         | `RetentionResult`                                                                      |
+| `GET /api/projects/:p/events`               | `events:read`         | `{ items, next }` newest first, or the live stream (`after`)                           |
+| `GET /api/projects/:p/event-names`          | `events:read`         | `{ events: [{ event, type, count, lastSeen }] }` (bounded, cached 10 s)                |
+| `GET /api/projects/:p/property-keys?event=` | `events:read`         | `{ keys }`: `properties.<key>` paths (a group viewer: its account's)                   |
+| `GET /api/projects/:p/catalog`              | `events:read`         | `{ events, unknown, onViolation }` (the tracking plan)                                 |
+| `GET /api/projects/:p/export?from&to`       | `export:run`          | NDJSON stream, oldest first, bots included                                             |
+| `GET /api/projects/:p/persons`              | `persons:read`        | `{ items, next }`; `search`, `groupId`, `cursor`, `limit`                              |
+| `GET /api/projects/:p/persons/:id`          | `persons:read`        | The person                                                                             |
+| `GET /api/projects/:p/persons/:id/events`   | `persons:read`        | Its timeline (every distinct id), newest first                                         |
+| `DELETE /api/projects/:p/persons/:id`       | `persons:write`       | GDPR erase: `{ events, identities }` deleted                                           |
+| `GET /api/projects/:p/persons/:id/export`   | `persons:export`      | GDPR access: `{ person, groups, events }` as a JSON download                           |
+| `GET /api/projects/:p/groups`               | `persons:read`        | Accounts `{ items, next }`; `search`, `cursor`, `limit`                                |
+| `GET /api/projects/:p/groups/:id`           | `persons:read`        | The account (`memberCount`, traits)                                                    |
+| `GET /api/projects/:p/groups/:id/events`    | `persons:read`        | The account's events, newest first                                                     |
 
 Reports take the engine's queries as JSON bodies (`project` comes from the path):
 
