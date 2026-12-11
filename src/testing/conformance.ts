@@ -260,7 +260,26 @@ export function runEventStoreConformance(
         expect(map.get("c")).toBe(a.personId);
         const person = await s.getPerson(p, a.personId);
         expect([...(person?.distinctIds ?? [])].sort()).toEqual(["a", "b", "c"]);
-        expect((await s.getPerson(p, b.personId))?.distinctIds).toEqual([]);
+        // A person left without any identity (multi-writer race) is deleted with its memberships.
+        expect(await s.getPerson(p, b.personId)).toBeNull();
+      });
+
+      test("linkIdentity deletes a person left with no identities, keeps one that has others", async (s) => {
+        const p = freshProject("link-orphan");
+        const keep = await s.ensurePerson(p, "u", 1);
+        const orphan = await s.ensurePerson(p, "a", 2);
+        const shared = await s.ensurePerson(p, "x", 3);
+        await s.linkIdentity(p, "y", shared.personId);
+        await s.upsertGroup(p, "acme", { seenAt: 2 });
+        await s.addGroupMember(p, "acme", orphan.personId, 2);
+        await s.linkIdentity(p, "a", keep.personId);
+        await s.linkIdentity(p, "y", keep.personId);
+        expect(await s.getPerson(p, orphan.personId)).toBeNull();
+        expect(await s.currentGroup(p, orphan.personId)).toBeNull();
+        expect((await s.getPerson(p, shared.personId))?.distinctIds).toEqual(["x"]);
+        const listed = (await s.listPersons({ project: p, limit: 50 })).items.map((x) => x.id);
+        expect(listed.sort()).toEqual([keep.personId, shared.personId].sort());
+        expect((await s.getGroup(p, "acme"))?.memberCount ?? 0).toBe(0);
       });
 
       test("updatePerson: set, setOnce, seenAt, identified", async (s) => {

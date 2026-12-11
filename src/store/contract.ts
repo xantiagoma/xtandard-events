@@ -369,7 +369,10 @@ export interface EventStore {
     distinctId: string,
     seenAt: number,
   ): Promise<{ personId: string; created: boolean }>;
-  /** Map `distinctId` to `personId` (insert or re-point). */
+  /**
+   * Map `distinctId` to `personId` (insert or re-point). When a re-point leaves the previous
+   * person with no identity, that person and its memberships are deleted (same transaction).
+   */
   linkIdentity(project: string, distinctId: string, personId: string): Promise<void>;
   /**
    * Re-point every identity and membership of `from` to `into`, merge traits (`into` wins),

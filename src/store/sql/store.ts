@@ -460,11 +460,25 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
     },
 
     async linkIdentity(project, distinctId, personId) {
-      await exec.tx((ex) =>
-        ex.all(
+      await exec.tx(async (ex) => {
+        const [row] = await ex.all(
+          sql`SELECT person_id FROM ${T.identities} WHERE project = ${project} AND distinct_id = ${distinctId}`,
+        );
+        await ex.all(
           sql`INSERT INTO ${T.identities} (project, distinct_id, person_id, created_at) VALUES (${project}, ${distinctId}, ${personId}, ${now()}) ON CONFLICT (project, distinct_id) DO UPDATE SET person_id = excluded.person_id`,
-        ),
-      );
+        );
+        // Re-pointing the last id of another person leaves it empty: delete it (and memberships).
+        const previous = row ? String(row.person_id) : null;
+        if (previous === null || previous === personId) return;
+        const [left] = await ex.all(
+          sql`SELECT COUNT(*) AS n FROM ${T.identities} WHERE project = ${project} AND person_id = ${previous}`,
+        );
+        if (num(left?.n) > 0) return;
+        await ex.all(
+          sql`DELETE FROM ${T.members} WHERE project = ${project} AND person_id = ${previous}`,
+        );
+        await ex.all(sql`DELETE FROM ${T.persons} WHERE project = ${project} AND id = ${previous}`);
+      });
     },
 
     async mergePersons(project, from, into) {

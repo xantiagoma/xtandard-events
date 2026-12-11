@@ -283,8 +283,14 @@ export function createMemoryEventStore(options: MemoryEventStoreOptions = {}): E
     async linkIdentity(project, distinctId, personId) {
       const s = state(project);
       const row = s.identities.get(distinctId);
+      const previous = row?.personId;
       if (row) row.personId = personId;
       else s.identities.set(distinctId, { personId, createdAt: now() });
+      // Re-pointing the last id of another person leaves it empty: delete it (and memberships).
+      if (previous === undefined || previous === personId) return;
+      for (const r of s.identities.values()) if (r.personId === previous) return;
+      s.persons.delete(previous);
+      for (const m of s.members.values()) m.delete(previous);
     },
 
     async mergePersons(project, from, into) {

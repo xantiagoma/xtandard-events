@@ -117,8 +117,16 @@ hooks (the audit bridge records them). Look a person up by any of its ids with
 Within one process, identity steps and the insert of a batch's events are serialized **per
 project** with a small async mutex, together with merges, person erases and project deletes: a
 batch can't race a merge, and an erase can't slip between a batch's identity step and its insert
-(which would leave an event of the erased person behind). Across processes, `ensurePerson` is an insert-if-absent on
-the `(project, distinctId)` key and merges are idempotent re-points; last writer wins on traits.
+(which would leave an event of the erased person behind).
+
+**Run one ingest writer per project.** The lock is per process: two processes ingesting into the
+same project can interleave identity steps. The store keeps that safe but not exact —
+`ensurePerson` is an insert-if-absent on the `(project, distinctId)` key, merges are idempotent
+re-points, last writer wins on traits, and when a race re-points a person's last distinct id
+`linkIdentity` deletes the emptied person in the same transaction — but an erase in one process can
+still race an insert in another and leave that event behind. Route a project's ingest to a single
+instance (or a queue with one consumer) when you need exact GDPR erasure and merges; see
+[DEPLOYMENT.md](./DEPLOYMENT.md#before-production).
 
 Identity runs before the events are inserted (each event's `groupId` depends on it), so a retried
 batch re-applies identity for its duplicates; every step is idempotent (same links, same traits,
