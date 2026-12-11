@@ -7,7 +7,8 @@
  *   on `group`; `previousId` and `userId` on `alias`. Ids may be strings or finite numbers
  *   (coerced), at most 200 characters.
  * - **distinctId** = `userId ?? anonymousId`.
- * - **page / screen**: top-level `name` / `category` are copied into `properties`.
+ * - **page / screen**: top-level `name` / `category` are copied into `properties`; **alias**:
+ *   `previousId` is copied into `properties.previousId` (so an export replays the merge).
  * - **messageId**: the message's. Without one, a message that carries a client timestamp
  *   (`timestamp` / `originalTimestamp`) gets `h_` + 32 hex of a SHA-256 over the canonical message
  *   (without `sentAt`, `receivedAt`, `writeKey`, `context.ip`), so retries of it dedupe; a message
@@ -282,6 +283,8 @@ async function normalizeUnsafe(raw: unknown, ctx: NormalizeContext): Promise<Nor
     if (typeof raw.name === "string" && raw.name) properties.name = raw.name;
     if (typeof raw.category === "string" && raw.category) properties.category = raw.category;
   }
+  // Kept on the stored event so an export can be replayed (the merge itself lives in identities).
+  if (type === "alias") properties.previousId = previousId;
   const traits =
     type === "identify" || type === "group" ? { ...(raw.traits as JsonObject | undefined) } : null;
 

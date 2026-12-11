@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import { describe, expect, test, vi } from "vitest";
 import { defineCatalog } from "../src/catalog.ts";
+import { fromSegment } from "../src/importers.ts";
 import { createEvents, toNdjson, type EventsOptions } from "../src/engine.ts";
 import type { AfterEvent, BeforeEvent, EventsHooks } from "../src/hooks/contract.ts";
 import { headerGeo } from "../src/ingest/geo.ts";
@@ -449,6 +450,39 @@ describe("ingest", () => {
       denied.events.ingest([{ type: "track", event: "A", anonymousId: "x" }]),
     ).rejects.toThrow(/quota/);
     expect((await denied.store.events({ project: "default" })).items).toEqual([]);
+  });
+});
+
+describe("export round-trip", () => {
+  test("an NDJSON export re-imported through fromSegment rebuilds the same identities", async () => {
+    const { events, advance } = setup();
+    await events.track({ anonymousId: "old", event: "Visited" });
+    advance(1000);
+    await events.page({ anonymousId: "a1", name: "Home" });
+    advance(1000);
+    await events.identify({ anonymousId: "a1", userId: "u1", traits: { email: "u1@example.com" } });
+    advance(1000);
+    await events.alias({ previousId: "old", userId: "u1" });
+    advance(1000);
+    await events.group({ userId: "u1", groupId: "acme" });
+    const original = (await events.persons.byDistinctId("default", "u1"))!;
+    expect([...original.distinctIds].sort()).toEqual(["a1", "old", "u1"]);
+
+    const alias = (await events.query.events({ project: "default", events: ["$alias"] })).items[0]!;
+    expect(alias.properties.previousId).toBe("old");
+
+    const text = await new Response(toNdjson(events.export({ project: "default" }))).text();
+    const fresh = setup().events;
+    const messages = text
+      .trim()
+      .split("\n")
+      .map((line) => fromSegment(JSON.parse(line)));
+    const result = await fresh.ingest(messages);
+    expect(result).toMatchObject({ accepted: 5, rejected: [] });
+    const copy = (await fresh.persons.byDistinctId("default", "u1"))!;
+    expect([...copy.distinctIds].sort()).toEqual(["a1", "old", "u1"]);
+    expect(copy.groups).toEqual(["acme"]);
+    expect(copy.traits).toMatchObject({ email: "u1@example.com" });
   });
 });
 

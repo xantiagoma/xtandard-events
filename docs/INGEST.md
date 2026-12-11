@@ -116,7 +116,8 @@ dropped under the default `botMode: "drop"`; the response is still `200`.
      `userId` for `alias`. Ids may be strings or finite numbers (coerced), ≤ 200 characters;
      `properties`, `traits` and `context` must be objects;
    - **`distinctId`** = `userId ?? anonymousId` (`alias`: `userId`);
-   - **page / screen** — top-level `name` and `category` are copied into `properties`;
+   - **page / screen** — top-level `name` and `category` are copied into `properties`; **alias** —
+     `previousId` is copied into `properties.previousId` (an export replays the merge);
    - **messageId** — the message's. Without one, a message with a client timestamp (`timestamp`
      or `originalTimestamp`) gets `h_` + 32 hex characters of a SHA-256 over the canonical message
      without `sentAt`, `receivedAt`, `writeKey` and `context.ip`: a retry of the same message
