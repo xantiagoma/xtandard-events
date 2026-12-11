@@ -86,3 +86,64 @@ export {
   type NormalizedMessage,
   type NormalizeResult,
 } from "./ingest/normalize.ts";
+
+// HTTP: Segment ingest + the query / admin API + the panel (ADR 0006, 0007)
+export {
+  createFetchHandler,
+  type CreateFetchHandlerResult,
+  type EventsCorsOptions,
+  type EventsPanelOptions,
+} from "./server/create-fetch-handler.ts";
+export {
+  basicWriteKey,
+  BATCH_ROUTES,
+  CALL_ROUTES,
+  connectionIp,
+  createIngestHandler,
+  INGEST_ERRORS,
+  segmentSettings,
+  type AnyEvents,
+  type ConnectionInfo,
+  type IngestHandler,
+  type IngestHandlerOptions,
+} from "./server/ingest.ts";
+export {
+  API_ROUTES,
+  CONFIG_PATHS,
+  ERRORS,
+  groupFilter,
+  mapError,
+  viewerAllows,
+  type ApiContext,
+  type PanelConfig,
+  type RouteSpec,
+  type RouteTag,
+  type ViewerGrant,
+  type ViewerOptions,
+} from "./server/routes.ts";
+export { buildOpenApiDocument, type OpenApiOptions } from "./server/openapi.ts";
+
+// Viewer tokens (ADR 0008)
+export {
+  createViewerToken,
+  DEFAULT_VIEWER_ACTIONS,
+  DEFAULT_VIEWER_TOKEN_EXPIRES_IN,
+  verifyViewerToken,
+  VIEWER_GRANTABLE_ACTIONS,
+  VIEWER_TOKEN_PREFIX,
+  type ViewerTokenClaims,
+  type ViewerTokenOptions,
+} from "./viewer.ts";
+
+// Panel auth / authorization contracts (providers live at /auth/* and /authorization/*)
+export {
+  ALL_ACTIONS,
+  isMutatingAction,
+  MUTATING_ACTIONS,
+  type AuthorizationProvider,
+  type AuthorizeInput,
+  type EventsAction,
+  type EventsResource,
+  type EventsResourceType,
+} from "./authorization/contract.ts";
+export type { AuthProvider, Principal } from "./auth/contract.ts";
