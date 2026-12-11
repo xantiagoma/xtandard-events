@@ -1,0 +1,810 @@
+/**
+ * The engine: `createEvents({ store, storage, projects, catalog, hooks, ip, geo, bots, … })`
+ * (PLAN "Engine API", ADR 0004–0006).
+ *
+ * - **Ingest** — `ingest(messages, meta)` is the one write path (HTTP, CLI importer and the
+ *   in-process `track` / `identify` / `page` / `screen` / `group` / `alias` all use it):
+ *   normalize → tracking plan → bots → geo + IP mode → `before("ingest")` → identity (serialized
+ *   per project) → `store.insertEvents` (idempotent by `messageId`) → `after("ingest")`.
+ * - **Reads** — `query.*`, `persons.*`, `groups.*`, `export()`: validated here (limits →
+ *   `ReportLimitError`, malformed → `ValidationError`, missing store capability →
+ *   `UnsupportedError`), computed by the store.
+ * - **Config** — `projects.*` and `keys.*` on kit KV storage (ADR 0002).
+ *
+ * @module
+ */
+
+import { createIdGenerator, type Actor } from "@xtandard/kit/util/core";
+import { ValidationError } from "@xtandard/kit/util";
+import type { Catalog, CatalogEventName, CatalogIssue, CatalogProperties } from "./catalog.ts";
+import {
+  CatalogViolationError,
+  InvalidWriteKeyError,
+  NotFoundError,
+  PayloadTooLargeError,
+  ReadonlyError,
+  UnsupportedError,
+} from "./errors.ts";
+import {
+  defaultHookErrorReporter,
+  normalizeHooks,
+  runAfter,
+  runBefore,
+  type AfterEvent,
+  type BeforeEvent,
+  type EventsHooksInput,
+  type HookErrorReporter,
+} from "./hooks/contract.ts";
+import { createIdentity } from "./identity.ts";
+import { isBot } from "./ingest/bots.ts";
+import { lookupGeo, type GeoLookup } from "./ingest/geo.ts";
+import { protectIp } from "./ingest/ip.ts";
+import { byteLength, normalizeMessage, type NormalizedMessage } from "./ingest/normalize.ts";
+import {
+  MAX_BATCH_BYTES,
+  type IngestMeta,
+  type IngestRejection,
+  type IngestResult,
+} from "./ingest/types.ts";
+import {
+  createProjectRegistry,
+  type CreateProjectInput,
+  type CreateWriteKeyInput,
+  type StaticProjectInput,
+  type UpdateProjectInput,
+} from "./projects.ts";
+import { normalizeEventList, normalizeExport } from "./reports/list.ts";
+import { validateFunnel, validateRetention, validateTrends } from "./reports/validate.ts";
+import type {
+  BotMode,
+  EventType,
+  Group,
+  GroupSummary,
+  IpMode,
+  JsonObject,
+  Person,
+  PersonSummary,
+  Project,
+  SegmentMessage,
+  StoredEvent,
+  WriteKey,
+} from "./schema.ts";
+import type { EventsStorage } from "./storage/contract.ts";
+import { createMemoryStorage } from "./storage/memory.ts";
+import { projectKey } from "./keys.ts";
+import type {
+  DeletePersonResult,
+  EventListQuery,
+  EventNameStat,
+  EventStore,
+  EventStoreCapabilities,
+  ExportQuery,
+  FunnelQuery,
+  FunnelResult,
+  GroupListQuery,
+  Page,
+  PersonListQuery,
+  RetentionQuery,
+  RetentionResult,
+  TrendsQuery,
+  TrendsResult,
+} from "./store/contract.ts";
+
+// ─── Options ────────────────────────────────────────────────────────────────────────────────
+
+/** IP handling defaults (ADR 0006 §7). */
+export interface IpOptions {
+  /** The `ipMode` of projects that don't set one. Default `"hash"`. */
+  mode?: IpMode;
+  /**
+   * Secret mixed into the daily hash salt. Default: a per-process random value (hashes then
+   * differ across processes and restarts — set one in production).
+   */
+  salt?: string;
+}
+
+/** Bot handling (ADR 0006 §6). */
+export interface BotOptions {
+  /** The `botMode` of projects that don't set one. Default `"drop"`. */
+  mode?: BotMode;
+  /** Extra user-agent patterns (substrings, case-insensitive, or regexes) on top of the defaults. */
+  patterns?: readonly (string | RegExp)[];
+  /** Replace detection entirely: `true` marks a bot. Receives the user agent (may be empty). */
+  detect?: (userAgent: string) => boolean;
+}
+
+/** In-process call batching. */
+export interface BatchOptions {
+  /** Flush when this many calls are queued. Default 100. */
+  maxSize?: number;
+  /** Flush this long after the first queued call, ms. Default 1000. */
+  intervalMs?: number;
+}
+
+/** Options of {@link createEvents}. */
+export interface EventsOptions<C extends Catalog | undefined = undefined> {
+  /** Where events, identities, persons, groups and rollups live (ADR 0003). */
+  store: EventStore;
+  /** Kit KV storage for projects and write keys. Default: memory (warns once when written). */
+  storage?: EventsStorage;
+  /** Projects declared in code: read-only, no storage needed. */
+  projects?: readonly StaticProjectInput[];
+  /** The tracking plan (`defineCatalog`, ADR 0011): types `track()` and validates ingest. */
+  catalog?: C;
+  /** Hooks: `before` (veto) / `after` around ingest, merges, data rights and config writes. */
+  hooks?: EventsHooksInput;
+  /** Reports errors thrown by `after` hooks. Default: a prefixed `console.warn`. */
+  onHookError?: HookErrorReporter;
+  ip?: IpOptions;
+  /** Geo lookup (runs before the IP is hashed or dropped). None by default; see `headerGeo()`. */
+  geo?: GeoLookup;
+  bots?: BotOptions;
+  /** The project for calls that name none. Default `"default"` (it always exists). */
+  defaultProject?: string;
+  /** Clock, epoch ms. Default `Date.now`. */
+  now?: () => number;
+  /** Every write (ingest, deletes, config) throws {@link ReadonlyError}. */
+  readonly?: boolean;
+  /**
+   * Batch in-process calls (`track`, `identify`, …): they resolve once queued, and failures go
+   * to `onError`. Default: off — each call is ingested before it resolves and throws on
+   * rejection.
+   */
+  batch?: boolean | BatchOptions;
+  /** Failures of batched in-process calls. Default: `console.warn`. */
+  onError?: (error: unknown) => void;
+}
+
+// ─── In-process calls ───────────────────────────────────────────────────────────────────────
+
+/** Fields every in-process call accepts. */
+export interface CallCommon {
+  /** Default: the engine's `defaultProject`. */
+  project?: string;
+  userId?: string | null;
+  anonymousId?: string | null;
+  messageId?: string;
+  /** When it happened. Default: now. */
+  timestamp?: string | Date | number;
+  context?: JsonObject;
+  integrations?: JsonObject;
+}
+
+type PropertiesArg<P> = Partial<P> extends P ? { properties?: P } : { properties: P };
+
+/** `track()` input; typed by the catalog when there is one. */
+export type TrackCall<C = undefined, N extends string = string> = CallCommon & {
+  event: N;
+} & PropertiesArg<CatalogProperties<C, N>>;
+
+/** `page()` input. */
+export interface PageCall extends CallCommon {
+  name?: string;
+  category?: string;
+  properties?: JsonObject;
+}
+
+/** `screen()` input. */
+export interface ScreenCall extends CallCommon {
+  name?: string;
+  category?: string;
+  properties?: JsonObject;
+}
+
+/** `identify()` input. */
+export interface IdentifyCall extends CallCommon {
+  traits?: JsonObject;
+}
+
+/** `group()` input. */
+export interface GroupCall extends CallCommon {
+  groupId: string;
+  traits?: JsonObject;
+}
+
+/** `alias()` input: `previousId`'s person merges into `userId`'s. */
+export interface AliasCall extends Omit<CallCommon, "userId"> {
+  previousId: string;
+  userId: string;
+}
+
+/** Who performs an admin operation (recorded in hook events / audit). */
+export interface ActorOptions {
+  actor?: Actor | null;
+}
+
+/** Everything `persons.export()` returns (GDPR access). */
+export interface PersonExport {
+  exportedAt: string;
+  person: Person;
+  groups: Group[];
+  events: StoredEvent[];
+}
+
+/** A person's or account's timeline query. */
+export type TimelineQuery = Omit<EventListQuery, "personId" | "groupId" | "distinctId">;
+
+// ─── The engine ─────────────────────────────────────────────────────────────────────────────
+
+/** What {@link createEvents} returns. */
+export interface Events<C extends Catalog | undefined = undefined> {
+  readonly store: EventStore;
+  readonly storage: EventsStorage;
+  readonly catalog: C;
+  readonly defaultProject: string;
+  readonly readonly: boolean;
+  readonly capabilities: EventStoreCapabilities;
+
+  /** Record an action. Typed by the catalog (event name union, schema input as properties). */
+  track<N extends CatalogEventName<C>>(call: TrackCall<C, N>): Promise<void>;
+  identify(call: IdentifyCall): Promise<void>;
+  page(call: PageCall): Promise<void>;
+  screen(call: ScreenCall): Promise<void>;
+  group(call: GroupCall): Promise<void>;
+  alias(call: AliasCall): Promise<void>;
+  /**
+   * The ingest core (HTTP, CLI importer and in-process calls). One bad message never fails the
+   * batch: it is reported in `rejected`. Throws `InvalidWriteKeyError`, `UnknownProjectError`,
+   * `PayloadTooLargeError` (> 500 KB), `ReadonlyError`, or what a `before("ingest")` hook throws.
+   */
+  ingest(messages: readonly unknown[], meta?: IngestMeta): Promise<IngestResult>;
+  /** Ingest queued in-process calls now (a no-op without `batch`). */
+  flush(): Promise<void>;
+
+  query: {
+    trends(q: TrendsQuery): Promise<TrendsResult>;
+    funnel(q: FunnelQuery): Promise<FunnelResult>;
+    retention(q: RetentionQuery): Promise<RetentionResult>;
+    /** Event list / live stream / timelines. */
+    events(q: EventListQuery): Promise<Page<StoredEvent>>;
+    eventNames(project: string): Promise<EventNameStat[]>;
+    propertyKeys(project: string, event?: string): Promise<string[]>;
+  };
+  persons: {
+    get(project: string, personId: string): Promise<Person | null>;
+    /** The person a distinct id (userId / anonymousId) maps to. */
+    byDistinctId(project: string, distinctId: string): Promise<Person | null>;
+    list(q: PersonListQuery): Promise<Page<PersonSummary>>;
+    timeline(q: TimelineQuery & { personId: string }): Promise<Page<StoredEvent>>;
+    /** GDPR erase: events of every mapped id, identities, memberships, the person. */
+    delete(project: string, personId: string, options?: ActorOptions): Promise<DeletePersonResult>;
+    /** GDPR access: the person, its accounts and all its events. */
+    export(project: string, personId: string, options?: ActorOptions): Promise<PersonExport>;
+  };
+  groups: {
+    get(project: string, groupId: string): Promise<Group | null>;
+    list(q: GroupListQuery): Promise<Page<GroupSummary>>;
+    timeline(q: TimelineQuery & { groupId: string }): Promise<Page<StoredEvent>>;
+  };
+  projects: {
+    create(input: CreateProjectInput, options?: ActorOptions): Promise<Project>;
+    get(id: string): Promise<Project | null>;
+    list(): Promise<Project[]>;
+    update(id: string, patch: UpdateProjectInput, options?: ActorOptions): Promise<Project>;
+    /** Removes the project, its write keys and **all its events and persons**. */
+    delete(id: string, options?: ActorOptions): Promise<void>;
+  };
+  keys: {
+    create(project: string, input?: CreateWriteKeyInput, options?: ActorOptions): Promise<WriteKey>;
+    list(project: string): Promise<WriteKey[]>;
+    revoke(key: string, options?: ActorOptions): Promise<WriteKey>;
+    /** The active write key, or `null` (cached 30 s). */
+    lookup(key: string): Promise<WriteKey | null>;
+  };
+  /** Every event of a project in range (bots included), oldest first. */
+  export(q: ExportQuery): AsyncIterable<StoredEvent>;
+  /** Flush queued calls; the engine refuses calls afterwards. The store is not closed. */
+  close(): Promise<void>;
+}
+
+/** Encode events as NDJSON (one JSON object per line), for exports and HTTP streams. */
+export function toNdjson(
+  events: AsyncIterable<unknown> | Iterable<unknown>,
+): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  const iterator =
+    Symbol.asyncIterator in events
+      ? (events as AsyncIterable<unknown>)[Symbol.asyncIterator]()
+      : (events as Iterable<unknown>)[Symbol.iterator]();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { value, done } = await iterator.next();
+      if (done) controller.close();
+      else controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
+    },
+    async cancel() {
+      await iterator.return?.();
+    },
+  });
+}
+
+let warnedMemoryStorage = false;
+
+/** Create the events engine. */
+export function createEvents<const C extends Catalog | undefined = undefined>(
+  options: EventsOptions<C>,
+): Events<C> {
+  if (!options?.store) throw new TypeError("createEvents: `store` is required");
+  const store = options.store;
+  const usingDefaultStorage = !options.storage;
+  const storage = options.storage ?? createMemoryStorage();
+  const now = options.now ?? (() => Date.now());
+  const defaultProject = options.defaultProject ?? "default";
+  const readonly = options.readonly ?? false;
+  const catalog = options.catalog as C;
+  const hooks = normalizeHooks<BeforeEvent, AfterEvent>(options.hooks);
+  const onHookError = options.onHookError ?? defaultHookErrorReporter;
+  const onError =
+    options.onError ?? ((error: unknown) => console.warn("[@xtandard/events]", error));
+  const salt = options.ip?.salt;
+  const ids = createIdGenerator({ format: "ulid", now });
+  const registry = createProjectRegistry({
+    storage,
+    ...(options.projects ? { projects: options.projects } : {}),
+    defaultProject,
+    defaults: { ipMode: options.ip?.mode ?? "hash", botMode: options.bots?.mode ?? "drop" },
+    now,
+  });
+  const detectBot =
+    options.bots?.detect ??
+    ((ua: string) =>
+      isBot(ua, {
+        strict: false,
+        ...(options.bots?.patterns ? { patterns: options.bots.patterns } : {}),
+      }));
+  let closed = false;
+
+  const at = () => new Date(now()).toISOString();
+  const after = (event: AfterEvent) => runAfter(hooks, event, onHookError);
+  const before = (event: BeforeEvent) => runBefore(hooks, event);
+  const assertWritable = (operation: string) => {
+    if (readonly) throw new ReadonlyError(`${operation}: @xtandard/events is in readonly mode`);
+  };
+  const warnMemory = () => {
+    if (usingDefaultStorage && !warnedMemoryStorage) {
+      warnedMemoryStorage = true;
+      console.warn(
+        "[@xtandard/events] projects and write keys are stored in memory (lost on restart): pass `storage`.",
+      );
+    }
+  };
+
+  const identity = createIdentity(store, {
+    beforeMerge: (e) => before({ type: "person.merge", ...e }),
+    afterMerge: (e) => after({ type: "person.merge", ...e, at: at() }),
+    mergeRefused: (e) => after({ type: "person.merge_refused", ...e, at: at() }),
+  });
+
+  const requireCapability = (flag: keyof EventStoreCapabilities, what: string) => {
+    if (!store.capabilities[flag]) throw new UnsupportedError(`This event store has no ${what}`);
+  };
+
+  // ── ingest ──
+  async function ingest(
+    messages: readonly unknown[],
+    meta: IngestMeta = {},
+  ): Promise<IngestResult> {
+    assertWritable("ingest");
+    if (!Array.isArray(messages)) {
+      throw new ValidationError([{ path: "batch", message: "must be an array of messages" }]);
+    }
+    let size: number;
+    try {
+      size = byteLength(JSON.stringify(messages));
+    } catch {
+      throw new ValidationError([{ path: "batch", message: "is not JSON-serializable" }]);
+    }
+    if (size > MAX_BATCH_BYTES) throw new PayloadTooLargeError(MAX_BATCH_BYTES);
+
+    let projectId = meta.project ?? defaultProject;
+    if (meta.writeKey !== undefined) {
+      const key = await registry.lookupKey(meta.writeKey);
+      if (!key) throw new InvalidWriteKeyError();
+      if (meta.project !== undefined && meta.project !== key.project) {
+        throw new InvalidWriteKeyError("Write key belongs to another project");
+      }
+      projectId = key.project;
+    }
+    const project = await registry.require(projectId);
+    const receivedAt = meta.receivedAt ?? now();
+
+    const rejected: IngestRejection[] = [];
+    let duplicates = 0;
+    let dropped = 0;
+    const seen = new Set<string>();
+    const prepared: { event: StoredEvent; message: NormalizedMessage }[] = [];
+
+    for (const [index, raw] of messages.entries()) {
+      const r = await normalizeMessage(raw, {
+        receivedAt,
+        ...(meta.type ? { type: meta.type } : {}),
+        ...(meta.sentAt !== undefined ? { sentAt: meta.sentAt } : {}),
+        ...(meta.context ? { context: meta.context } : {}),
+        ...(meta.ip ? { ip: meta.ip } : {}),
+        ...(meta.userAgent ? { userAgent: meta.userAgent } : {}),
+      });
+      if (!r.ok) {
+        rejected.push({
+          index,
+          ...(r.messageId ? { messageId: r.messageId } : {}),
+          code: r.code,
+          reason: r.reason,
+        });
+        continue;
+      }
+      const m = r.message;
+      if (seen.has(m.messageId)) {
+        duplicates++;
+        continue;
+      }
+
+      if (catalog && m.type === "track") {
+        const check = await catalog.check(m.event, m.properties);
+        if (check.status === "unknown" && catalog.unknown === "reject") {
+          rejected.push({
+            index,
+            messageId: m.messageId,
+            code: "unknown_event",
+            reason: `event ${JSON.stringify(m.event)} is not in the tracking plan`,
+          });
+          continue;
+        }
+        if (check.status === "invalid") {
+          if (catalog.onViolation === "reject") {
+            rejected.push({
+              index,
+              messageId: m.messageId,
+              code: "catalog_violation",
+              reason: `event ${JSON.stringify(m.event)} violates the tracking plan`,
+              issues: check.issues,
+            });
+            continue;
+          }
+          m.context.violations = check.issues as unknown as JsonObject[];
+        }
+      }
+
+      const bot = detectBot(m.userAgent ?? "");
+      if (bot && project.botMode === "drop") {
+        dropped++;
+        continue;
+      }
+      if (bot) m.context.bot = true;
+      seen.add(m.messageId);
+
+      const geo = await lookupGeo(options.geo, meta.request, m.ip ?? undefined);
+      const ip = await protectIp(
+        m.ip,
+        project.ipMode,
+        { project: project.id, ...(salt ? { salt } : {}) },
+        receivedAt,
+      );
+      prepared.push({
+        message: m,
+        event: {
+          id: ids.newId("e", receivedAt).slice(2),
+          project: project.id,
+          messageId: m.messageId,
+          type: m.type,
+          event: m.event,
+          distinctId: m.distinctId,
+          userId: m.userId,
+          anonymousId: m.anonymousId,
+          groupId: m.contextGroupId ?? m.groupId,
+          timestamp: m.timestamp,
+          receivedAt: m.receivedAt,
+          sentAt: m.sentAt,
+          properties: m.properties,
+          traits: m.traits,
+          context: m.context,
+          ip,
+          country: geo.country,
+          region: geo.region,
+          city: geo.city,
+          bot,
+        },
+      });
+    }
+
+    const events = prepared.map((p) => p.event);
+    if (events.length) {
+      const { request: _request, ...hookMeta } = meta;
+      await before({ type: "ingest", project: project.id, events, meta: hookMeta });
+    }
+
+    let inserted = new Set<string>();
+    if (events.length) {
+      await identity.serialize(project.id, async () => {
+        for (const { event, message } of prepared) {
+          if (event.bot) continue;
+          const outcome = await identity.apply({
+            project: project.id,
+            type: message.type,
+            distinctId: message.distinctId,
+            userId: message.userId,
+            anonymousId: message.anonymousId,
+            previousId: message.previousId,
+            groupId: message.groupId,
+            contextGroupId: message.contextGroupId,
+            timestamp: message.timestamp,
+            traits: message.traits,
+            context: message.context,
+          });
+          event.groupId = outcome.groupId;
+        }
+      });
+      const result = await store.insertEvents(events);
+      inserted = new Set(result.inserted);
+      duplicates += result.duplicates.length;
+    }
+
+    const stored = events.filter((e) => inserted.has(e.messageId));
+    const outcome: IngestResult = { accepted: stored.length, duplicates, dropped, rejected };
+    if (stored.length || rejected.length) {
+      await after({
+        type: "ingest",
+        project: project.id,
+        events: stored,
+        duplicates,
+        dropped,
+        rejected,
+        at: at(),
+      });
+    }
+    return outcome;
+  }
+
+  // ── in-process calls ──
+  const batch = options.batch
+    ? {
+        maxSize: (typeof options.batch === "object" ? options.batch.maxSize : undefined) ?? 100,
+        intervalMs:
+          (typeof options.batch === "object" ? options.batch.intervalMs : undefined) ?? 1000,
+      }
+    : null;
+  let queue: { project: string; message: SegmentMessage }[] = [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let flushing: Promise<void> = Promise.resolve();
+
+  const rejectionError = (message: SegmentMessage, r: IngestRejection): Error => {
+    if (r.code === "catalog_violation" || r.code === "unknown_event") {
+      const issues: CatalogIssue[] = r.issues ?? [{ message: r.reason }];
+      return new CatalogViolationError(String((message as { event?: unknown }).event), issues);
+    }
+    return new ValidationError([{ path: "message", message: r.reason }]);
+  };
+
+  async function drain(): Promise<void> {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    const items = queue;
+    queue = [];
+    const byProject = new Map<string, SegmentMessage[]>();
+    for (const item of items) {
+      const list = byProject.get(item.project) ?? [];
+      list.push(item.message);
+      byProject.set(item.project, list);
+    }
+    for (const [project, messages] of byProject) {
+      try {
+        const result = await ingest(messages, { project });
+        for (const r of result.rejected) onError(rejectionError(messages[r.index]!, r));
+      } catch (error) {
+        onError(error);
+      }
+    }
+  }
+
+  const flush = (): Promise<void> => {
+    flushing = flushing.then(drain, drain);
+    return flushing;
+  };
+
+  async function call(type: EventType, input: CallCommon & Record<string, unknown>): Promise<void> {
+    if (closed) throw new Error("@xtandard/events: the engine is closed");
+    assertWritable(type);
+    if (!input || typeof input !== "object") {
+      throw new ValidationError([{ path: "", message: `${type}() takes an object` }]);
+    }
+    const { project: projectInput, ...rest } = input;
+    const project = projectInput ?? defaultProject;
+    const message = { ...rest, type } as SegmentMessage;
+    if (!batch) {
+      const result = await ingest([message], { project });
+      const r = result.rejected[0];
+      if (r) throw rejectionError(message, r);
+      return;
+    }
+    queue.push({ project, message });
+    if (queue.length >= batch.maxSize) void flush();
+    else if (!timer) timer = setTimeout(() => void flush(), batch.intervalMs);
+  }
+
+  const timelineQuery = <Q extends TimelineQuery>(q: Q) => {
+    requireCapability("timelines", "timelines");
+    return q;
+  };
+
+  const engine: Events<C> = {
+    store,
+    storage,
+    catalog,
+    defaultProject,
+    readonly,
+    capabilities: store.capabilities,
+
+    track: (input) => call("track", input as unknown as CallCommon & Record<string, unknown>),
+    identify: (input) => call("identify", input as unknown as CallCommon & Record<string, unknown>),
+    page: (input) => call("page", input as unknown as CallCommon & Record<string, unknown>),
+    screen: (input) => call("screen", input as unknown as CallCommon & Record<string, unknown>),
+    group: (input) => call("group", input as unknown as CallCommon & Record<string, unknown>),
+    alias: (input) => call("alias", input as unknown as CallCommon & Record<string, unknown>),
+    ingest,
+    flush,
+
+    query: {
+      async trends(q) {
+        requireCapability("trends", "trends");
+        validateTrends(q, store.capabilities);
+        await registry.require(q.project);
+        return store.trends(q);
+      },
+      async funnel(q) {
+        requireCapability("funnels", "funnels");
+        validateFunnel(q, store.capabilities);
+        await registry.require(q.project);
+        return store.funnel(q);
+      },
+      async retention(q) {
+        requireCapability("retention", "retention");
+        validateRetention(q, store.capabilities);
+        await registry.require(q.project);
+        return store.retention(q);
+      },
+      async events(q) {
+        const n = normalizeEventList(q);
+        if (n.personId !== null || n.groupId !== null) requireCapability("timelines", "timelines");
+        await registry.require(q.project);
+        return store.events(q);
+      },
+      async eventNames(project) {
+        await registry.require(project);
+        return store.eventNames(project);
+      },
+      async propertyKeys(project, event) {
+        await registry.require(project);
+        return store.propertyKeys(project, event);
+      },
+    },
+
+    persons: {
+      get: (project, personId) => store.getPerson(project, personId),
+      async byDistinctId(project, distinctId) {
+        const personId = (await store.resolve(project, [distinctId])).get(distinctId);
+        return personId ? store.getPerson(project, personId) : null;
+      },
+      list: (q) => store.listPersons(q),
+      timeline: async (q) => engine.query.events(timelineQuery(q)),
+      async delete(project, personId, opts = {}) {
+        assertWritable("persons.delete");
+        const actor = opts.actor ?? null;
+        if (!(await store.getPerson(project, personId))) {
+          throw new NotFoundError(`Person ${JSON.stringify(personId)} not found`);
+        }
+        await before({ type: "person.delete", project, personId, actor });
+        const result = await identity.serialize(project, () =>
+          store.deletePerson(project, personId),
+        );
+        await after({ type: "person.delete", project, personId, result, actor, at: at() });
+        return result;
+      },
+      async export(project, personId, opts = {}) {
+        const actor = opts.actor ?? null;
+        const person = await store.getPerson(project, personId);
+        if (!person) throw new NotFoundError(`Person ${JSON.stringify(personId)} not found`);
+        await before({ type: "person.export", project, personId, actor });
+        const events: StoredEvent[] = [];
+        for await (const e of store.exportEvents({ project, personId })) events.push(e);
+        const groups = (
+          await Promise.all(person.groups.map((g) => store.getGroup(project, g)))
+        ).filter((g): g is Group => g !== null);
+        const exported: PersonExport = { exportedAt: at(), person, groups, events };
+        await after({
+          type: "person.export",
+          project,
+          personId,
+          person,
+          events: events.length,
+          actor,
+          at: exported.exportedAt,
+        });
+        return exported;
+      },
+    },
+
+    groups: {
+      get: (project, groupId) => store.getGroup(project, groupId),
+      list: (q) => store.listGroups(q),
+      timeline: async (q) => engine.query.events(timelineQuery(q)),
+    },
+
+    projects: {
+      async create(input, opts = {}) {
+        assertWritable("projects.create");
+        const actor = opts.actor ?? null;
+        const project = await registry.draftCreate(input);
+        await before({ type: "project.create", project, actor });
+        warnMemory();
+        await storage.setItem(projectKey(project.id), project);
+        await after({ type: "project.create", project, actor, at: at() });
+        return project;
+      },
+      get: (id) => registry.get(id),
+      list: () => registry.list(),
+      async update(id, patch, opts = {}) {
+        assertWritable("projects.update");
+        const actor = opts.actor ?? null;
+        const [project, previous] = await registry.draftUpdate(id, patch);
+        await before({ type: "project.update", project, previous, actor });
+        warnMemory();
+        await storage.setItem(projectKey(id), project);
+        await after({ type: "project.update", project, previous, actor, at: at() });
+        return project;
+      },
+      async delete(id, opts = {}) {
+        assertWritable("projects.delete");
+        const actor = opts.actor ?? null;
+        const project = await registry.require(id);
+        if (registry.isStatic(id)) {
+          throw new ReadonlyError(`Project ${JSON.stringify(id)} is declared in code (read-only)`);
+        }
+        await before({ type: "project.delete", project, actor });
+        await identity.serialize(id, () => store.deleteProject(id));
+        if (project.createdAt !== new Date(0).toISOString()) await registry.delete(id);
+        await after({ type: "project.delete", project, actor, at: at() });
+      },
+    },
+
+    keys: {
+      async create(project, input = {}, opts = {}) {
+        assertWritable("keys.create");
+        const actor = opts.actor ?? null;
+        const key = await registry.draftKey(project, input);
+        await before({ type: "key.create", key, actor });
+        warnMemory();
+        await registry.saveKey(key);
+        await after({ type: "key.create", key, actor, at: at() });
+        return key;
+      },
+      list: (project) => registry.listKeys(project),
+      async revoke(key, opts = {}) {
+        assertWritable("keys.revoke");
+        const actor = opts.actor ?? null;
+        if (registry.isStaticKey(key)) {
+          throw new ReadonlyError("A write key declared in code can't be revoked at runtime");
+        }
+        const found = await registry.getKey(key);
+        if (!found) throw new NotFoundError("Write key not found");
+        if (found.revokedAt) return found;
+        await before({ type: "key.revoke", key: found, actor });
+        const revoked = await registry.revokeKey(key);
+        await after({ type: "key.revoke", key: revoked, actor, at: at() });
+        return revoked;
+      },
+      lookup: (key) => registry.lookupKey(key),
+    },
+
+    export(q) {
+      normalizeExport(q);
+      return store.exportEvents(q);
+    },
+
+    async close() {
+      await flush();
+      closed = true;
+    },
+  };
+  return engine;
+}
