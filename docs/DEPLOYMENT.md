@@ -45,6 +45,15 @@ The `Docker` workflow builds the image, smoke-tests it and pushes it to GHCR on 
 
 ## Before production
 
+> [!CAUTION]
+> **The default is wide open.** With no `auth` and no `authorization` (the defaults, and the
+> standalone server without `AUTH_MODE`), every caller of `/api/*` and the panel is an anonymous
+> **admin**: it can read every event and person, run exports (`export:run`, `persons:export`),
+> erase persons and delete whole projects. That is only acceptable on a private network or behind
+> your own gateway. Before exposing the handler, set `auth` + `authorization`
+> ([AUTHORIZATION.md](./AUTHORIZATION.md)) — or, in the image, `AUTH_MODE=basic` — and give
+> operators the narrowest role.
+
 - **Authenticate the panel.** Without `auth` every caller is an admin. Use basic auth for operators
   or `delegatedAuth` with your session ([AUTHORIZATION.md](./AUTHORIZATION.md)). Ingest stays open
   to write keys by design: write keys are public (they ship in your web bundle) and only allow
