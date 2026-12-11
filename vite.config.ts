@@ -40,6 +40,7 @@ export default defineConfig(
       "src/entry-hono.ts",
       "src/entry-next.ts",
       "src/cli.ts",
+      "src/entry-react.ts",
     ],
     typecheck: true,
     coverage: {
