@@ -3,7 +3,7 @@
 All notable changes to `@xtandard/events`. Versions follow ZeroVer (`0.x`); entries are generated
 from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)).
 
-## Unreleased — v0.1.0
+## v0.1.0
 
 The first release: embeddable event tracking and product analytics as a library, built on
 [`@xtandard/kit`](https://me.xantiagoma.com/xtandard-kit/) and
