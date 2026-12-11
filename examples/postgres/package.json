@@ -1,0 +1,13 @@
+{
+  "name": "example-postgres",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "bun run src/demo.ts"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.2.0",
+    "@xtandard/events": "file:../..",
+    "drizzle-orm": "^0.45.2"
+  }
+}

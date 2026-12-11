@@ -95,3 +95,27 @@ describe("hooks", () => {
     >().toEqualTypeOf<string>();
   });
 });
+
+describe("bridges accept the engine structurally", () => {
+  test("flags tracker and experiment funnel take createEvents()", async () => {
+    const { flagsExposureTracker, experimentFunnel } = await import("../src/bridges/flags.ts");
+    const plain = createEvents({ store: createMemoryEventStore() });
+    expectTypeOf(flagsExposureTracker(plain)).toBeFunction();
+    expectTypeOf(
+      experimentFunnel(plain, { flag: "f", conversionEvent: "Paid", from: 0, to: 1 }),
+    ).resolves.toHaveProperty("variants");
+    // A catalog that allows unknown events still accepts exposures.
+    flagsExposureTracker(createEvents({ store: createMemoryEventStore(), catalog: allow }));
+  });
+
+  test("audit / webhooks hooks are EventsHooks", async () => {
+    const { auditHooks } = await import("../src/bridges/audit.ts");
+    const { webhooksHooks } = await import("../src/bridges/webhooks.ts");
+    expectTypeOf(auditHooks({ record: () => {} })).toEqualTypeOf<EventsHooks>();
+    expectTypeOf(
+      webhooksHooks({ publish: async () => {} }, { application: "app" }),
+    ).toEqualTypeOf<EventsHooks>();
+    // @ts-expect-error — ingest is never audited
+    auditHooks({ record: () => {} }, { events: ["ingest"] });
+  });
+});

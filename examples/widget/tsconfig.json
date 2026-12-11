@@ -1,0 +1,50 @@
+{
+  // The page bundles the *built* embed (`bun run build` at the repo root): its stylesheet is
+  // compiled Tailwind, scoped under `.xtandard-events`. Everything else maps to src/ like
+  // ../tsconfig.json. Copied out of the repo, delete this file and `bun install`.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@xtandard/events": ["../../src/index.ts"],
+      "@xtandard/events/catalog": ["../../src/catalog.ts"],
+      "@xtandard/events/testing": ["../../src/testing.ts"],
+      "@xtandard/events/store/memory": ["../../src/entry-store-memory.ts"],
+      "@xtandard/events/store/postgres": ["../../src/entry-store-postgres.ts"],
+      "@xtandard/events/store/sqlite": ["../../src/entry-store-sqlite.ts"],
+      "@xtandard/events/storage/memory": ["../../src/entry-storage-memory.ts"],
+      "@xtandard/events/storage/file": ["../../src/entry-storage-file.ts"],
+      "@xtandard/events/storage/redis": ["../../src/entry-storage-redis.ts"],
+      "@xtandard/events/storage/postgres": ["../../src/entry-storage-postgres.ts"],
+      "@xtandard/events/storage/drizzle": ["../../src/entry-storage-drizzle.ts"],
+      "@xtandard/events/storage/mongodb": ["../../src/entry-storage-mongodb.ts"],
+      "@xtandard/events/storage/sqlite": ["../../src/entry-storage-sqlite.ts"],
+      "@xtandard/events/storage/libsql": ["../../src/entry-storage-libsql.ts"],
+      "@xtandard/events/storage/unstorage": ["../../src/entry-storage-unstorage.ts"],
+      "@xtandard/events/storage/cloudflare-kv": ["../../src/entry-storage-cloudflare-kv.ts"],
+      "@xtandard/events/drizzle/pg": ["../../src/entry-drizzle-pg.ts"],
+      "@xtandard/events/drizzle/mysql": ["../../src/entry-drizzle-mysql.ts"],
+      "@xtandard/events/drizzle/sqlite": ["../../src/entry-drizzle-sqlite.ts"],
+      "@xtandard/events/auth/none": ["../../src/entry-auth-none.ts"],
+      "@xtandard/events/auth/basic": ["../../src/entry-auth-basic.ts"],
+      "@xtandard/events/auth/delegated": ["../../src/entry-auth-delegated.ts"],
+      "@xtandard/events/authorization/none": ["../../src/entry-authorization-none.ts"],
+      "@xtandard/events/authorization/roles": ["../../src/entry-authorization-roles.ts"],
+      "@xtandard/events/authorization/delegated": ["../../src/entry-authorization-delegated.ts"],
+      "@xtandard/events/bun": ["../../src/entry-bun.ts"],
+      "@xtandard/events/elysia": ["../../src/entry-elysia.ts"],
+      "@xtandard/events/elysia2": ["../../src/entry-elysia2.ts"],
+      "@xtandard/events/express": ["../../src/entry-express.ts"],
+      "@xtandard/events/hono": ["../../src/entry-hono.ts"],
+      "@xtandard/events/next": ["../../src/entry-next.ts"],
+      "@xtandard/events/hooks/log": ["../../src/entry-hooks-log.ts"],
+      "@xtandard/events/bridges/audit": ["../../src/entry-bridges-audit.ts"],
+      "@xtandard/events/bridges/webhooks": ["../../src/entry-bridges-webhooks.ts"],
+      "@xtandard/events/bridges/flags": ["../../src/entry-bridges-flags.ts"],
+      "@xtandard/events/react": ["../../src/entry-react.ts"],
+      "@xtandard/events/react/embed": ["../../dist/react-embed.js"],
+      "@xtandard/events/react/styles.css": ["../../dist/react.css"]
+    }
+  },
+  "include": ["src"]
+}

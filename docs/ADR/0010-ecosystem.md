@@ -12,4 +12,6 @@
 
 Event names emitted to the audit / webhooks bridges: `events.person_deleted`, `events.person_merged`,
 `events.person_exported`, `events.project_created`, `events.key_created`, `events.key_revoked`,
-`events.tracked`.
+`events.tracked`. Implemented in 0.1 with three more, so every engine change is covered:
+`events.person_merge_refused`, `events.project_updated`, `events.project_deleted` (the webhooks
+bridge publishes with `webhooks.publish(application, …)`; see [ECOSYSTEM](../ECOSYSTEM.md)).

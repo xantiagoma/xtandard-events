@@ -1,0 +1,13 @@
+{
+  "name": "example-elysia",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "demo": "bun run src/demo.ts"
+  },
+  "dependencies": {
+    "@xtandard/events": "file:../..",
+    "elysia": "^1.4"
+  }
+}
