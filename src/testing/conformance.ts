@@ -709,6 +709,31 @@ export function runEventStoreConformance(
         });
       }
 
+      test("breakdown values: strings, numbers and booleans as JSON text, the rest (none)", async (s) => {
+        const p = freshProject("bd");
+        await s.insertEvents(
+          [12.5, 3, true, "x", null, { a: 1 }, [1], -0.25].map((v) =>
+            makeEvent(p, { event: "B", timestamp: BASE, properties: { v } }),
+          ),
+        );
+        const t = await s.trends({
+          project: p,
+          from: BASE,
+          to: BASE + 86_400_000,
+          interval: "day",
+          series: [{ event: "B", math: "total" }],
+          breakdown: { field: "properties.v" },
+        });
+        expect(t.lines.map((l) => [l.breakdown, l.total])).toEqual([
+          ["(none)", 3],
+          ["-0.25", 1],
+          ["12.5", 1],
+          ["3", 1],
+          ["true", 1],
+          ["x", 1],
+        ]);
+      });
+
       test("limits are ReportLimitErrors, malformed queries ValidationErrors", async (s) => {
         const p = freshProject("lim");
         const range = { project: p, from: "2026-01-01", to: "2026-01-08" };
