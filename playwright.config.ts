@@ -3,8 +3,8 @@ import { definePlaywrightConfig } from "@xtandard/kit/build";
 /**
  * Browser e2e for the admin SPA and the React embed + hooks. Builds the library
  * (the `/react` hooks entry), the UI bundle and the embed (dist/react-embed.js +
- * scoped react.css), then boots the e2e server — the kit panel over the isolated
- * mock API (e2e/server.ts, e2e/mock-api.ts), to be swapped for the real handler.
+ * scoped react.css), then boots the e2e server — the real handler over an in-memory
+ * engine seeded with the demo dataset (e2e/server.ts, scripts/seed-demo.ts).
  *
  *   bun run test:e2e
  */

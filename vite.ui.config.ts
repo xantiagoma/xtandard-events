@@ -5,7 +5,7 @@ import { defineUiConfig } from "@xtandard/kit/build";
 // injected <base> tag. `src/ui/public/` (the favicon) is copied as-is.
 //
 // `bun run dev:ui` serves the SPA with HMR and proxies `/config` and `/api` to an events panel:
-// the e2e server by default (`bun e2e/server.ts`, the seeded mock API on :3412), or any panel via
+// the e2e server by default (`bun e2e/server.ts`, the real handler over the seeded demo on :3412), or any panel via
 // `EVENTS_API=http://localhost:3000`.
 const target = process.env.EVENTS_API ?? "http://localhost:3412";
 

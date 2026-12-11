@@ -1,0 +1,4 @@
+{"event_type":"pageview","eventn_ctx_event_id":"j-1","user":{"anonymous_id":"ja1"},"utc_time":"2026-11-30T10:00:00.000Z","url":"https://site.test/pricing?x=1","page_title":"Pricing","doc_path":"/pricing","doc_search":"?x=1","referer":"https://search.test/","user_agent":"Mozilla/5.0","utm":{"source":"news","campaign":"winter"}}
+{"event_type":"user_identify","eventn_ctx_event_id":"j-2","user":{"anonymous_id":"ja1","id":"ju1","email":"j@site.test","name":"Jo"},"utc_time":"2026-11-30T10:01:00.000Z"}
+{"event_type":"Clicked CTA","eventn_ctx_event_id":"j-3","user":{"anonymous_id":"ja1","id":"ju1"},"utc_time":"2026-11-30T10:02:00.000Z","button":"buy"}
+{"type":"track","event":"Jitsu Two","userId":"ju1","messageId":"j-4","timestamp":"2026-11-30T10:03:00.000Z"}

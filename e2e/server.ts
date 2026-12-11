@@ -1,17 +1,21 @@
 /**
- * The Playwright e2e server (also behind `bun run dev:ui`'s API proxy and the screenshots): the kit
- * panel handler serving the built SPA (`dist/ui`) with the **mock** API (`e2e/mock-api.ts`) over a
- * seeded dataset. When the real handler lands, swap `createMockApi` for `createFetchHandler` over a
- * seeded in-memory engine; the specs only talk HTTP. Run under Bun:
+ * The Playwright e2e server (also behind `bun run dev:ui`'s API proxy and the screenshots): the
+ * **real** handler (`createFetchHandler`: ingest + API + the built SPA from `dist/ui`) over an
+ * in-memory engine seeded with the deterministic demo (`scripts/seed-demo.ts`, through `ingest`).
+ * Run under Bun:
  *
  *   bun e2e/server.ts            # PORT=3412 by default
  *
- * Panels (one dataset):
- *   /            the admin panel (every action)
+ * Panels (one engine):
+ *   /            the admin panel (every action; viewer tokens on)
  *   /readonly/   the same panel with `readonly: true` (writes hidden, 423 on write)
  *   /analyst/    a principal allowed the read actions only (no persons:write, keys:write…)
  *
+ * Live traffic: every live poll of project `default` (`GET …/events?after=<cursor>`) first ingests
+ * two events (an Acme member's and another identified person's), so the live views stream.
+ *
  * Test-only routes (outside the panels):
+ *   GET /e2e/segment[?batching=1]  → a page loading `@segment/analytics-next` against this server
  *   GET /healthcheck              → 200 (the main panel's own)
  *   GET /e2e/token?project=&group= → { token } a viewer token for the widget specs
  *   GET /e2e/embed?view=&theme=&host=&token=
@@ -19,29 +23,60 @@
  *                                   the widget (`view=widget`, needs `token`) or the hooks (`view=hooks`)
  */
 
-import { createPanelHandler } from "@xtandard/kit/server";
-import { ALL_ACTIONS, createMockApi, createMockData, mockViewerToken } from "./mock-api.ts";
+import { createEvents } from "../src/engine.ts";
+import { ALL_ACTIONS } from "../src/authorization/contract.ts";
+import { createFetchHandler, type EventsPanelOptions } from "../src/server/create-fetch-handler.ts";
+import { createMemoryStorage } from "../src/storage/memory.ts";
+import { createMemoryEventStore } from "../src/store/memory.ts";
+import { createViewerToken } from "../src/viewer.ts";
+import { demoGeo, liveMessage, pinnedPersonIds, seedDemo } from "../scripts/seed-demo.ts";
 
 const PORT = Number(process.env.PORT ?? 3412);
 const ROOT = new URL("..", import.meta.url);
 const uiDir = new URL("dist/ui", ROOT).pathname;
 const title = process.env.TITLE ?? "Acme Analytics";
-const data = createMockData();
+const VIEWER_SECRET = "e2e-viewer-secret";
 
-const panel = (basePath: string, extra: { readonly?: boolean; allowed?: readonly string[] } = {}) =>
-  createPanelHandler({
+const ids = pinnedPersonIds();
+const events = createEvents({
+  store: createMemoryEventStore({ generateId: ids.generateId }),
+  storage: createMemoryStorage(),
+  geo: demoGeo,
+});
+const demo = await seedDemo(events, { pin: ids.pin });
+
+const panel = (basePath: string, extra: Partial<EventsPanelOptions> = {}) =>
+  createFetchHandler({
+    events,
     basePath,
     title,
-    readonly: extra.readonly,
-    globalName: "__EVENTS_CONFIG__",
     uiDir,
     cors: { origin: "*" },
-    api: createMockApi({ data, title, basePath, ...extra }),
+    viewer: { secret: VIEWER_SECRET, allow: ["events:read", "persons:read"] },
+    ...extra,
   });
 
 const main = panel("");
 const readonlyPanel = panel("/readonly", { readonly: true });
-const analyst = panel("/analyst", { allowed: ALL_ACTIONS.filter((a) => a.endsWith(":read")) });
+const READS = new Set<string>(ALL_ACTIONS.filter((a) => a.endsWith(":read")));
+const analyst = panel("/analyst", {
+  authorization: { authorize: async ({ action }) => READS.has(action) },
+});
+
+// Live traffic: identified people except "Ada Hopper" (the people spec deletes her).
+const live = demo.people.filter((p) => p.userId && p.name !== "Ada Hopper");
+const acmeLive = live.filter((p) => p.group === "acme");
+let tick = 0;
+const LIVE_POLL = /^(?:\/readonly|\/analyst)?\/api\/projects\/default\/events$/;
+async function maybeLive(url: URL): Promise<void> {
+  const after = url.searchParams.get("after");
+  if (!after || !LIVE_POLL.test(url.pathname)) return;
+  const n = tick++;
+  await events.ingest(
+    [liveMessage(acmeLive[n % acmeLive.length]!, n), liveMessage(live[n % live.length]!, n + 1)],
+    { project: "default" },
+  );
+}
 
 const html = (body: string, status = 200): Response =>
   new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8" } });
@@ -75,6 +110,26 @@ const EMBED_HOST_HTML = `<!doctype html>
   </body>
 </html>`;
 
+const SEGMENT_HOST_HTML = (writeKey: string) => `<!doctype html>
+<html lang="en" data-write-key="${writeKey}">
+  <head><meta charset="utf-8" /><title>analytics.js host</title></head>
+  <body>
+    <h1>analytics.js host</h1>
+    <script type="module" src="/e2e/segment.js"></script>
+  </body>
+</html>`;
+
+let segmentBundle: Promise<string> | undefined;
+const buildSegmentHost = async (): Promise<string> => {
+  const result = await Bun.build({
+    entrypoints: [new URL("./segment-host.ts", import.meta.url).pathname],
+    target: "browser",
+    define: { "process.env.NODE_ENV": '"production"' },
+  });
+  if (!result.success) throw new AggregateError(result.logs, "segment host bundle failed");
+  return result.outputs[0]!.text();
+};
+
 let embedBundle: Promise<string> | undefined;
 const buildEmbedHost = async (): Promise<string> => {
   const result = await Bun.build({
@@ -94,13 +149,18 @@ const under = (path: string, base: string) => path === base || path.startsWith(`
 Bun.serve({
   port: PORT,
   idleTimeout: 60,
-  async fetch(request) {
+  async fetch(request, server) {
     const url = new URL(request.url);
     switch (url.pathname) {
       case "/e2e/token": {
         const project = url.searchParams.get("project") ?? "default";
         const group = url.searchParams.get("group") ?? undefined;
-        return Response.json({ token: mockViewerToken({ project, ...(group ? { group } : {}) }) });
+        const token = await createViewerToken(VIEWER_SECRET, {
+          project,
+          ...(group ? { group } : {}),
+          allow: ["events:read", "persons:read"],
+        });
+        return Response.json({ token });
       }
       case "/e2e/embed": {
         const host = url.searchParams.get("host");
@@ -112,6 +172,13 @@ Bun.serve({
               : EMBED_HOST_HTML;
         return html(markup);
       }
+      case "/e2e/segment":
+        return html(SEGMENT_HOST_HTML(demo.keys.default![0]!));
+      case "/e2e/segment.js":
+        segmentBundle ??= buildSegmentHost();
+        return new Response(await segmentBundle, {
+          headers: { "content-type": "text/javascript; charset=utf-8" },
+        });
       case "/e2e/embed.js":
         embedBundle ??= buildEmbedHost();
         return new Response(await embedBundle, {
@@ -120,10 +187,13 @@ Bun.serve({
       case "/e2e/react.css":
         return distFile("react.css", "text/css; charset=utf-8");
     }
-    if (under(url.pathname, "/readonly")) return readonlyPanel.fetch(request);
-    if (under(url.pathname, "/analyst")) return analyst.fetch(request);
-    return main.fetch(request);
+    await maybeLive(url);
+    if (under(url.pathname, "/readonly")) return readonlyPanel.fetch(request, server);
+    if (under(url.pathname, "/analyst")) return analyst.fetch(request, server);
+    return main.fetch(request, server);
   },
 });
 
-console.log(`e2e server listening on http://localhost:${PORT}`);
+console.log(
+  `e2e server listening on http://localhost:${PORT} (${demo.accepted} demo events, keys ${JSON.stringify(demo.keys)})`,
+);

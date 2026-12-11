@@ -41,6 +41,64 @@ a call is ingested before it resolves and **throws** when its message is rejecte
 `createEvents({ batch: { maxSize: 100, intervalMs: 1000 } })` calls are queued and resolve at once;
 queues flush by size, by timer, on `flush()` and on `close()`, and failures go to `onError`.
 
+## HTTP
+
+Mount the handler ([HTTP_API.md](./HTTP_API.md#the-handler)) and point any Segment SDK at it: the
+routes are Segment's (`/v1/batch`, `/v1/track`…, analytics.js `/v1/{t,i,p,s,g,a}`, the beacon
+`/v1/b`, `/v1/projects/:writeKey/settings`), authenticated with a project's write key. Responses
+are `200 { success: true }` (plus `rejected` when some messages were skipped); retries with the same
+`messageId` are deduplicated. Full route and error list:
+[HTTP_API.md](./HTTP_API.md#ingest-routes).
+
+**analytics.js** (`@segment/analytics-next`): set `cdnURL` to your mount. The SDK fetches
+`{cdnURL}/v1/projects/{writeKey}/settings`, and the settings name this server as `apiHost`, so
+every call comes back here:
+
+```ts
+import { AnalyticsBrowser } from "@segment/analytics-next";
+
+export const analytics = AnalyticsBrowser.load({
+  writeKey: "wk_…",
+  cdnURL: "https://example.com/events", // the mount: settings + apiHost come from it
+});
+analytics.page();
+analytics.identify("user_1", { email: "ada@example.com" });
+analytics.track("Signed Up", { plan: "pro" });
+```
+
+Behind a proxy or CDN, set `trustProxy` (the advertised host comes from `X-Forwarded-Host` /
+`X-Forwarded-Proto`) or `publicUrl`. Without loading settings, pass the host yourself:
+`{ integrations: { "Segment.io": { apiHost: "example.com/events/v1", protocol: "https" } } }`.
+Batching (`deliveryStrategy: { strategy: "batching" }`) posts to `/v1/b` with `keepalive` on page
+hide: supported.
+
+**Server SDKs** (`@segment/analytics-node` and the other languages' libraries): `host` is the
+origin, and the SDK resolves `path` against it, **dropping any path in `host`**. A mount under a
+base path therefore goes in `path`:
+
+```ts
+import { Analytics } from "@segment/analytics-node";
+
+const analytics = new Analytics({
+  writeKey: "wk_…",
+  host: "https://example.com",
+  path: "/events/v1/batch", // basePath + /v1/batch (default "/v1/batch" for a root mount)
+});
+analytics.track({ userId: "user_1", event: "Invoice Paid", properties: { amount: 30 } });
+await analytics.closeAndFlush();
+```
+
+**curl** (the HTTP API is plain JSON; the write key is the Basic username):
+
+```sh
+curl https://example.com/events/v1/track -u 'wk_…:' -H 'content-type: application/json' \
+  -d '{"userId":"user_1","event":"Signed Up","properties":{"plan":"pro"}}'
+```
+
+The IP the pipeline sees is the socket's (from the adapter) or, with `trustProxy`, the first
+forwarding hop ([Client IP](#client-ip)). Headless browsers (`HeadlessChrome`, …) are bots and are
+dropped under the default `botMode: "drop"`; the response is still `200`.
+
 ## The pipeline
 
 1. **Write key → project.** `meta.writeKey` is looked up (cached 30 s); else `meta.project`; else

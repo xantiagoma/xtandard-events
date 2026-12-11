@@ -50,6 +50,46 @@ The scoping is the server's, not the UI's: a viewer token's queries get `groupId
 server-side, and every other project answers `403`. Default `allow` is `["events:read"]`; add
 `persons:read` to let customers browse their own members.
 
+## Server setup
+
+Configure the handler with the secret your backend mints with:
+
+```ts
+createFetchHandler({
+  events,
+  basePath: "/events",
+  viewer: {
+    secret: process.env.EVENTS_VIEWER_SECRET!, // or [newSecret, oldSecret] while rotating
+    allow: ["events:read", "persons:read"], // optional cap on what tokens may grant
+  },
+  cors: { origin: "https://app.example.com" }, // the widget's host, when cross-origin
+});
+```
+
+Without `viewer`, `POST …/viewer-tokens` answers `501` and `Bearer evt_…` is not recognised. The
+standalone server and the CLI enable it with `VIEWER_SECRET`.
+
+`createViewerToken(secret, { project, group?, allow?, expiresIn? })` signs a stateless token (kit
+scoped tokens, prefix `evt_`, HMAC): `project` is required; `allow` defaults to `["events:read"]`
+and may only contain `events:read` and `persons:read`; `expiresIn` is a duration (`"15m"`, `"1h"`,
+default 1 h) or milliseconds. `verifyViewerToken(secret, token)` returns the claims or throws
+`ViewerTokenError` (`401 VIEWER_TOKEN` over HTTP).
+
+**What the server enforces** for a request carrying a viewer token (your `auth` and
+`authorization` are not consulted):
+
+- only the token's project, only its `allow` actions — everything else is `403`;
+- with `group`: trends, funnels and retention get `groupId = group` added to their `where`
+  (retention's default cohort becomes "any event in the account"), the event list and live stream
+  are filtered to that account, the persons list is limited to its members (another member's page
+  is `404`), and the accounts list shows only that account;
+- `/config` answers `viewer: { project, group?, expiresAt }`, `allowed` = the token's actions and
+  `projects` = that project only.
+
+The event-name and property-key pickers list the project's names and keys (they are the tracking
+plan, not data); for a group viewer the event-name counts are withheld (`0`), since they would be
+project-wide.
+
 ## Props
 
 `<EventsWidget>` takes the [embed props](./UI.md#the-embed) plus `token` (required). Routing

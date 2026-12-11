@@ -17,3 +17,10 @@
   SQLite: funnel ~170 ms). Gate on main: 531 vitest + 96 bun tests green.
 - Brand: the X as a trend line with a data point (`docs/assets/`, `docs/BRAND.md`).
 - Workers now: `events-ui` (t125), `events-server` (t126), `events-docs` (t127).
+- `feat/server` (events-server): Segment ingest routes (batch/import/b, six calls + short routes,
+  settings, gzip, 413, CORS `*`), query + admin API on the kit router with OpenAPI, viewer tokens
+  (`evt_`, group force-scoping), auth/authorization entries (roles viewer/analyst/admin), adapters
+  (bun, hono, express, next, elysia 1/2), CLI (`serve`, `import` Segment/Jitsu, `export`,
+  `projects`, `keys`, `migrate`), standalone Docker app, real analytics-node + analytics-next e2e,
+  e2e server on the real handler with `scripts/seed-demo.ts`, docs (HTTP_API, ADAPTERS,
+  AUTHORIZATION, CLI, DEPLOYMENT, INGEST/WIDGET server halves).
