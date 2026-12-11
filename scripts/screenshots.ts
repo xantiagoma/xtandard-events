@@ -1,7 +1,7 @@
 /**
  * Docs screenshots of the real UI against the seeded mock API, light and dark:
  * docs/assets/screenshots/ui-{insights,funnels,retention,people,person,accounts,account,live,
- * projects,widget,embed}-{light,dark}.png.
+ * projects,empty,widget,embed,hooks}-{light,dark}.png.
  *
  *   bun run build && bun run screenshots
  *
@@ -69,24 +69,24 @@ const SHOTS: Shot[] = [
         where: [],
         chart: "line",
       })}`,
-    ready: "Trends results",
+    ready: "Results",
     fullPage: true,
   },
   {
     name: "insights-breakdown",
     path: () =>
       `/${q({ series: [{ event: "$any", math: "uniques" }], interval: "week", range: { preset: "90d" }, breakdown: "country", where: [], chart: "bar" })}`,
-    ready: "Trends results",
+    ready: "Results",
   },
   {
     name: "funnels",
     path: () =>
       `/funnels${q({ steps: ["Signed Up", "Project Created", "Report Viewed", "Order Completed"], windowMs: 2592000000, unit: "person", breakdown: "", where: [], range: { preset: "90d" } })}`,
-    ready: "Funnel results",
+    ready: "Step details",
     fullPage: true,
   },
   { name: "retention", path: () => "/retention", ready: "Average", fullPage: true },
-  { name: "people", path: () => "/people", ready: "Distinct ids" },
+  { name: "people", path: () => "/people", ready: "Grace Knuth" },
   { name: "person", path: () => "/people/prs_rs", ready: "Timeline", fullPage: true },
   { name: "accounts", path: () => "/accounts", ready: "Acme Corp" },
   { name: "account", path: () => "/accounts/acme", ready: "Members", fullPage: true },
@@ -105,6 +105,11 @@ const SHOTS: Shot[] = [
   },
   {
     name: "embed",
+    path: (theme) => `/e2e/embed?view=dashboard&theme=${theme}`,
+    ready: "Results",
+  },
+  {
+    name: "hooks",
     path: (theme) => `/e2e/embed?view=hooks${theme === "dark" ? "&host=class" : ""}`,
     ready: "Sign-ups, 30 days",
   },
