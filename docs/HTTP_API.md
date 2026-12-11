@@ -67,7 +67,10 @@ Bun.serve({ fetch: (req, server) => ingest.fetch(req, server) });
 | `POST /v1/m`                                                          | analytics.js metrics: accepted and ignored                    |
 
 - **Write key**: HTTP Basic (`base64(writeKey:)`), else `writeKey` in the body, else each
-  message's own `writeKey` (a mixed batch is split per key; indexes are kept).
+  message's own `writeKey` (a mixed batch is split per key; indexes are kept). Per-message keys
+  are all resolved before anything is stored: messages with a missing, unknown or revoked key are
+  listed in `rejected` (`invalid_write_key`) and the rest are stored; when no key is valid the
+  request answers `401`.
 - **Bodies**: JSON whatever the `content-type` (`text/plain` beacons included), optionally
   `Content-Encoding: gzip`; over 500 KB → `413`.
 - **Responses**: `200 { success: true }`; when some messages were skipped,

@@ -19,7 +19,7 @@ const result = await events.ingest(messages, {
 ```
 
 One bad message never fails the batch: it is listed in `rejected` (codes `invalid`, `too_large`,
-`catalog_violation`, `unknown_event`) and the rest are stored — Segment's tolerance. The whole call
+`catalog_violation`, `unknown_event`; over HTTP also `invalid_write_key`) and the rest are stored — Segment's tolerance. The whole call
 throws only for `InvalidWriteKeyError` (unknown, revoked, or another project's key),
 `UnknownProjectError`, `PayloadTooLargeError` (batch over 500 KB), `ReadonlyError`, a
 non-array batch (`ValidationError`), or a `before("ingest")` hook that denies.

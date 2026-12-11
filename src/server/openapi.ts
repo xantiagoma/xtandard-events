@@ -422,7 +422,13 @@ const schemas: Record<string, Schema> = {
             messageId: str,
             code: {
               type: "string",
-              enum: ["invalid", "too_large", "catalog_violation", "unknown_event"],
+              enum: [
+                "invalid",
+                "too_large",
+                "catalog_violation",
+                "unknown_event",
+                "invalid_write_key",
+              ],
             },
             reason: str,
             issues: { type: "array", items: anyObject },

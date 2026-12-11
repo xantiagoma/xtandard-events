@@ -35,7 +35,13 @@ export interface IngestMeta {
 }
 
 /** Why a message was not stored. */
-export type IngestRejectionCode = "invalid" | "too_large" | "catalog_violation" | "unknown_event";
+export type IngestRejectionCode =
+  | "invalid"
+  | "too_large"
+  | "catalog_violation"
+  | "unknown_event"
+  /** HTTP, per-message write keys only: the message's key is missing, unknown or revoked. */
+  | "invalid_write_key";
 
 /** One rejected message in an {@link IngestResult}. */
 export interface IngestRejection {
