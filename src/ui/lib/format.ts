@@ -25,12 +25,11 @@ export function bucketLabel(
   return `${weekday}, ${full}`;
 }
 
-/** A ratio (0–1) as a percentage: `"42.5%"`, `"100%"`, `"0%"`. */
+/** A ratio (0–1) as a percentage: `"42.5%"`, `"5%"`, `"100%"`. */
 export function formatPercent(ratio: number | null | undefined, digits = 1): string {
   if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) return "—";
   const pct = ratio * 100;
-  if (pct === 0 || pct === 100) return `${pct}%`;
-  return `${pct.toFixed(pct >= 10 ? Math.max(0, digits - 1) : digits)}%`;
+  return `${pct.toFixed(digits).replace(/\.0+$/, "")}%`;
 }
 
 /** Seconds as a compact duration: `"45s"`, `"3m 20s"`, `"2h 5m"`, `"1d 4h"`. */
