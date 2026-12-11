@@ -1,12 +1,12 @@
 /**
- * Docs screenshots of the real UI against the seeded mock API, light and dark:
+ * Docs screenshots of the real UI against the e2e server (real handler, seeded demo), light and dark:
  * docs/assets/screenshots/ui-{insights,funnels,retention,people,person,accounts,account,live,
  * projects,empty,widget,embed,hooks}-{light,dark}.png.
  *
  *   bun run build && bun run screenshots
  *
  * Boots the e2e server (panel + seeded data) on a spare port, drives Chromium with Playwright,
- * then stops the server. `BASE_URL=…` targets an already-running one instead; `ONLY=insights,live`
+ * then stops the server. Every capture is full height (charts and tables are never cropped). `BASE_URL=…` targets an already-running one instead; `ONLY=insights,live`
  * captures a subset.
  *
  * @module
@@ -19,6 +19,7 @@ const PORT = process.env.PORT ?? "3498";
 const BASE = process.env.BASE_URL?.replace(/\/$/, "") ?? `http://localhost:${PORT}`;
 const OUT = new URL(process.env.OUT_DIR ?? "../docs/assets/screenshots/", import.meta.url);
 const ONLY = process.env.ONLY?.split(",");
+const VIEWPORT = { width: 1280, height: 860 };
 
 const server = process.env.BASE_URL
   ? null
@@ -49,6 +50,7 @@ interface Shot {
   ready: string;
   /** Drive the page after it is ready. */
   act?: (page: Page) => Promise<void>;
+  /** Capture the full height (default). `false` keeps the viewport. */
   fullPage?: boolean;
 }
 
@@ -70,7 +72,6 @@ const SHOTS: Shot[] = [
         chart: "line",
       })}`,
     ready: "Results",
-    fullPage: true,
   },
   {
     name: "insights-breakdown",
@@ -83,19 +84,17 @@ const SHOTS: Shot[] = [
     path: () =>
       `/funnels${q({ steps: ["Signed Up", "Project Created", "Report Viewed", "Order Completed"], windowMs: 2592000000, unit: "person", breakdown: "", where: [], range: { preset: "90d" } })}`,
     ready: "Step details",
-    fullPage: true,
   },
-  { name: "retention", path: () => "/retention", ready: "Average", fullPage: true },
+  { name: "retention", path: () => "/retention", ready: "Average" },
   { name: "people", path: () => "/people", ready: "Grace Knuth" },
-  { name: "person", path: () => "/people/prs_rs", ready: "Timeline", fullPage: true },
+  { name: "person", path: () => "/people/prs_rs", ready: "Timeline" },
   { name: "accounts", path: () => "/accounts", ready: "Acme Corp" },
-  { name: "account", path: () => "/accounts/acme", ready: "Members", fullPage: true },
+  { name: "account", path: () => "/accounts/acme", ready: "Members" },
   { name: "live", path: () => "/live", ready: "Streaming" },
   {
     name: "projects",
     path: () => "/projects?project=default",
     ready: "Write keys",
-    fullPage: true,
   },
   { name: "empty", path: () => "/?project=marketing", ready: "No events yet" },
   {
@@ -121,8 +120,27 @@ async function capture(page: Page, shot: Shot, theme: "light" | "dark"): Promise
   await shot.act?.(page);
   // Let fonts, charts and transitions settle.
   await page.waitForTimeout(700);
+  // Full height: grow the viewport to the tallest scroll area (the app shell scrolls inside its
+  // main pane, which `fullPage` alone would crop), then let the layout reflow.
+  const height = await page.evaluate(() => {
+    let max = document.documentElement.scrollHeight;
+    for (const el of document.querySelectorAll<HTMLElement>("*")) {
+      if (el.scrollHeight > el.clientHeight + 1) {
+        const style = getComputedStyle(el);
+        if (/(auto|scroll)/.test(style.overflowY)) {
+          max = Math.max(max, el.scrollHeight - el.clientHeight + window.innerHeight);
+        }
+      }
+    }
+    return Math.ceil(max);
+  });
+  if (shot.fullPage !== false && height > VIEWPORT.height) {
+    await page.setViewportSize({ width: VIEWPORT.width, height: Math.min(height, 4000) });
+    await page.waitForTimeout(400);
+  }
   const file = new URL(`ui-${shot.name}-${theme}.png`, OUT);
-  await page.screenshot({ path: file.pathname, fullPage: shot.fullPage ?? false });
+  await page.screenshot({ path: file.pathname, fullPage: shot.fullPage !== false });
+  await page.setViewportSize(VIEWPORT);
   console.log(`  ${file.pathname.split("/docs/")[1] ?? file.pathname}`);
 }
 
@@ -132,7 +150,7 @@ try {
   const browser = await chromium.launch();
   for (const theme of ["light", "dark"] as const) {
     const context = await browser.newContext({
-      viewport: { width: 1280, height: 860 },
+      viewport: VIEWPORT,
       deviceScaleFactor: 2,
       colorScheme: theme,
     });

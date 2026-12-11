@@ -95,16 +95,21 @@ describe("adapters", () => {
 
   test("next: toNextHandler method exports; IP via trustProxy", async () => {
     const events = setupEngine();
+    const ctx = { params: Promise.resolve({}) };
     const { GET, POST, OPTIONS } = toNextHandler(
       nextPanel({ events, basePath: "/events", trustProxy: true, uiDir: "/no/such/ui" }),
     );
     const r = await POST(
       track("http://localhost/events", "next-user", { "x-forwarded-for": "198.51.100.3" }),
+      ctx,
     );
     expect(r.status).toBe(200);
     expect(await lastIp(events, "next-user")).toBe("198.51.100.3");
-    expect((await GET(new Request("http://localhost/events/healthcheck"))).status).toBe(200);
-    const pre = await OPTIONS(new Request("http://localhost/events/v1/t", { method: "OPTIONS" }));
+    expect((await GET(new Request("http://localhost/events/healthcheck"), ctx)).status).toBe(200);
+    const pre = await OPTIONS(
+      new Request("http://localhost/events/v1/t", { method: "OPTIONS" }),
+      ctx,
+    );
     expect(pre.status).toBe(204);
   });
 

@@ -101,3 +101,45 @@ test("viewer tokens: minted by the admin, scoped to the project", async () => {
   };
   expect(config).toMatchObject({ title: "Serve test", viewer: { project: "web" } });
 });
+
+test("the standalone app: SQLite under DATA_DIR by default, ingest + API", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "xtandard-events-standalone-"));
+  const port = 4600 + Math.floor(Math.random() * 300);
+  const env: Record<string, string> = { ...(process.env as Record<string, string>) };
+  for (const k of ["EVENTS_STORE", "DATABASE_URL", "POSTGRES_URL", "STORAGE_DRIVER", "AUTH_MODE"]) {
+    delete env[k];
+  }
+  const proc = Bun.spawn(["bun", "run", "apps/standalone/src/index.ts"], {
+    cwd: process.cwd(),
+    env: { ...env, PORT: String(port), DATA_DIR: dataDir, WRITE_KEY: "wk_box" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  try {
+    const url = `http://localhost:${port}`;
+    let up = false;
+    for (let i = 0; i < 100 && !up; i++) {
+      up = await fetch(`${url}/healthcheck`).then(
+        (r) => r.ok,
+        () => false,
+      );
+      if (!up) await Bun.sleep(100);
+    }
+    expect(up).toBe(true);
+    const r = await fetch(`${url}/v1/t`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Basic ${btoa("wk_box:")}` },
+      body: JSON.stringify({ userId: "u", event: "Boxed" }),
+    });
+    expect(r.status).toBe(200);
+    const page = (await (await fetch(`${url}/api/projects/default/events`)).json()) as {
+      items: { event: string }[];
+    };
+    expect(page.items.map((e) => e.event)).toEqual(["Boxed"]);
+    expect(await Bun.file(join(dataDir, "events.db")).exists()).toBe(true);
+  } finally {
+    proc.kill();
+    await proc.exited;
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}, 20_000);
