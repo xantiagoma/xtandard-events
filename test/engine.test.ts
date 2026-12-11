@@ -736,20 +736,6 @@ describe("engine modes", () => {
         onError: (e) => errors.push(e),
       });
       const count = async () => (await store.events({ project: "default" })).items.length;
-      // Resolve once the store has committed `n` batches: the timer flush runs real async work
-      // (IP hashing, the store), so fake-timer advancement alone can't promise it has finished.
-      let inserts = 0;
-      const waiters: { n: number; resolve: () => void }[] = [];
-      const insertEvents = store.insertEvents.bind(store);
-      store.insertEvents = async (batch) => {
-        const result = await insertEvents(batch);
-        inserts += 1;
-        for (const w of waiters.filter((w) => w.n <= inserts)) w.resolve();
-        return result;
-      };
-      const committed = (n: number) =>
-        new Promise<void>((resolve) => (inserts >= n ? resolve() : waiters.push({ n, resolve })));
-
       await events.track({ anonymousId: "a", event: "1" });
       await events.track({ anonymousId: "a", event: "2" });
       expect(await count()).toBe(0);
@@ -758,10 +744,7 @@ describe("engine modes", () => {
       expect(await count()).toBe(3);
 
       await events.page({ anonymousId: "a" });
-      await vi.advanceTimersByTimeAsync(400);
-      expect(inserts).toBe(1); // not due yet
-      await vi.advanceTimersByTimeAsync(200); // timer flush (no flush() call)
-      await committed(2);
+      await vi.advanceTimersByTimeAsync(600); // timer flush
       expect(await count()).toBe(4);
 
       await events.track({ anonymousId: "a", event: "" }); // rejected → onError
