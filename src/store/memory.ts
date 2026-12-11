@@ -476,11 +476,16 @@ export function createMemoryEventStore(options: MemoryEventStoreOptions = {}): E
       return [...stats.values()].sort(compareEventNames);
     },
 
-    async propertyKeys(project, event) {
+    async propertyKeys(project, event, groupId) {
       const s = projects.get(project);
       if (!s) return [];
       const sample = s.events
-        .filter((e) => !e.bot && (event === undefined || e.event === event))
+        .filter(
+          (e) =>
+            !e.bot &&
+            (event === undefined || e.event === event) &&
+            (groupId === undefined || e.groupId === groupId),
+        )
         .sort((a, b) => compareKeyset([b.timestamp, b.id], [a.timestamp, a.id]))
         .slice(0, PROPERTY_KEY_SAMPLE);
       const keys = new Set<string>();

@@ -821,10 +821,11 @@ SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, (rt.t - c.cs) /
       return out.sort(compareEventNames);
     },
 
-    async propertyKeys(project, event) {
+    async propertyKeys(project, event, groupId) {
       const eventCond = event === undefined ? sql`` : sql` AND e.event = ${event}`;
+      const groupCond = groupId === undefined ? sql`` : sql` AND e.group_id = ${groupId}`;
       const rows = await exec.all(
-        sql`SELECT DISTINCT k.key AS key FROM (SELECT e.properties FROM ${T.events} e WHERE e.project = ${project} AND ${notBot}${eventCond} ORDER BY e."timestamp" DESC, e.id DESC LIMIT ${PROPERTY_KEY_SAMPLE}) s, ${d.jsonKeys(sql`s.properties`, "k")}`,
+        sql`SELECT DISTINCT k.key AS key FROM (SELECT e.properties FROM ${T.events} e WHERE e.project = ${project} AND ${notBot}${eventCond}${groupCond} ORDER BY e."timestamp" DESC, e.id DESC LIMIT ${PROPERTY_KEY_SAMPLE}) s, ${d.jsonKeys(sql`s.properties`, "k")}`,
       );
       return rows.map((r) => String(r.key)).sort(cmpStr);
     },

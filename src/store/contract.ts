@@ -402,9 +402,9 @@ export interface EventStore {
   eventNames(project: string): Promise<EventNameStat[]>;
   /**
    * Bare top-level keys of `properties` (`"plan"`, not `"properties.plan"`) over the latest 1000
-   * non-bot events (of `event`, when given), sorted by code point.
+   * non-bot events (of `event`, and of account `groupId`, when given), sorted by code point.
    */
-  propertyKeys(project: string, event?: string): Promise<string[]>;
+  propertyKeys(project: string, event?: string, groupId?: string): Promise<string[]>;
 
   // data rights / export
   /** GDPR erase: the person's events (all mapped ids), identities, memberships, row; rollups decremented. */

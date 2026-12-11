@@ -260,7 +260,8 @@ export interface Events<C extends Catalog | undefined = undefined> {
     events(q: EventListQuery): Promise<Page<StoredEvent>>;
     /** Event names by volume (see `EventStore.eventNames`); cached per project for 10 s. */
     eventNames(project: string): Promise<EventNameStat[]>;
-    propertyKeys(project: string, event?: string): Promise<string[]>;
+    /** Recent property keys (of `event`, and of account `groupId`, when given). */
+    propertyKeys(project: string, event?: string, groupId?: string): Promise<string[]>;
   };
   persons: {
     get(project: string, personId: string): Promise<Person | null>;
@@ -693,9 +694,9 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         eventNameCache.set(project, { at: now(), value });
         return value.map((x) => ({ ...x }));
       },
-      async propertyKeys(project, event) {
+      async propertyKeys(project, event, groupId) {
         await registry.require(project);
-        return store.propertyKeys(project, event);
+        return store.propertyKeys(project, event, groupId);
       },
     },
 

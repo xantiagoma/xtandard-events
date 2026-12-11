@@ -26,7 +26,7 @@ interface EventStore {
   // reads
   events(query): Promise<Page<StoredEvent>>; // timelines, filters, live stream (`after`)
   trends / funnel / retention
-  eventNames(project); propertyKeys(project, event?);
+  eventNames(project); propertyKeys(project, event?, groupId?);
   // data rights
   deletePerson(project, personId); exportEvents(query); deleteProject(project);
 }

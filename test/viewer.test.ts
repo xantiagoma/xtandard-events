@@ -210,6 +210,53 @@ describe("viewer tokens", () => {
     expect(config.principal?.id).toBe("viewer:app:acme");
   });
 
+  test("group scope: a person's other accounts and other accounts' property keys stay hidden", async () => {
+    const { handler, events } = await panel();
+    // Ana also belongs to globex; globex has a property name of its own.
+    await events.ingest(
+      [
+        { type: "group", userId: "u1", groupId: "globex", timestamp: NOW - 1000 },
+        {
+          type: "track",
+          userId: "u3",
+          event: "Purchased",
+          properties: { globexSecret: 1 },
+          timestamp: NOW - 500,
+        },
+      ],
+      { project: "app" },
+    );
+    const token = await createViewerToken(SECRET, {
+      project: "app",
+      group: "acme",
+      allow: ["events:read", "persons:read"],
+    });
+    const h = bearer(token);
+    const all = await body<Page<Person>>(await handler.fetch(req("/api/projects/app/persons")));
+    const ana = all.items.find((p) => p.distinctIds.includes("u1"))!;
+    expect([...ana.groups].sort()).toEqual(["acme", "globex"]);
+    const seen = await body<Person>(
+      await handler.fetch(req(`/api/projects/app/persons/${ana.id}`, { headers: h })),
+    );
+    expect(seen.groups).toEqual(["acme"]);
+
+    const keys = async (headers?: Record<string, string>, event?: string) =>
+      (
+        await body<{ keys: string[] }>(
+          await handler.fetch(
+            req(
+              `/api/projects/app/property-keys${event ? `?event=${event}` : ""}`,
+              headers ? { headers } : {},
+            ),
+          ),
+        )
+      ).keys;
+    expect(await keys()).toContain("properties.globexSecret");
+    expect(await keys(h)).not.toContain("properties.globexSecret");
+    expect(await keys(h)).toContain("properties.plan");
+    expect(await keys(h, "Purchased")).toEqual(["properties.amount"]);
+  });
+
   test("panel default allow; grants outside the grantable set are dropped at verify", async () => {
     const { handler } = await panel({
       viewer: { secret: SECRET, allow: ["events:read", "persons:read"] },

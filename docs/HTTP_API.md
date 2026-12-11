@@ -104,7 +104,7 @@ Every `/api/*` route is authorized with an action and a resource `{ type, projec
 | `POST /api/projects/:p/retention`           | `events:read`         | `RetentionResult`                                                       |
 | `GET /api/projects/:p/events`               | `events:read`         | `{ items, next }` newest first, or the live stream (`after`)            |
 | `GET /api/projects/:p/event-names`          | `events:read`         | `{ events: [{ event, type, count, lastSeen }] }` (bounded, cached 10 s) |
-| `GET /api/projects/:p/property-keys?event=` | `events:read`         | `{ keys }`: `properties.<key>` paths                                    |
+| `GET /api/projects/:p/property-keys?event=` | `events:read`         | `{ keys }`: `properties.<key>` paths (a group viewer: its account's)    |
 | `GET /api/projects/:p/catalog`              | `events:read`         | `{ events, unknown, onViolation }` (the tracking plan)                  |
 | `GET /api/projects/:p/export?from&to`       | `export:run`          | NDJSON stream, oldest first, bots included                              |
 | `GET /api/projects/:p/persons`              | `persons:read`        | `{ items, next }`; `search`, `groupId`, `cursor`, `limit`               |

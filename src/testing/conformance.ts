@@ -615,6 +615,14 @@ export function runEventStoreConformance(
         ]);
         expect(await s.propertyKeys(p)).toEqual(["a", "b", "path", "x", "y"]);
         expect(await s.propertyKeys(p, "A")).toEqual(["a", "b", "x"]);
+        // Scoped to one account.
+        await s.insertEvents([
+          makeEvent(p, { event: "A", timestamp: 40, groupId: "g1", properties: { g: 1 } }),
+          makeEvent(p, { event: "B", timestamp: 41, groupId: "g2", properties: { h: 1 } }),
+        ]);
+        expect(await s.propertyKeys(p, undefined, "g1")).toEqual(["g"]);
+        expect(await s.propertyKeys(p, "B", "g1")).toEqual([]);
+        expect(await s.propertyKeys(p, "B", "g2")).toEqual(["h"]);
         expect(await s.eventNames(freshProject("pick"))).toEqual([]);
       });
     });

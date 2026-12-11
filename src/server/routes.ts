@@ -249,7 +249,8 @@ async function visiblePerson(c: Call): Promise<Person> {
   if (!person || (group !== null && !person.groups.includes(group))) {
     throw new NotFoundError(`Person ${JSON.stringify(c.params.id)} not found`);
   }
-  return person;
+  // A group-scoped viewer never learns the person's other accounts.
+  return group === null ? person : { ...person, groups: [group] };
 }
 
 async function visibleGroup(c: Call): Promise<Group> {
@@ -688,7 +689,9 @@ const ROUTES: ApiRoute[] = [
     query: [{ name: "event", type: "string", description: "Only this event's properties." }],
     response: { status: 200, schema: "PropertyKeyList", description: "Property paths" },
     async handle(c) {
-      const keys = await c.ctx.events.query.propertyKeys(projectOf(c), queryOf(c, "event"));
+      // A group-scoped viewer samples its account's events only (others' property names stay hidden).
+      const group = scopedGroup(c) ?? undefined;
+      const keys = await c.ctx.events.query.propertyKeys(projectOf(c), queryOf(c, "event"), group);
       return json({ keys: [...new Set(keys.map(asField))].sort() });
     },
   },

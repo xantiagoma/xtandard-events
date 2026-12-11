@@ -82,13 +82,15 @@ default 1 h) or milliseconds. `verifyViewerToken(secret, token)` returns the cla
 - with `group`: trends, funnels and retention get `groupId = group` added to their `where`
   (retention's default cohort becomes "any event in the account"), the event list and live stream
   are filtered to that account, the persons list is limited to its members (another member's page
-  is `404`), and the accounts list shows only that account;
+  is `404`; a member's page lists only this account in `groups`), and the accounts list shows only
+  that account;
 - `/config` answers `viewer: { project, group?, expiresAt }`, `allowed` = the token's actions and
   `projects` = that project only.
 
-The event-name and property-key pickers list the project's names and keys (they are the tracking
-plan, not data); for a group viewer the event-name counts are withheld (`0`), since they would be
-project-wide.
+The event-name picker lists the project's names (they are the tracking plan, not data); for a
+group viewer the counts are withheld (`0`), since they would be project-wide. The property-key
+picker of a group viewer samples only that account's events, so other accounts' property names
+stay hidden.
 
 ## Props
 
