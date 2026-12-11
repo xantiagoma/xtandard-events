@@ -130,7 +130,10 @@ dropped under the default `botMode: "drop"`; the response is still `200`.
    `timestamp = receivedAt − (sentAt − clientTimestamp)`, and the client value is kept as
    `context.originalTimestamp`. Without `sentAt` the given `timestamp` is used as is (server SDKs,
    historical imports); without any, `receivedAt`. A timestamp more than **1 hour in the future** is
-   clamped to `receivedAt`. `receivedAt` is the server clock (`meta.receivedAt` or `now()`).
+   clamped to `receivedAt`, and so is a skew-corrected one that lands before 1970 or more than
+   **10 years** before `receivedAt` (a wild `sentAt`); `context.originalTimestamp` keeps the client
+   value. A time outside the JavaScript `Date` range (±8.64e15 ms) rejects the message
+   (`invalid`), like any other unreadable message — the rest of the batch is still stored. `receivedAt` is the server clock (`meta.receivedAt` or `now()`).
 5. **Tracking plan** (`track` only, when a catalog is set) — see [TRACKING_PLAN.md](./TRACKING_PLAN.md).
 6. **Bots.** The user agent is `context.userAgent`, else `meta.userAgent`. With the project's
    `botMode: "drop"` (default) bot messages are skipped and counted in `dropped`; with `"keep"` they

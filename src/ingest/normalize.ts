@@ -16,8 +16,9 @@
  * - **Clock skew** (ADR 0006 §5): with a `sentAt` (message or batch) and a client timestamp
  *   (`originalTimestamp ?? timestamp`), `timestamp = receivedAt − (sentAt − clientTimestamp)`
  *   and the client value is kept in `context.originalTimestamp`; without `sentAt` the given
- *   timestamp is used as is (server SDKs, imports). Timestamps more than 1 h in the future are
- *   clamped to `receivedAt`.
+ *   timestamp is used as is (server SDKs, imports). Timestamps more than 1 h in the future, and
+ *   skew-corrected ones before 1970 or more than 10 years before `receivedAt`, are clamped to
+ *   `receivedAt`. Times outside the `Date` range are rejected (`invalid`).
  * - **context**: the batch `context` under the message's; `context.ip` is removed from it (it is
  *   the event's client IP, handled per the project's `ipMode`).
  *
@@ -39,6 +40,11 @@ export const MAX_ID_LENGTH = 200;
 export const MAX_EVENT_NAME_LENGTH = 200;
 /** How far in the future a timestamp may be before it is clamped to `receivedAt`. */
 export const MAX_FUTURE_MS = 60 * 60 * 1000;
+/**
+ * How far before `receivedAt` a skew-corrected timestamp may land before it is clamped to
+ * `receivedAt` (10 years). Timestamps given without `sentAt` (imports) are not bounded.
+ */
+export const MAX_SKEW_PAST_MS = 10 * 365.25 * 86_400_000;
 
 /** Request-level inputs of {@link normalizeMessage}. */
 export interface NormalizeContext {
@@ -91,12 +97,21 @@ export type NormalizeResult =
 const isObject = (v: unknown): v is JsonObject =>
   typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof Date);
 
-/** Parse a Segment time: ISO string, `Date` or epoch ms. `undefined` when absent, `NaN` when bad. */
+/** The largest epoch-ms magnitude a `Date` can hold (±100,000,000 days around 1970). */
+export const MAX_TIME_MS = 8.64e15;
+
+const inRange = (ms: number): number =>
+  Number.isFinite(ms) && Math.abs(ms) <= MAX_TIME_MS ? ms : Number.NaN;
+
+/**
+ * Parse a Segment time: ISO string, `Date` or epoch ms. `undefined` when absent, `NaN` when bad
+ * or outside the `Date` range (±{@link MAX_TIME_MS}).
+ */
 export function parseTime(value: unknown): number | undefined {
   if (value === undefined || value === null || value === "") return undefined;
-  if (value instanceof Date) return value.getTime();
-  if (typeof value === "number") return Number.isFinite(value) ? value : Number.NaN;
-  if (typeof value === "string") return Date.parse(value);
+  if (value instanceof Date) return inRange(value.getTime());
+  if (typeof value === "number") return inRange(value);
+  if (typeof value === "string") return inRange(Date.parse(value));
   return Number.NaN;
 }
 
@@ -129,11 +144,26 @@ const RESERVED_NAMES = new Set<string>(Object.values(SPECIAL_EVENTS));
 
 const randomIds = createIdGenerator({ format: "ulid", prefixes: ["m"] });
 
-/** Normalize one raw message. Never throws. */
+/** Normalize one raw message. Never throws: anything unexpected is an `invalid` rejection. */
 export async function normalizeMessage(
   raw: unknown,
   ctx: NormalizeContext,
 ): Promise<NormalizeResult> {
+  try {
+    return await normalizeUnsafe(raw, ctx);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    let messageId: string | null = null;
+    try {
+      if (isObject(raw) && typeof raw.messageId === "string") messageId = raw.messageId;
+    } catch {
+      // A hostile getter: no id to report.
+    }
+    return reject("invalid", `message could not be read: ${reason}`, messageId);
+  }
+}
+
+async function normalizeUnsafe(raw: unknown, ctx: NormalizeContext): Promise<NormalizeResult> {
   if (!isObject(raw)) return reject("invalid", "message must be an object");
   const givenMessageId = typeof raw.messageId === "string" ? raw.messageId : null;
 
@@ -224,6 +254,9 @@ export async function normalizeMessage(
   if (sent !== undefined && clientTs !== undefined) {
     timestamp = receivedAt - (sent - clientTs);
     context.originalTimestamp = new Date(clientTs).toISOString();
+    // A wild sentAt can push the corrected time anywhere: before 1970, or more than 10 years
+    // back, is not a real event time.
+    if (timestamp < 0 || timestamp < receivedAt - MAX_SKEW_PAST_MS) timestamp = receivedAt;
   } else {
     timestamp = clientTs ?? receivedAt;
   }

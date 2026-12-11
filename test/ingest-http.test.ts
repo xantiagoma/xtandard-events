@@ -69,6 +69,24 @@ describe("Segment ingest routes", () => {
     expect((await all(events)).map((e) => e.event)).toEqual(["Ok"]);
   });
 
+  test("a message with an out-of-range timestamp is rejected; the batch still answers 200", async () => {
+    const { handler, events } = setup();
+    const r = await handler.fetch(
+      post("/v1/batch", {
+        writeKey: KEY,
+        sentAt: new Date(NOW).toISOString(),
+        batch: [
+          { type: "track", userId: "u1", event: "Good", timestamp: new Date(NOW).toISOString() },
+          { type: "track", userId: "u1", event: "Bad", timestamp: 1e16 },
+        ],
+      }),
+    );
+    expect(r.status).toBe(200);
+    const json = await body<{ success: boolean; rejected: { index: number; code: string }[] }>(r);
+    expect(json.rejected.map((x) => [x.index, x.code])).toEqual([[1, "invalid"]]);
+    expect((await all(events)).map((e) => e.event)).toEqual(["Good"]);
+  });
+
   test("write key: Basic > body > per message (grouped by key, indexes kept)", async () => {
     const { handler, events } = setup();
     const r = await handler.fetch(
