@@ -738,7 +738,7 @@ export function mockRetention(
   }
   const cohorts = new Map<number, { size: number; counts: number[] }>();
   for (let b = bucketStart(from, q.interval); b < to; b += step)
-    cohorts.set(b, { size: 0, counts: new Array(periods).fill(0) });
+    cohorts.set(b, { size: 0, counts: Array.from({ length: periods }, () => 0) });
   for (const [pid, list] of byPerson) {
     const start = q.startEvent
       ? list
