@@ -437,7 +437,10 @@
     "docs:preview": "cd site && bun run preview",
     "prepare": "husky || true",
     "release": "changelogen --release --push --no-open --no-github",
-    "test:conformance": "vp test run test/store-*.test.ts"
+    "test:conformance": "vp test run test/store-*.test.ts",
+    "examples:postgres": "bun scripts/example.ts postgres",
+    "examples:ecosystem": "bun scripts/example.ts ecosystem",
+    "examples:demos": "bun scripts/example.ts all --demo"
   },
   "dependencies": {
     "@xtandard/kit": "^0.1.2",
