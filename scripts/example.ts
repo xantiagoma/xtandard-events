@@ -40,6 +40,25 @@ const script = (dir: string, note: string): ExampleConfig => ({
 });
 
 export const EXAMPLES: Record<string, ExampleConfig> = {
+  bun: server("bun", { note: "Bun.serve routes: ingest, API and panel at /events" }),
+  hono: server("hono", { note: 'app.route("/events", eventsPanel(…))' }),
+  express: server("express", { note: "app.use before the body parser" }),
+  elysia: server("elysia", { note: "the eventsElysia plugin; the engine decorated as `events`" }),
+  next: server("next", {
+    run: ["bun", "run", "dev"],
+    install: "run",
+    note: "Next.js App Router (next dev, installed on first run) — --demo calls the route handlers under Bun",
+  }),
+  "segment-node": script(
+    "segment-node",
+    "the official @segment/analytics-node SDK against your server: identify, group, track, read back",
+  ),
+  browser: server("browser", {
+    note: "the official analytics.js in a page, settings and events from your server",
+  }),
+  widget: server("widget", {
+    note: "a host page with <EventsWidget> and a per-account viewer token (bun run build first)",
+  }),
   postgres: script(
     "postgres",
     "the Drizzle Postgres store on PGlite: migrate, ingest, every report, plain SQL, a GDPR erase",

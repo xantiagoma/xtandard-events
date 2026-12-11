@@ -1,0 +1,13 @@
+{
+  "name": "example-browser",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "demo": "bun run src/demo.ts"
+  },
+  "dependencies": {
+    "@segment/analytics-next": "^1.84.4",
+    "@xtandard/events": "file:../.."
+  }
+}
