@@ -15,7 +15,7 @@ name: Release
 #
 # Auth is npm trusted publishing (OIDC) — no NPM_TOKEN secret. The trust is
 # configured on npmjs.com for this repo + this workflow file
-# (`npm trust github @xtandard/events --repo xantiagoma/xtandard-events --file release.yml`),
+# (`npm trust github @xtandard/events --repo xantiagoma/xtandard-events --file release.yml --allow-publish`),
 # and needs npm >= 11.5.1 (Node 24 ships it).
 #
 # Re-publish an existing tag (e.g. after a failed publish): run this workflow
