@@ -111,7 +111,7 @@ Every `/api/*` route is authorized with an action and a resource `{ type, projec
 | `GET /api/projects/:p/persons/:id`          | `persons:read`        | The person                                                                             |
 | `GET /api/projects/:p/persons/:id/events`   | `persons:read`        | Its timeline (every distinct id), newest first                                         |
 | `DELETE /api/projects/:p/persons/:id`       | `persons:write`       | GDPR erase: `{ events, identities }` deleted                                           |
-| `GET /api/projects/:p/persons/:id/export`   | `persons:export`      | GDPR access: `{ person, groups, events }` as a JSON download                           |
+| `GET /api/projects/:p/persons/:id/export`   | `persons:export`      | GDPR access: `{ person, groups, events }` as a JSON download (streamed)                |
 | `GET /api/projects/:p/groups`               | `persons:read`        | Accounts `{ items, next }`; `search`, `cursor`, `limit`                                |
 | `GET /api/projects/:p/groups/:id`           | `persons:read`        | The account (`memberCount`, traits)                                                    |
 | `GET /api/projects/:p/groups/:id/events`    | `persons:read`        | The account's events, newest first                                                     |

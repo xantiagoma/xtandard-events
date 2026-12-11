@@ -2,7 +2,7 @@ import * as v from "valibot";
 import { describe, expect, test, vi } from "vitest";
 import { defineCatalog } from "../src/catalog.ts";
 import { fromSegment } from "../src/importers.ts";
-import { createEvents, toNdjson, type EventsOptions } from "../src/engine.ts";
+import { createEvents, personExportJson, toNdjson, type EventsOptions } from "../src/engine.ts";
 import type { AfterEvent, BeforeEvent, EventsHooks } from "../src/hooks/contract.ts";
 import { headerGeo } from "../src/ingest/geo.ts";
 import { createMemoryStorage } from "../src/storage/memory.ts";
@@ -642,11 +642,21 @@ describe("GDPR", () => {
     const exported = await events.persons.export("default", person.id, { actor: { id: "admin" } });
     expect(exported.person.id).toBe(person.id);
     expect(exported.groups.map((g) => g.id)).toEqual(["acme"]);
-    expect(exported.events).toHaveLength(4);
+    // Events are streamed from the store, not buffered; the after hook fires once read.
+    expect(Array.isArray(exported.events)).toBe(false);
+    expect(after.find((e) => e.type === "person.export")).toBeUndefined();
+    const exportedEvents: StoredEvent[] = [];
+    for await (const e of exported.events) exportedEvents.push(e);
+    expect(exportedEvents).toHaveLength(4);
     expect(after.find((e) => e.type === "person.export")).toMatchObject({
       events: 4,
       actor: { id: "admin" },
     });
+    // The JSON document keeps the { exportedAt, person, groups, events: [...] } shape.
+    const again = await events.persons.export("default", person.id);
+    const doc = JSON.parse(await new Response(personExportJson(again)).text());
+    expect(doc).toMatchObject({ person: { id: person.id }, groups: [{ id: "acme" }] });
+    expect(doc.events.map((e: StoredEvent) => e.id)).toEqual(exportedEvents.map((e) => e.id));
 
     const result = await events.persons.delete("default", person.id);
     expect(result).toEqual({ events: 4, identities: 2 });

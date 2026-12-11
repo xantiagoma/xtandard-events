@@ -102,12 +102,18 @@ skipped and reported as `person.merge_refused` with `reason: "denied"`.
 
 ```ts
 const dump = await events.persons.export("web", personId, { actor });
-// { exportedAt, person (with distinctIds and groups), groups: Group[], events: StoredEvent[] }
+// { exportedAt, person (with distinctIds and groups), groups: Group[], events: AsyncIterable<StoredEvent> }
+for await (const event of dump.events) archive(event); // streamed from the store, oldest first
+
+// Or as one JSON document, streamed: { exportedAt, person, groups, events: [...] }
+return new Response(personExportJson(await events.persons.export("web", personId)));
 
 const { events: erased, identities } = await events.persons.delete("web", personId, { actor });
 ```
 
-`delete` removes the person's events (every distinct id mapped to it), identities, memberships and
+`export` never buffers the events (a person behind a shared id can have millions): read
+`dump.events` once; the `after("person.export")` hook fires when it has been read to the end, with
+the count. `delete` removes the person's events (every distinct id mapped to it), identities, memberships and
 person row, and decrements the rollups. Both throw `NotFoundError` for an unknown person and emit
 hooks (the audit bridge records them). Look a person up by any of its ids with
 `events.persons.byDistinctId(project, id)`.

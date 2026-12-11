@@ -12,6 +12,7 @@ export * from "./store/contract.ts";
 export * from "./errors.ts";
 export {
   createEvents,
+  personExportJson,
   toNdjson,
   type ActorOptions,
   type AliasCall,

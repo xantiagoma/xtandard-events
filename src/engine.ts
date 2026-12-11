@@ -219,7 +219,12 @@ export interface PersonExport {
   exportedAt: string;
   person: Person;
   groups: Group[];
-  events: StoredEvent[];
+  /**
+   * Every event of the person (all mapped ids), oldest first, streamed from the store (never
+   * buffered; read it once). The `after("person.export")` hook fires when it has been read to the
+   * end. {@link personExportJson} writes the whole export as one JSON document.
+   */
+  events: AsyncIterable<StoredEvent>;
 }
 
 /** A person's or account's timeline query. */
@@ -323,6 +328,35 @@ export function toNdjson(
 
 /** How long `query.eventNames()` answers from a per-project cache (ms). */
 export const EVENT_NAMES_TTL_MS = 10_000;
+
+/**
+ * Write a {@link PersonExport} as one JSON document — `{"exportedAt":…,"person":…,"groups":[…],
+ * "events":[…]}` — streaming the events (memory stays flat however many there are).
+ */
+export function personExportJson(exported: PersonExport): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  const { events, ...head } = exported;
+  const iterator = events[Symbol.asyncIterator]();
+  let first = true;
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(`${JSON.stringify(head).slice(0, -1)},"events":[`));
+    },
+    async pull(controller) {
+      const { value, done } = await iterator.next();
+      if (done) {
+        controller.enqueue(encoder.encode("]}"));
+        controller.close();
+        return;
+      }
+      controller.enqueue(encoder.encode(`${first ? "" : ","}${JSON.stringify(value)}`));
+      first = false;
+    },
+    async cancel() {
+      await iterator.return?.();
+    },
+  });
+}
 
 let warnedMemoryStorage = false;
 
@@ -735,22 +769,29 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         const person = await store.getPerson(project, personId);
         if (!person) throw new NotFoundError(`Person ${JSON.stringify(personId)} not found`);
         await before({ type: "person.export", project, personId, actor });
-        const events: StoredEvent[] = [];
-        for await (const e of store.exportEvents({ project, personId })) events.push(e);
         const groups = (
           await Promise.all(person.groups.map((g) => store.getGroup(project, g)))
         ).filter((g): g is Group => g !== null);
-        const exported: PersonExport = { exportedAt: at(), person, groups, events };
-        await after({
-          type: "person.export",
-          project,
-          personId,
-          person,
-          events: events.length,
-          actor,
-          at: exported.exportedAt,
-        });
-        return exported;
+        const exportedAt = at();
+        const subject: Person = person;
+        // Streamed: a person behind a shared id can have millions of events (M9).
+        async function* events(): AsyncGenerator<StoredEvent> {
+          let count = 0;
+          for await (const e of store.exportEvents({ project, personId })) {
+            count++;
+            yield e;
+          }
+          await after({
+            type: "person.export",
+            project,
+            personId,
+            person: subject,
+            events: count,
+            actor,
+            at: exportedAt,
+          });
+        }
+        return { exportedAt, person, groups, events: events() };
       },
     },
 

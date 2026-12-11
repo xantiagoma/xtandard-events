@@ -46,7 +46,7 @@ import {
   type EventsResource,
   type EventsResourceType,
 } from "../authorization/contract.ts";
-import { toNdjson } from "../engine.ts";
+import { personExportJson, toNdjson } from "../engine.ts";
 import { NotFoundError, UnknownProjectError, UnsupportedError } from "../errors.ts";
 import type { EventType, Group, Person, Project } from "../schema.ts";
 import type {
@@ -840,9 +840,13 @@ const ROUTES: ApiRoute[] = [
       const exported = await c.ctx.events.persons.export(projectOf(c), c.params.id!, {
         actor: actorOf(c),
       });
-      return json(exported, 200, {
-        "content-disposition": `attachment; filename="person-${encodeURIComponent(c.params.id!)}.json"`,
-        "cache-control": "no-store",
+      // Streamed: the events are written as they are read, never buffered.
+      return new Response(personExportJson(exported), {
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "content-disposition": `attachment; filename="person-${encodeURIComponent(c.params.id!)}.json"`,
+          "cache-control": "no-store",
+        },
       });
     },
   },
