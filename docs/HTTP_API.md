@@ -96,7 +96,7 @@ Every `/api/*` route is authorized with an action and a resource `{ type, projec
 | `POST /api/projects/:p/keys`                | `keys:write`          | `201` the `WriteKey` (with `key`). Body `{ label? }`                    |
 | `DELETE /api/projects/:p/keys/:key`         | `keys:write`          | The revoked `WriteKey` (soft: kept, ingest with it → `401`)             |
 | `POST /api/projects/:p/viewer-tokens`       | `viewer-token:create` | `201 { token, project, group?, allow, expiresAt }`                      |
-| `POST /api/projects/:p/trends`              | `events:read`         | `TrendsResult` ([REPORTS](./STORE.md))                                  |
+| `POST /api/projects/:p/trends`              | `events:read`         | `TrendsResult` ([STORE.md](./STORE.md))                                 |
 | `POST /api/projects/:p/funnel`              | `events:read`         | `FunnelResult`; `501` when the store has no funnels                     |
 | `POST /api/projects/:p/retention`           | `events:read`         | `RetentionResult`                                                       |
 | `GET /api/projects/:p/events`               | `events:read`         | `{ items, next }` newest first, or the live stream (`after`)            |
@@ -154,16 +154,16 @@ The SPA reads the same object from `window.__EVENTS_CONFIG__`.
 
 JSON `{ error, code?, … }`, mapped by error **name** (so a custom store's errors map too):
 
-| Status | Code                                              | When                                                         |
-| ------ | ------------------------------------------------- | ------------------------------------------------------------ |
-| 400    | `VALIDATION`, `REPORT_LIMIT`, `CATALOG_VIOLATION` | Bad body or query; a report over its limits; tracking plan   |
-| 401    | `UNAUTHENTICATED`, `VIEWER_TOKEN`                 | No / bad credentials; an invalid or expired viewer token     |
-| 403    | `FORBIDDEN`                                       | Authorization said no (`action` in the body)                 |
-| 404    | `NOT_FOUND`, `UNKNOWN_PROJECT`                    | No such person / account / key; no such project              |
-| 405    | —                                                 | Wrong method (`Allow` lists the right ones)                  |
-| 413    | `PAYLOAD_TOO_LARGE`                               | Body over the limit                                          |
-| 423    | `READONLY`                                        | A read-only panel, or a project declared in code             |
-| 501    | `UNSUPPORTED`                                     | The store lacks the capability; viewer tokens not configured |
+| Status | Code                                              | When                                                                                  |
+| ------ | ------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| 400    | `VALIDATION`, `REPORT_LIMIT`, `CATALOG_VIOLATION` | Bad body or query; a report over its limits; tracking plan                            |
+| 401    | — / `VIEWER_TOKEN`                                | No or bad credentials (with the auth's challenge); an invalid or expired viewer token |
+| 403    | —                                                 | Authorization said no: `{ error: "Forbidden", action }`                               |
+| 404    | `NOT_FOUND`, `UNKNOWN_PROJECT`                    | No such person / account / key; no such project                                       |
+| 405    | —                                                 | Wrong method (`Allow` lists the right ones)                                           |
+| 413    | `PAYLOAD_TOO_LARGE`                               | Body over the limit                                                                   |
+| 423    | `READONLY`                                        | A read-only panel, or a project declared in code                                      |
+| 501    | `UNSUPPORTED`                                     | The store lacks the capability; viewer tokens not configured                          |
 
 ## OpenAPI
 

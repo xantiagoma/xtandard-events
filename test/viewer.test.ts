@@ -200,6 +200,11 @@ describe("viewer tokens", () => {
     );
     expect(acmeEvents.status).toBe(200);
 
+    const names = await body<{ events: { event: string; count: number }[] }>(
+      await handler.fetch(req("/api/projects/app/event-names", { headers: h })),
+    );
+    expect(names.events.map((e) => e.event)).toContain("Signed Up");
+    expect(names.events.every((e) => e.count === 0)).toBe(true);
     const config = await body<PanelConfig>(await handler.fetch(req("/config", { headers: h })));
     expect(config.viewer).toMatchObject({ project: "app", group: "acme" });
     expect(config.principal?.id).toBe("viewer:app:acme");

@@ -147,3 +147,5 @@ export {
   type EventsResourceType,
 } from "./authorization/contract.ts";
 export type { AuthProvider, Principal } from "./auth/contract.ts";
+
+export { fromJitsu, fromSegment, parseRecords } from "./importers.ts";

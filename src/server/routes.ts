@@ -670,7 +670,12 @@ const ROUTES: ApiRoute[] = [
     action: "events:read",
     resource: res("events"),
     response: { status: 200, schema: "EventNameList", description: "Event names" },
-    handle: async (c) => json({ events: await c.ctx.events.query.eventNames(projectOf(c)) }),
+    handle: async (c) => {
+      const names = await c.ctx.events.query.eventNames(projectOf(c));
+      // A group-scoped viewer gets the names only: the counts are project-wide (other accounts').
+      if (scopedGroup(c) === null) return json({ events: names });
+      return json({ events: names.map((n) => ({ ...n, count: 0, lastSeen: 0 })) });
+    },
   },
   {
     method: "GET",
