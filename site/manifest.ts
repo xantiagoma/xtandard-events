@@ -97,13 +97,12 @@ export const manifest = defineSiteManifest({
         { slug: "ui/admin", src: "docs/UI.md", label: "Admin UI" },
         { slug: "ui/widget", src: "docs/WIDGET.md", label: "Widget" },
         { slug: "ui/react", src: "docs/REACT.md", label: "React" },
-        { slug: "reference/http-api", src: "docs/HTTP_API.md", label: "HTTP API", pending: true },
-        { slug: "reference/adapters", src: "docs/ADAPTERS.md", label: "Adapters", pending: true },
+        { slug: "reference/http-api", src: "docs/HTTP_API.md", label: "HTTP API" },
+        { slug: "reference/adapters", src: "docs/ADAPTERS.md", label: "Adapters" },
         {
           slug: "security/authorization",
           src: "docs/AUTHORIZATION.md",
           label: "Authorization",
-          pending: true,
         },
       ],
     },
@@ -120,12 +119,11 @@ export const manifest = defineSiteManifest({
     {
       label: "Operations",
       items: [
-        { slug: "operations/cli", src: "docs/CLI.md", label: "CLI", pending: true },
+        { slug: "operations/cli", src: "docs/CLI.md", label: "CLI" },
         {
           slug: "operations/deployment",
           src: "docs/DEPLOYMENT.md",
           label: "Deployment",
-          pending: true,
         },
         { slug: "operations/testing", src: "docs/TESTING.md", label: "Testing" },
       ],

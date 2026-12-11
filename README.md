@@ -326,7 +326,7 @@ The `xtandard-events` bin is the CLI.
 [Adapters](./docs/ADAPTERS.md) · [Authorization](./docs/AUTHORIZATION.md) · [UI](./docs/UI.md) ·
 [Widget](./docs/WIDGET.md) · [React](./docs/REACT.md) · [CLI](./docs/CLI.md) ·
 [Deployment](./docs/DEPLOYMENT.md) · [Architecture](./docs/ARCHITECTURE.md) ·
-[Testing](./docs/TESTING.md) · [Releases](./docs/RELEASES.md) · [Brand](./docs/BRAND.md) ·
+[Examples](./examples/README.md) · [Testing](./docs/TESTING.md) · [Releases](./docs/RELEASES.md) · [Brand](./docs/BRAND.md) ·
 [Decisions (ADRs)](./docs/ADR/README.md)
 
 ## Project status
