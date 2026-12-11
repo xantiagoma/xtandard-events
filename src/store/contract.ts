@@ -392,7 +392,10 @@ export interface EventStore {
   retention(query: RetentionQuery): Promise<RetentionResult>;
   /** Event names seen in the project, by count desc. */
   eventNames(project: string): Promise<EventNameStat[]>;
-  /** Property keys (`properties.` paths, top level) seen recently, sorted. */
+  /**
+   * Bare top-level keys of `properties` (`"plan"`, not `"properties.plan"`) over the latest 1000
+   * non-bot events (of `event`, when given), sorted by code point.
+   */
   propertyKeys(project: string, event?: string): Promise<string[]>;
 
   // data rights / export

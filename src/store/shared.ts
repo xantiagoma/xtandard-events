@@ -4,6 +4,7 @@
  * @module
  */
 
+import { createIdGenerator } from "@xtandard/kit/util";
 import { SPECIAL_EVENTS } from "../schema.ts";
 import { DAY_MS } from "../reports/time.ts";
 import { ANY_EVENT, type NormalizedTrends } from "../reports/validate.ts";
@@ -37,8 +38,7 @@ export function canUseRollups(q: NormalizedTrends): boolean {
   );
 }
 
-/**
- * A new person id: `prs_` + 32 hex characters (a random UUID without dashes). Uses Web Crypto,
- * so it works on Node 20+, Bun, Deno, workers and browsers with no extra dependency.
- */
-export const newPersonId = (): string => `prs_${crypto.randomUUID().replaceAll("-", "")}`;
+const ids = createIdGenerator({ format: "ulid", prefixes: ["prs"] });
+
+/** A new person id: `prs_` + a ULID (the kit's id generator; sorts by creation time). */
+export const newPersonId = (): string => ids.newId("prs");
