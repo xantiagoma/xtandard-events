@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="96 280.0 832 450.0" width="832" height="450.0" role="img" aria-label="xtandard-events">
+<title>xtandard-events</title>
+<defs><linearGradient id="lime" x1="250" y1="250" x2="760" y2="740" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#A3E635"/><stop offset=".42" stop-color="#84CC16"/><stop offset="1" stop-color="#4D7C0F"/></linearGradient></defs>
+<g fill="none" stroke="#8B939C" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"><path d="M190 438L118 512L190 586"/><path d="M834 438L906 512L834 586"/></g>
+<path d="M250 300L395 300L560 512L395 724L250 724L415 512Z" fill="url(#lime)"/>
+<path d="M539.5 352L684.5 352L583.0 482.4L510.5 389.3Z" fill="url(#lime)"/>
+<path d="M580.0 724L725.0 724L583.0 541.6L510.5 634.7Z" fill="url(#lime)"/>
+<circle cx="655.0" cy="296.8" r="44" fill="url(#lime)"/>
+</svg>
