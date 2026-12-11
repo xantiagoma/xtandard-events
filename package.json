@@ -21,7 +21,7 @@
     "url": "https://github.com/xantiagoma/xtandard-events/issues"
   },
   "license": "MIT",
-  "author": "Santiago Montoya <xantiagoma@gmail.com>",
+  "author": "Santiago Montoya (https://me.xantiagoma.com)",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/xantiagoma/xtandard-events.git"
@@ -429,7 +429,7 @@
     "lint": "vp lint",
     "format": "vp fmt",
     "format:check": "vp fmt --check",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p examples/docs-snippets",
     "typecheck:examples": "tsc -p examples/tsconfig.json",
     "check": "vp lint && vp fmt --check && bun run typecheck",
     "docs:dev": "cd site && bun install && bun run dev",
@@ -437,7 +437,18 @@
     "docs:preview": "cd site && bun run preview",
     "prepare": "husky || true",
     "release": "changelogen --release --push --no-open --no-github",
-    "test:conformance": "vp test run test/store-*.test.ts"
+    "test:conformance": "vp test run test/store-*.test.ts",
+    "examples:bun": "bun scripts/example.ts bun",
+    "examples:hono": "bun scripts/example.ts hono",
+    "examples:express": "bun scripts/example.ts express",
+    "examples:elysia": "bun scripts/example.ts elysia",
+    "examples:next": "bun scripts/example.ts next",
+    "examples:segment-node": "bun scripts/example.ts segment-node",
+    "examples:browser": "bun scripts/example.ts browser",
+    "examples:widget": "bun scripts/example.ts widget",
+    "examples:postgres": "bun scripts/example.ts postgres",
+    "examples:ecosystem": "bun scripts/example.ts ecosystem",
+    "examples:demos": "bun scripts/example.ts all --demo"
   },
   "dependencies": {
     "@xtandard/kit": "^0.1.2",
