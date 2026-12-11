@@ -101,21 +101,6 @@ const lowerArm = `M${f(L1(300))} 724L${f(L2(300))} 724L${f(a2x)} ${f(1024 - a2y)
 // point: what your users just did.
 const ARM_TOP = 352;
 const upperArm = `M${f(L1(ARM_TOP))} ${ARM_TOP}L${f(L2(ARM_TOP))} ${ARM_TOP}L${f(a2x)} ${f(a2y)}L${f(a1x)} ${f(a1y)}Z`;
-const NORM = Math.hypot(1, K);
-const NX = 1 / NORM; // outward normal of the arm's outer edge (right and down)
-const NY = K / NORM;
-/** A tooth on the outer edge between heights y1 < y2, `len` units long. */
-const tooth = (y1: number, y2: number, len: number) => {
-  // Start slightly inside the arm so the shapes overlap without a seam.
-  const inset = 6;
-  const p = (y: number, d: number) =>
-    [L2(y) - inset * NX + d * NX, y - inset * NY + d * NY] as const;
-  const [ax, ay] = p(y1, 0);
-  const [bx, by] = p(y1, len + inset);
-  const [cx, cy] = p(y2, len + inset);
-  const [dx, dy] = p(y2, 0);
-  return `M${f(ax)} ${f(ay)}L${f(bx)} ${f(by)}L${f(cx)} ${f(cy)}L${f(dx)} ${f(dy)}Z`;
-};
 const DIR_X = K / Math.hypot(1, K);
 const DIR_Y = -1 / Math.hypot(1, K);
 const TIP_X = (L1(ARM_TOP) + L2(ARM_TOP)) / 2;
@@ -123,10 +108,7 @@ const DOT_R = 44;
 const DOT_GAP = 26;
 const DOT_X = TIP_X + (DOT_GAP + DOT_R) * DIR_X;
 const DOT_Y = ARM_TOP + (DOT_GAP + DOT_R) * DIR_Y;
-const TEETH: string[] = [];
-const teethRight = DOT_X + DOT_R;
-const teethBottom = DOT_Y + DOT_R;
-void teethBottom;
+const dotRight = DOT_X + DOT_R;
 
 const limeGradient = (id: string, light = false) =>
   `<linearGradient id="${id}" x1="250" y1="250" x2="760" y2="740" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="${light ? "#A3E635" : LIME_HI}"/><stop offset=".42" stop-color="${light ? "#84CC16" : LIME}"/><stop offset="1" stop-color="${light ? LIME_TEXT_LIGHT : LIME_DEEP}"/></linearGradient>`;
@@ -141,13 +123,13 @@ function symbolBody(opts: { brackets?: boolean; mono?: string; bracket?: string 
 <path d="${chevron}" fill="${fill}"/>
 <path d="${upperArm}" fill="${fill}"/>
 <path d="${lowerArm}" fill="${fill}"/>
-<circle cx="${f(DOT_X)}" cy="${f(DOT_Y)}" r="${DOT_R}" fill="${fill}"/>${TEETH.join("")}`;
+<circle cx="${f(DOT_X)}" cy="${f(DOT_Y)}" r="${DOT_R}" fill="${fill}"/>`;
 }
 
 // Visible bounds of the symbol (with brackets) in the 1024 grid.
 const SYM = { x: 96, y: 280, w: 832, h: 450 };
 /** Bounds without the brackets (lockups). */
-const MARK = { x: 244, y: 280, w: Math.round(Math.max(L2(300), teethRight) + 10 - 244), h: 450 };
+const MARK = { x: 244, y: 280, w: Math.round(Math.max(L2(300), dotRight) + 10 - 244), h: 450 };
 
 const header = (w: number, h: number, label: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${f(w)} ${f(h)}" width="${f(w)}" height="${f(h)}" role="img" aria-label="${label}">\n<title>${label}</title>\n`;
