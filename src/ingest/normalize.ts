@@ -258,6 +258,13 @@ export async function normalizeMessage(
     messageId = randomIds.newId("m").slice(2);
   } else if (!messageId) {
     const { sentAt: _s, receivedAt: _r, writeKey: _w, messageId: _m, ...rest } = raw;
+    // Never hash the client IP: the other inputs are stored, so the IP could be brute-forced
+    // back out of the id although the project's ipMode drops or hashes it (I1).
+    if (isObject(rest.context)) {
+      const { ip: _ip, ...contextRest } = rest.context;
+      if (Object.keys(contextRest).length) rest.context = contextRest;
+      else delete rest.context;
+    }
     messageId = `h_${(await sha256Hex(canonicalStringify(JSON.parse(JSON.stringify({ ...rest, type })) as CanonicalInput))).slice(0, 32)}`;
   }
 

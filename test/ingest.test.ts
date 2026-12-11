@@ -164,6 +164,19 @@ describe("normalizeMessage", () => {
     expect(e.messageId).toBe(a.messageId);
   });
 
+  test("messageId hash never covers context.ip (it could be brute-forced back)", async () => {
+    const base = { type: "track", event: "x", userId: "u", timestamp: iso(T0) };
+    const plain = await ok(base);
+    const a = await ok({ ...base, context: { ip: "203.0.113.77" } });
+    const b = await ok({ ...base, context: { ip: "198.51.100.1" } });
+    expect(a.ip).toBe("203.0.113.77");
+    expect(a.messageId).toBe(plain.messageId);
+    expect(b.messageId).toBe(plain.messageId);
+    // Other context fields still count.
+    const c = await ok({ ...base, context: { ip: "203.0.113.77", locale: "en" } });
+    expect(c.messageId).not.toBe(plain.messageId);
+  });
+
   test("size limit: 32 KB per message", async () => {
     const big = {
       type: "track",
