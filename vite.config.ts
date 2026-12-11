@@ -6,7 +6,25 @@ import { defineXtandardConfig } from "@xtandard/kit/build";
 // its type tests and its Bun-only drivers. A new subpath adds its entry here (ADR 0001).
 export default defineConfig(
   defineXtandardConfig({
-    entries: ["src/index.ts", "src/catalog.ts", "src/testing.ts"],
+    entries: [
+      "src/index.ts",
+      "src/catalog.ts",
+      "src/testing.ts",
+      "src/entry-hooks-log.ts",
+      "src/entry-storage-memory.ts",
+      "src/entry-storage-file.ts",
+      "src/entry-storage-redis.ts",
+      "src/entry-storage-postgres.ts",
+      "src/entry-storage-drizzle.ts",
+      "src/entry-storage-mongodb.ts",
+      "src/entry-storage-sqlite.ts",
+      "src/entry-storage-libsql.ts",
+      "src/entry-storage-unstorage.ts",
+      "src/entry-storage-cloudflare-kv.ts",
+      "src/entry-drizzle-pg.ts",
+      "src/entry-drizzle-mysql.ts",
+      "src/entry-drizzle-sqlite.ts",
+    ],
     typecheck: true,
     coverage: {
       // bun:sqlite only exists under Bun — covered by `bun run test:bun`, not vitest.
