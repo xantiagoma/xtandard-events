@@ -429,7 +429,7 @@
     "lint": "vp lint",
     "format": "vp fmt",
     "format:check": "vp fmt --check",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p examples/docs-snippets",
     "typecheck:examples": "tsc -p examples/tsconfig.json",
     "check": "vp lint && vp fmt --check && bun run typecheck",
     "docs:dev": "cd site && bun install && bun run dev",
