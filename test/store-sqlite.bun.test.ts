@@ -70,3 +70,33 @@ describe("sqlite store extras (bun:sqlite)", () => {
     expect(t.lines[0]!.total).toBe(1);
   });
 });
+
+describe("engine on the sqlite store (bun:sqlite)", () => {
+  test("ingest, identity and reports end to end, config on store.kv()", async () => {
+    const { createEvents } = await import("../src/engine.ts");
+    const T0 = Date.UTC(2026, 2, 2, 10);
+    const store = createSqliteEventStore({ db: drizzle(new Database(":memory:")) });
+    await store.migrate();
+    const events = createEvents({ store, storage: store.kv(), now: () => T0 });
+    await events.page({ anonymousId: "device", messageId: "m1" });
+    await events.identify({ userId: "u1", anonymousId: "device", messageId: "m2" });
+    await events.track({ userId: "u1", event: "Purchased", messageId: "m3" });
+    await events.track({ userId: "u1", event: "Purchased", messageId: "m3" }); // duplicate
+    const range = { project: "default", from: T0 - 86_400_000, to: T0 + 86_400_000 };
+    const trends = await events.query.trends({
+      ...range,
+      interval: "day",
+      series: [
+        { event: "$any", math: "uniques" },
+        { event: "Purchased", math: "total" },
+      ],
+    });
+    expect(trends.lines.map((l) => l.total)).toEqual([1, 1]);
+    const funnel = await events.query.funnel({
+      ...range,
+      steps: [{ event: "$page" }, { event: "Purchased" }],
+    });
+    expect(funnel.overall.steps.map((s) => s.count)).toEqual([1, 0]); // same millisecond: not "later"
+    expect(await events.projects.list()).toHaveLength(1);
+  });
+});
