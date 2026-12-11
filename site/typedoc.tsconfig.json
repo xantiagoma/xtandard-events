@@ -1,0 +1,7 @@
+{
+  // The program the API reference (starlight-typedoc) reads: every entry point under src/.
+  // Type errors are not checked here (skipErrorChecking): `bun run typecheck` at the root does that.
+  "extends": "../tsconfig.json",
+  "include": ["../src/**/*.ts", "../src/**/*.tsx"],
+  "exclude": ["../dist", "../node_modules"]
+}

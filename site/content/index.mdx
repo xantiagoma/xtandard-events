@@ -1,0 +1,141 @@
+---
+title: "@xtandard/events"
+description: "@xtandard/events is embeddable event tracking and product analytics for TypeScript: a Segment-compatible ingest API, identity resolution for users and accounts, trends, funnels, retention and timelines on your own Postgres or SQLite, an admin panel and a per-tenant widget."
+template: splash
+pagefind: false
+hero:
+  title: Product analytics, inside your app
+  tagline: Accept the Segment protocol from the SDKs you already use, resolve anonymous visitors into users and accounts, and answer trends, funnels, retention and timelines with SQL on the database you already run.
+  image:
+    dark: ../../../../docs/assets/lockup-stacked-dark.svg
+    light: ../../../../docs/assets/lockup-stacked-light.svg
+    alt: The xtandard-events logo
+  actions:
+    - text: Getting started
+      link: "@BASE@/getting-started/"
+      icon: right-arrow
+    - text: API reference
+      link: "@BASE@/api/"
+      variant: minimal
+    - text: View on GitHub
+      link: "@REPO@"
+      icon: external
+      variant: minimal
+---
+
+{/* The home page: written for the site; its content follows the root README.
+scripts/sync.ts replaces the BASE, REPO and NPM tokens. */}
+
+import { Card, CardGrid, LinkCard, Tabs, TabItem } from "@astrojs/starlight/components";
+
+```sh
+bun add @xtandard/events drizzle-orm
+```
+
+Events are immutable; identity is resolved at query time. When an anonymous visitor signs up, one
+row of a merge table moves — and every past report counts their earlier visits for them.
+
+## A quick taste
+
+<Tabs syncKey="home-taste">
+<TabItem label="Ingest">
+
+```ts
+import { createEvents } from "@xtandard/events";
+import { eventsPanel } from "@xtandard/events/bun";
+import { createSqliteEventStore } from "@xtandard/events/store/sqlite";
+
+const store = createSqliteEventStore({ db: drizzle(new Database("events.db")) });
+await store.migrate();
+const events = createEvents({ store, storage: store.kv(), projects: [{ id: "default", writeKeys: ["wk_dev"] }] });
+
+const panel = eventsPanel({ events, basePath: "/events" });
+Bun.serve({ routes: { "/events": panel.fetch, "/events/*": panel.fetch } });
+
+// The official Segment SDKs, pointed at your host:
+new Analytics({ writeKey: "wk_dev", host: "http://localhost:3000", path: "/events/v1/batch" });
+AnalyticsBrowser.load({ writeKey: "wk_dev", cdnURL: "http://localhost:3000/events" });
+```
+
+`/v1/batch`, the per-call and analytics.js routes, the beacon and the settings endpoint; idempotent
+by `messageId`, bots dropped, IPs hashed.
+[Ingest guide →](@BASE@/concepts/ingest/)
+
+</TabItem>
+<TabItem label="Reports">
+
+```ts
+const funnel = await events.query.funnel({
+  project: "default",
+  from: "2026-12-01",
+  to: "2026-12-15",
+  steps: [{ event: "Signed Up" }, { event: "Order Completed" }],
+});
+// overall.steps: [{ label: "Signed Up", count: 1204, conversion: 1 },
+//   { label: "Order Completed", count: 301, conversion: 0.25, avgSecondsFromPrevious: 5400 }]
+
+await events.query.trends({
+  project: "default",
+  from: "2026-12-01",
+  to: "2026-12-15",
+  interval: "day",
+  series: [{ event: "$any", math: "uniques" }],
+  breakdown: { field: "properties.plan" },
+});
+```
+
+Trends, funnels, retention and timelines — per person or per account, identical on Postgres, SQLite
+and the in-memory reference. [Reports guide →](@BASE@/concepts/reports/)
+
+</TabItem>
+<TabItem label="Widget">
+
+```ts
+// Your server: a token scoped to the signed-in customer's account
+const token = await createViewerToken(process.env.EVENTS_VIEWER_SECRET!, {
+  project: "default",
+  group: session.accountId,
+  expiresIn: "1h",
+});
+```
+
+```tsx
+// Your app: their own usage, inside your product
+<EventsWidget apiBaseUrl="/events" token={token} />
+```
+
+Every query a viewer makes is filtered to their account, server-side.
+[Widget guide →](@BASE@/ui/widget/)
+
+</TabItem>
+</Tabs>
+
+## What you get
+
+<CardGrid>
+  <Card title="Segment-compatible ingest" icon="rocket">
+    The official analytics.js and analytics-node SDKs work unchanged — pointed at your process, with
+    write keys per project.
+  </Card>
+  <Card title="Users and accounts" icon="seti:folder">
+    Anonymous ids, users and Segment groups resolved through a merge table at query time;
+    identified people are never merged by accident.
+  </Card>
+  <Card title="Reports in your database" icon="document">
+    Bounded SQL on Postgres or SQLite through Drizzle — plain tables you can also hand to a BI tool
+    or an agent.
+  </Card>
+  <Card title="Panel, hooks and widget" icon="puzzle">
+    An admin panel, React data hooks, a per-tenant widget, and bridges to audit logs, webhooks and
+    feature-flag experiments.
+  </Card>
+</CardGrid>
+
+## Next
+
+<CardGrid>
+  <LinkCard title="Getting started" href="@BASE@/getting-started/" description="Store, engine, SDKs and a funnel in ten minutes." />
+  <LinkCard title="Reports" href="@BASE@/concepts/reports/" description="Trends, funnels, retention and timelines, with worked examples." />
+  <LinkCard title="Ecosystem" href="@BASE@/integrations/ecosystem/" description="Audit, webhooks destinations and flag experiments." />
+  <LinkCard title="API reference" href="@BASE@/api/" description="Every export, one page per subpath." />
+</CardGrid>
