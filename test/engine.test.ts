@@ -745,7 +745,9 @@ describe("engine modes", () => {
 
       await events.page({ anonymousId: "a" });
       await vi.advanceTimersByTimeAsync(600); // timer flush
-      expect(await count()).toBe(4);
+      // The timer only starts the flush; its ingest (Web Crypto, store) settles on real
+      // microtasks/macrotasks, so poll instead of asserting on the next tick (flaked under load).
+      await vi.waitFor(async () => expect(await count()).toBe(4), { timeout: 5000, interval: 20 });
 
       await events.track({ anonymousId: "a", event: "" }); // rejected → onError
       await events.track({ project: "nope", anonymousId: "a", event: "x" }); // throws → onError
