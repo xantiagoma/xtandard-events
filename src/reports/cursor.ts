@@ -7,6 +7,7 @@
  */
 
 import { ValidationError } from "@xtandard/kit/util";
+import { isEpochMs } from "./time.ts";
 
 /** A decoded keyset position. */
 export type Keyset = readonly [number, string];
@@ -26,18 +27,15 @@ const fromBase64Url = (s: string): Uint8Array => {
 export const encodeCursor = (key: Keyset): string =>
   toBase64Url(new TextEncoder().encode(JSON.stringify(key)));
 
-/** Decode a cursor, or throw a `ValidationError` at `path` when it isn't one of ours. */
+/**
+ * Decode a cursor, or throw a `ValidationError` at `path` when it isn't one of ours (its number
+ * must be an integer within the `Date` range, ±8.64e15).
+ */
 export function decodeCursor(cursor: string, path = "cursor"): Keyset {
   try {
     if (/^[A-Za-z0-9_-]+$/.test(cursor)) {
       const v: unknown = JSON.parse(new TextDecoder().decode(fromBase64Url(cursor)));
-      if (
-        Array.isArray(v) &&
-        v.length === 2 &&
-        typeof v[0] === "number" &&
-        Number.isFinite(v[0]) &&
-        typeof v[1] === "string"
-      ) {
+      if (Array.isArray(v) && v.length === 2 && isEpochMs(v[0]) && typeof v[1] === "string") {
         return [v[0], v[1]];
       }
     }

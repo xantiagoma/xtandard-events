@@ -45,6 +45,10 @@ describe("time", () => {
     expect(toMs(12.9)).toBe(12);
     expect(() => toMs("nope")).toThrow(/ISO/);
     expect(() => toMs(Number.NaN)).toThrow();
+    // Outside the Date range (±8.64e15 ms) → ValidationError, never a driver error.
+    expect(toMs(8.64e15)).toBe(8.64e15);
+    expect(() => toMs(8.64e15 + 1)).toThrow(expect.objectContaining({ name: "ValidationError" }));
+    expect(() => toMs(-1e20)).toThrow(expect.objectContaining({ name: "ValidationError" }));
   });
 
   test("ISO weeks start on Monday, also before 1970", () => {
@@ -150,7 +154,15 @@ describe("cursors", () => {
     const c = encodeCursor([1772409600000, "01J/é"]);
     expect(c).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(decodeCursor(c)).toEqual([1772409600000, "01J/é"]);
-    for (const bad of ["", "!!", encodeCursor([1, 2] as never), btoa("[1]")]) {
+    for (const bad of [
+      "",
+      "!!",
+      encodeCursor([1, 2] as never),
+      btoa("[1]"),
+      encodeCursor([1.5, "z"]),
+      encodeCursor([1e20, "z"]),
+      encodeCursor([2 ** 53, "z"]),
+    ]) {
       expect(() => decodeCursor(bad)).toThrow(expect.objectContaining({ name: "ValidationError" }));
     }
     expect(() => normalizeEventList({ project: "p", cursor: "a", after: "b" })).toThrow();

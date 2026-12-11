@@ -498,6 +498,26 @@ export function runEventStoreConformance(
 
       test("bad cursors and bad fields are ValidationErrors", async (s) => {
         const p = freshProject("bad");
+        // Out-of-range or fractional times / cursor positions never reach the database.
+        const cursor = (key: unknown) =>
+          btoa(JSON.stringify(key)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+        for (const run of [
+          () => s.events({ project: p, from: 1e20 }),
+          () => s.events({ project: p, to: -1e20 }),
+          () => s.events({ project: p, cursor: cursor([1.5, "z"]) }),
+          () => s.events({ project: p, cursor: cursor([1e20, "z"]) }),
+          () => s.events({ project: p, after: cursor([2 ** 53, "z"]) }),
+          () =>
+            s.trends({
+              project: p,
+              from: 1e20,
+              to: 1e20 + 86_400_000,
+              interval: "day",
+              series: [{ event: "$any", math: "total" }],
+            }),
+        ]) {
+          expect(await errorName(run)).toBe("ValidationError");
+        }
         expect(await errorName(() => s.events({ project: p, cursor: "not a cursor" }))).toBe(
           "ValidationError",
         );

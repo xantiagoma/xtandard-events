@@ -42,7 +42,8 @@ ranges. Pass `capabilities: { … }` to any factory to lower a limit or turn rol
 The memory store's reports **are** the specification: `src/reports/reference.ts`. In short (full
 text in PLAN.md "Report semantics" and ADR 0005):
 
-- **Common.** One project; `from` inclusive, `to` exclusive (epoch ms or ISO-8601); UTC day or ISO
+- **Common.** One project; `from` inclusive, `to` exclusive (epoch ms within ±8.64e15 — the `Date`
+  range — or ISO-8601; anything else, and a cursor outside that range, is a `ValidationError`); UTC day or ISO
   week (Monday) buckets; bot events never count; an event's person is the person its `distinctId`
   maps to now (or the distinct id itself when unmapped); `"$any"` matches `track` / `page` /
   `screen`.
