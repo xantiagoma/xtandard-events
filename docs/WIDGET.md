@@ -112,4 +112,7 @@ To draw usage with your own components, pass the same token to the hooks —
 ## Revoking
 
 Tokens expire (1 h by default; keep them short and mint per page load). To revoke every token
-before expiry, rotate the secret.
+before expiry, rotate the secret. Since a single token can't be revoked, `POST …/viewer-tokens`
+refuses an `expiresIn` above `viewer.maxExpiresIn` (default `"30d"`) with a `400`; raise or lower
+it in `createFetchHandler({ viewer: { secret, maxExpiresIn: "7d" } })`. Tokens you mint yourself
+with `createViewerToken` are not capped — the lifetime is yours to choose.

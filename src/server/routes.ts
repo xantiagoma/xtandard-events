@@ -18,7 +18,7 @@
  * @module
  */
 
-import { durationToMs, ValidationError, type Actor } from "@xtandard/kit/util";
+import { durationToMs, ValidationError, type Actor, type Duration } from "@xtandard/kit/util";
 import {
   error,
   intParam,
@@ -82,7 +82,16 @@ export interface ViewerOptions {
    * `events:read` and `persons:read` are grantable.
    */
   allow?: EventsAction[];
+  /**
+   * The longest `expiresIn` `POST …/viewer-tokens` accepts (a duration such as `"7d"`, or ms);
+   * above it the request is a `400`. Default {@link DEFAULT_VIEWER_MAX_EXPIRES_IN} (30 days).
+   * Tokens can't be revoked one by one (only by rotating the secret), so keep it short.
+   */
+  maxExpiresIn?: Duration;
 }
+
+/** The default `viewer.maxExpiresIn`: 30 days. */
+export const DEFAULT_VIEWER_MAX_EXPIRES_IN: Duration = "30d";
 
 /** Everything the API router needs. */
 export interface ApiContext {
@@ -577,6 +586,12 @@ const ROUTES: ApiRoute[] = [
         } catch {
           throw new ValidationError([
             { path: "expiresIn", message: 'must be a duration like "1h" or "7d"' },
+          ]);
+        }
+        const max = viewer.maxExpiresIn ?? DEFAULT_VIEWER_MAX_EXPIRES_IN;
+        if (expiresInMs > durationToMs(max)) {
+          throw new ValidationError([
+            { path: "expiresIn", message: `must be at most ${String(max)} (viewer.maxExpiresIn)` },
           ]);
         }
       }

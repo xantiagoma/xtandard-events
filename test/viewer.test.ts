@@ -276,6 +276,25 @@ describe("viewer tokens", () => {
     expect(viewerAllows(grant, "persons:read", { type: "person", project: "app" })).toBe(false);
   });
 
+  test("POST viewer-tokens: expiresIn is capped by viewer.maxExpiresIn (default 30 days)", async () => {
+    const mint = async (
+      handler: { fetch: (r: Request) => Promise<Response> },
+      expiresIn: unknown,
+    ) => handler.fetch(req("/api/projects/app/viewer-tokens", { json: { expiresIn } }));
+    const { handler } = await panel();
+    expect((await mint(handler, "30d")).status).toBe(201);
+    const tooLong = await mint(handler, "31d");
+    expect(tooLong.status).toBe(400);
+    expect(await body(tooLong)).toMatchObject({ code: "VALIDATION" });
+    expect((await mint(handler, 31 * DAY)).status).toBe(400);
+
+    const strict = await panel({ viewer: { secret: SECRET, maxExpiresIn: "1h" } });
+    expect((await mint(strict.handler, "1h")).status).toBe(201);
+    expect((await mint(strict.handler, "2h")).status).toBe(400);
+    const loose = await panel({ viewer: { secret: SECRET, maxExpiresIn: 365 * DAY } });
+    expect((await mint(loose.handler, "90d")).status).toBe(201);
+  });
+
   test("POST viewer-tokens: mint, delegation, validation, 501 when disabled", async () => {
     const users = [
       { username: "admin", password: "a", roles: ["admin"] },
