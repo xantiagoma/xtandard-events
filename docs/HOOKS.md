@@ -77,5 +77,7 @@ id, { actor })`, …); it is `null` when absent.
 
 `createLogHook()` (`@xtandard/events/hooks/log`) logs each `after` event as a text line or, with
 `json: true`, one JSON object per line; `includeBefore: true` logs `before` events too. `ingest`
-events are summarized (`count` and event `names` instead of the whole batch). It never throws, so
-it never denies anything.
+events are summarized (`count` and event `names` instead of the whole batch) and never include the
+client IP or user agent (`meta.ip`, `meta.userAgent` and `meta.context.ip` are dropped), whatever
+the project's `ipMode`. It never throws, so it never denies anything. Your own hooks do receive
+`meta.ip` on `before("ingest")`: treat it as personal data.

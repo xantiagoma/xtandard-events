@@ -131,7 +131,24 @@ describe("normalizeMessage", () => {
     ).toEqual({});
   });
 
-  test("messageId: deterministic hash when absent, ignoring sentAt / writeKey", async () => {
+  test("messageId: random when absent and there is no client timestamp", async () => {
+    const base = { type: "track", event: "x", anonymousId: "a" };
+    const a = await ok(base);
+    const b = await ok(base);
+    expect(a.messageId).not.toBe(b.messageId);
+    expect(a.messageId).not.toMatch(/^h_/);
+    // With only sentAt (no timestamp) it's still random.
+    const c = await ok({ ...base, sentAt: iso(T0) });
+    const d = await ok({ ...base, sentAt: iso(T0) });
+    expect(c.messageId).not.toBe(d.messageId);
+    // originalTimestamp counts as a client timestamp.
+    const e = await ok({ ...base, originalTimestamp: iso(T0) });
+    const f = await ok({ ...base, originalTimestamp: iso(T0) });
+    expect(e.messageId).toMatch(/^h_/);
+    expect(e.messageId).toBe(f.messageId);
+  });
+
+  test("messageId: deterministic hash when absent with a timestamp, ignoring sentAt / writeKey", async () => {
     const base = { type: "track", event: "x", anonymousId: "a", timestamp: iso(T0) };
     const a = await ok({ ...base, sentAt: iso(T0), writeKey: "k1" });
     const b = await ok({ ...base, sentAt: iso(T0 + 5000), writeKey: "k2" });
@@ -145,6 +162,55 @@ describe("normalizeMessage", () => {
     // The route type counts when the body has none.
     const e = await ok({ event: "x", anonymousId: "a", timestamp: iso(T0) }, { type: "track" });
     expect(e.messageId).toBe(a.messageId);
+  });
+
+  test("messageId hash never covers context.ip (it could be brute-forced back)", async () => {
+    const base = { type: "track", event: "x", userId: "u", timestamp: iso(T0) };
+    const plain = await ok(base);
+    const a = await ok({ ...base, context: { ip: "203.0.113.77" } });
+    const b = await ok({ ...base, context: { ip: "198.51.100.1" } });
+    expect(a.ip).toBe("203.0.113.77");
+    expect(a.messageId).toBe(plain.messageId);
+    expect(b.messageId).toBe(plain.messageId);
+    // Other context fields still count.
+    const c = await ok({ ...base, context: { ip: "203.0.113.77", locale: "en" } });
+    expect(c.messageId).not.toBe(plain.messageId);
+  });
+
+  test("out-of-range times are rejected, never thrown", async () => {
+    const base = { type: "track", event: "x", anonymousId: "a" };
+    expect(await bad({ ...base, timestamp: 1e16, sentAt: iso(T0) })).toMatchObject({
+      code: "invalid",
+      reason: "timestamp is not a valid date",
+    });
+    expect(await bad({ ...base, timestamp: iso(T0), sentAt: -1e16 })).toMatchObject({
+      code: "invalid",
+    });
+    // Anything unexpected becomes an `invalid` rejection (normalizeMessage never throws).
+    const hostile = {
+      ...base,
+      get properties(): never {
+        throw new Error("boom");
+      },
+    };
+    expect(await bad(hostile)).toMatchObject({ code: "invalid" });
+  });
+
+  test("skew-corrected timestamps before 1970 or > 10 years before receivedAt are clamped", async () => {
+    const base = { type: "track", event: "x", anonymousId: "a" };
+    // sentAt far in the future: the corrected time lands at year ≈ −195,000.
+    const far = await ok({ ...base, timestamp: iso(T0), sentAt: "+200000-01-01T00:00:00Z" });
+    expect(far.timestamp).toBe(T0);
+    expect(far.context.originalTimestamp).toBe(iso(T0));
+    // 11 years before receivedAt → clamped; 9 years → kept.
+    const YEAR = 365 * 86_400_000;
+    const old = await ok({ ...base, timestamp: iso(T0 - 11 * YEAR), sentAt: iso(T0) });
+    expect(old.timestamp).toBe(T0);
+    const fine = await ok({ ...base, timestamp: iso(T0 - 9 * YEAR), sentAt: iso(T0) });
+    expect(fine.timestamp).toBe(T0 - 9 * YEAR);
+    // Without sentAt (imports) an old timestamp is kept as is.
+    const imported = await ok({ ...base, timestamp: iso(T0 - 20 * YEAR) });
+    expect(imported.timestamp).toBe(T0 - 20 * YEAR);
   });
 
   test("size limit: 32 KB per message", async () => {
@@ -230,6 +296,11 @@ describe("normalizeMessage", () => {
     expect(parseTime(5)).toBe(5);
     expect(parseTime(new Date(7))).toBe(7);
     expect(parseTime(Number.POSITIVE_INFINITY)).toBeNaN();
+    // Outside the Date range (±8.64e15 ms) → NaN, so the message is rejected, not thrown on.
+    expect(parseTime(8.64e15)).toBe(8.64e15);
+    expect(parseTime(1e16)).toBeNaN();
+    expect(parseTime(-1e16)).toBeNaN();
+    expect(parseTime("+300000-01-01T00:00:00Z")).toBeNaN();
     expect(parseTime(true)).toBeNaN();
   });
 });

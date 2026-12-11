@@ -105,7 +105,7 @@ export type AfterEvent =
       project: string;
       personId: string;
       person: Person;
-      /** How many events the export holds. */
+      /** How many events the export held (fired once its event stream was read to the end). */
       events: number;
       actor: Actor | null;
       at: string;

@@ -79,11 +79,14 @@ the [CLI](./CLI.md).
 
 ```ts
 const data = await events.persons.export("default", personId, { actor: { id: "admin_1" } });
-// { exportedAt, person: { id, distinctIds, traits, firstSeen, lastSeen, groups, … }, groups: [...], events: [...] }
+// { exportedAt, person: { id, distinctIds, traits, firstSeen, lastSeen, groups, … }, groups: [...], events: AsyncIterable }
+for await (const event of data.events) archive.push(event); // streamed, never buffered
+// or one JSON document, streamed: new Response(personExportJson(data))
 ```
 
 Everything stored about the person: the person record with every distinct id mapped to it, their
-accounts, and all their events (across every mapped id). It fires `person.export` hooks, so the
+accounts, and all their events (across every mapped id), streamed. It fires the `person.export`
+`after` hook once the events have been read, so the
 [audit bridge](./ECOSYSTEM.md#audit--bridgesaudit) records who exported whom. Over HTTP:
 `GET /api/projects/:project/persons/:id/export` (action `persons:export`). Its counterpart, the
 erase, is `events.persons.delete()` ([Identity](./IDENTITY.md#data-rights-gdpr)).

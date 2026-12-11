@@ -45,6 +45,15 @@ The `Docker` workflow builds the image, smoke-tests it and pushes it to GHCR on 
 
 ## Before production
 
+> [!CAUTION]
+> **The default is wide open.** With no `auth` and no `authorization` (the defaults, and the
+> standalone server without `AUTH_MODE`), every caller of `/api/*` and the panel is an anonymous
+> **admin**: it can read every event and person, run exports (`export:run`, `persons:export`),
+> erase persons and delete whole projects. That is only acceptable on a private network or behind
+> your own gateway. Before exposing the handler, set `auth` + `authorization`
+> ([AUTHORIZATION.md](./AUTHORIZATION.md)) — or, in the image, `AUTH_MODE=basic` — and give
+> operators the narrowest role.
+
 - **Authenticate the panel.** Without `auth` every caller is an admin. Use basic auth for operators
   or `delegatedAuth` with your session ([AUTHORIZATION.md](./AUTHORIZATION.md)). Ingest stays open
   to write keys by design: write keys are public (they ship in your web bundle) and only allow
@@ -58,6 +67,11 @@ The `Docker` workflow builds the image, smoke-tests it and pushes it to GHCR on 
   the raw body (beacons are `text/plain`, bodies may be gzip).
 - **Viewer tokens**: a long random `VIEWER_SECRET`; rotate by passing `[new, old]` as the secret
   while old tokens expire ([WIDGET.md](./WIDGET.md#server-setup)).
+- **One ingest writer per project.** Identity resolution and person erasure are serialized per
+  project **within a process**. Several replicas ingesting into the same project can race (an
+  erase vs an in-flight insert, two identities of one user resolved at once). Route each project's
+  ingest — `/v1/*` and in-process calls — to one instance, or put a queue with a single consumer in
+  front ([IDENTITY.md](./IDENTITY.md#concurrency)). Read-only replicas for the panel are fine.
 - **Readonly replicas**: `readonly: true` on a panel blocks admin writes (`423`) but keeps ingest;
   the engine's own `readonly` blocks ingest too.
 - **Retention of data**: events are immutable and kept until a person is erased

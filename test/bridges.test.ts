@@ -56,7 +56,8 @@ describe("auditHooks", () => {
     await events.track({ userId: "u1", event: "Signed Up" });
     await events.identify({ anonymousId: "anon-1", userId: "u1" }); // merge
     const person = (await events.persons.byDistinctId("default", "u1"))!;
-    await events.persons.export("default", person.id, { actor });
+    const personExport = await events.persons.export("default", person.id, { actor });
+    for await (const _ of personExport.events); // the export hook fires once the events are read
     await events.persons.delete("default", person.id, { actor });
     const project = await events.projects.create({ id: "ios", name: "iOS" }, { actor });
     await events.projects.update(project.id, { ipMode: "drop" }, { actor });
@@ -219,7 +220,8 @@ describe("webhooksHooks", () => {
     const { events } = setup({ hooks: webhooksHooks(webhooks, { application: "app" }) });
     await identityScript(events);
     const person = (await events.persons.byDistinctId("default", "u1"))!;
-    await events.persons.export("default", person.id, { actor });
+    const personExport = await events.persons.export("default", person.id, { actor });
+    for await (const _ of personExport.events); // the export hook fires once the events are read
     await events.persons.delete("default", person.id, { actor });
     const key = await events.keys.create("default", { label: "web" }, { actor });
     await events.keys.revoke(key.key);

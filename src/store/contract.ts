@@ -327,11 +327,12 @@ export interface GroupListQuery {
   limit?: number;
 }
 
-/** An event name with its volume (pickers). */
+/** An event name with its volume (pickers). See `EventStore.eventNames` for precision. */
 export interface EventNameStat {
   event: string;
   type: EventType;
   count: number;
+  /** Epoch ms; for activity names with rollups, the UTC start of the last day seen. */
   lastSeen: number;
 }
 
@@ -368,7 +369,10 @@ export interface EventStore {
     distinctId: string,
     seenAt: number,
   ): Promise<{ personId: string; created: boolean }>;
-  /** Map `distinctId` to `personId` (insert or re-point). */
+  /**
+   * Map `distinctId` to `personId` (insert or re-point). When a re-point leaves the previous
+   * person with no identity, that person and its memberships are deleted (same transaction).
+   */
   linkIdentity(project: string, distinctId: string, personId: string): Promise<void>;
   /**
    * Re-point every identity and membership of `from` to `into`, merge traits (`into` wins),
@@ -390,13 +394,20 @@ export interface EventStore {
   trends(query: TrendsQuery): Promise<TrendsResult>;
   funnel(query: FunnelQuery): Promise<FunnelResult>;
   retention(query: RetentionQuery): Promise<RetentionResult>;
-  /** Event names seen in the project, by count desc. */
+  /**
+   * Event names seen in the project (non-bot), by count desc then name. Never a full scan:
+   * activity names (track / page / screen) come from the daily rollups — `count` is exact and
+   * `lastSeen` is the UTC start of the last day seen (approximate per day); `$identify` /
+   * `$group` / `$alias` (and every name when the store keeps no rollups) are counted over the
+   * 90 days up to the project's latest event, with an exact `lastSeen` (names older than that
+   * window are absent).
+   */
   eventNames(project: string): Promise<EventNameStat[]>;
   /**
    * Bare top-level keys of `properties` (`"plan"`, not `"properties.plan"`) over the latest 1000
-   * non-bot events (of `event`, when given), sorted by code point.
+   * non-bot events (of `event`, and of account `groupId`, when given), sorted by code point.
    */
-  propertyKeys(project: string, event?: string): Promise<string[]>;
+  propertyKeys(project: string, event?: string, groupId?: string): Promise<string[]>;
 
   // data rights / export
   /** GDPR erase: the person's events (all mapped ids), identities, memberships, row; rollups decremented. */

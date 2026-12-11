@@ -260,7 +260,26 @@ export function runEventStoreConformance(
         expect(map.get("c")).toBe(a.personId);
         const person = await s.getPerson(p, a.personId);
         expect([...(person?.distinctIds ?? [])].sort()).toEqual(["a", "b", "c"]);
-        expect((await s.getPerson(p, b.personId))?.distinctIds).toEqual([]);
+        // A person left without any identity (multi-writer race) is deleted with its memberships.
+        expect(await s.getPerson(p, b.personId)).toBeNull();
+      });
+
+      test("linkIdentity deletes a person left with no identities, keeps one that has others", async (s) => {
+        const p = freshProject("link-orphan");
+        const keep = await s.ensurePerson(p, "u", 1);
+        const orphan = await s.ensurePerson(p, "a", 2);
+        const shared = await s.ensurePerson(p, "x", 3);
+        await s.linkIdentity(p, "y", shared.personId);
+        await s.upsertGroup(p, "acme", { seenAt: 2 });
+        await s.addGroupMember(p, "acme", orphan.personId, 2);
+        await s.linkIdentity(p, "a", keep.personId);
+        await s.linkIdentity(p, "y", keep.personId);
+        expect(await s.getPerson(p, orphan.personId)).toBeNull();
+        expect(await s.currentGroup(p, orphan.personId)).toBeNull();
+        expect((await s.getPerson(p, shared.personId))?.distinctIds).toEqual(["x"]);
+        const listed = (await s.listPersons({ project: p, limit: 50 })).items.map((x) => x.id);
+        expect(listed.sort()).toEqual([keep.personId, shared.personId].sort());
+        expect((await s.getGroup(p, "acme"))?.memberCount ?? 0).toBe(0);
       });
 
       test("updatePerson: set, setOnce, seenAt, identified", async (s) => {
@@ -477,6 +496,32 @@ export function runEventStoreConformance(
         ).toEqual(pick((e) => e.timestamp >= BASE + 3 * HOUR && e.timestamp < BASE + 6 * HOUR));
       });
 
+      test("like is case-sensitive with Postgres semantics (escapes, wildcards); ilike is not", async (s) => {
+        const p = freshProject("like");
+        const plans = ["Pro", "pro", "Pro_x", "Pro%", "[Pro]*", "Pr?o", "PRO"];
+        await s.insertEvents(plans.map((plan) => makeEvent(p, { properties: { plan } })));
+        const match = async (operator: "like" | "ilike", value: string) =>
+          (
+            await s.events({
+              project: p,
+              limit: 100,
+              where: [{ field: "properties.plan", filter: { kind: "text", operator, value } }],
+            })
+          ).items
+            .map((e) => e.properties.plan as string)
+            .sort();
+        const sorted = (xs: string[]) => [...xs].sort();
+        expect(await match("like", "Pro%")).toEqual(sorted(["Pro", "Pro_x", "Pro%"]));
+        expect(await match("like", "_ro")).toEqual(sorted(["Pro", "pro"]));
+        expect(await match("like", "Pro\\_x")).toEqual(["Pro_x"]);
+        expect(await match("like", "Pro\\%")).toEqual(["Pro%"]);
+        expect(await match("like", "[Pro]%")).toEqual(["[Pro]*"]);
+        expect(await match("like", "%]*")).toEqual(["[Pro]*"]);
+        expect(await match("like", "Pr?%")).toEqual(["Pr?o"]);
+        expect(await match("like", "P%O")).toEqual(["PRO"]);
+        expect(await match("ilike", "pro")).toEqual(sorted(["Pro", "pro", "PRO"]));
+      });
+
       test("live mode: after a cursor, oldest first by receivedAt", async (s) => {
         const { p, events } = await seed(s);
         const start = await s.events({ project: p, after: "" });
@@ -498,6 +543,53 @@ export function runEventStoreConformance(
 
       test("bad cursors and bad fields are ValidationErrors", async (s) => {
         const p = freshProject("bad");
+        // All-digit path segments are refused: Postgres would index into arrays, SQLite and the
+        // reference would not.
+        expect(
+          await errorName(() =>
+            s.events({
+              project: p,
+              where: [
+                {
+                  field: "properties.items.0.sku",
+                  filter: { kind: "text", operator: "eq", value: "A1" },
+                },
+              ],
+            }),
+          ),
+        ).toBe("ValidationError");
+        expect(
+          await errorName(() =>
+            s.trends({
+              project: p,
+              from: 0,
+              to: 86_400_000,
+              interval: "day",
+              series: [{ event: "$any", math: "total" }],
+              breakdown: { field: "properties.items.0.sku" },
+            }),
+          ),
+        ).toBe("ValidationError");
+        // Out-of-range or fractional times / cursor positions never reach the database.
+        const cursor = (key: unknown) =>
+          btoa(JSON.stringify(key)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+        for (const run of [
+          () => s.events({ project: p, from: 1e20 }),
+          () => s.events({ project: p, to: -1e20 }),
+          () => s.events({ project: p, cursor: cursor([1.5, "z"]) }),
+          () => s.events({ project: p, cursor: cursor([1e20, "z"]) }),
+          () => s.events({ project: p, after: cursor([2 ** 53, "z"]) }),
+          () =>
+            s.trends({
+              project: p,
+              from: 1e20,
+              to: 1e20 + 86_400_000,
+              interval: "day",
+              series: [{ event: "$any", math: "total" }],
+            }),
+        ]) {
+          expect(await errorName(run)).toBe("ValidationError");
+        }
         expect(await errorName(() => s.events({ project: p, cursor: "not a cursor" }))).toBe(
           "ValidationError",
         );
@@ -525,21 +617,62 @@ export function runEventStoreConformance(
     describe("pickers", () => {
       test("eventNames by count, lastSeen; propertyKeys sorted", async (s) => {
         const p = freshProject("pick");
+        const D = 86_400_000;
         await s.insertEvents([
           makeEvent(p, { event: "A", timestamp: 10, properties: { x: 1, b: 2 } }),
           makeEvent(p, { event: "B", timestamp: 30, properties: { y: 1 } }),
-          makeEvent(p, { event: "A", timestamp: 20, properties: { a: 1 } }),
+          makeEvent(p, { event: "A", timestamp: D + 20, properties: { a: 1 } }),
           makeEvent(p, { event: "$page", type: "page", timestamp: 5, properties: { path: "/" } }),
-          makeEvent(p, { event: "A", timestamp: 99, properties: { botonly: 1 }, bot: true }),
+          makeEvent(p, { event: "A", timestamp: 2 * D, properties: { botonly: 1 }, bot: true }),
         ]);
+        // Activity names come from the daily rollups (lastSeen: the UTC day start); without
+        // rollups, from the 90 days up to the latest event.
         expect(await s.eventNames(p)).toEqual([
-          { event: "A", type: "track", count: 2, lastSeen: 20 },
-          { event: "$page", type: "page", count: 1, lastSeen: 5 },
-          { event: "B", type: "track", count: 1, lastSeen: 30 },
+          { event: "A", type: "track", count: 2, lastSeen: s.capabilities.rollups ? D : D + 20 },
+          { event: "$page", type: "page", count: 1, lastSeen: s.capabilities.rollups ? 0 : 5 },
+          { event: "B", type: "track", count: 1, lastSeen: s.capabilities.rollups ? 0 : 30 },
         ]);
         expect(await s.propertyKeys(p)).toEqual(["a", "b", "path", "x", "y"]);
         expect(await s.propertyKeys(p, "A")).toEqual(["a", "b", "x"]);
+        // Scoped to one account.
+        await s.insertEvents([
+          makeEvent(p, { event: "A", timestamp: 40, groupId: "g1", properties: { g: 1 } }),
+          makeEvent(p, { event: "B", timestamp: 41, groupId: "g2", properties: { h: 1 } }),
+        ]);
+        expect(await s.propertyKeys(p, undefined, "g1")).toEqual(["g"]);
+        expect(await s.propertyKeys(p, "B", "g1")).toEqual([]);
+        expect(await s.propertyKeys(p, "B", "g2")).toEqual(["h"]);
         expect(await s.eventNames(freshProject("pick"))).toEqual([]);
+      });
+    });
+
+    describe("pickers (bounded)", () => {
+      test("eventNames: bookkeeping names over the 90 days up to the latest event; never a full scan", async (s) => {
+        const p = freshProject("pick90");
+        const D = 86_400_000;
+        const identify = { type: "identify" as const, event: "$identify" };
+        await s.insertEvents([
+          makeEvent(p, { event: "A", timestamp: 10 }),
+          makeEvent(p, { ...identify, timestamp: 1 }), // outside the window
+          makeEvent(p, { ...identify, timestamp: 50 * D }),
+          makeEvent(p, { ...identify, timestamp: 100 * D + 7 }), // the latest non-bot event
+          makeEvent(p, { type: "group", event: "$group", timestamp: 60 * D }),
+          makeEvent(p, { event: "C", timestamp: 99 * D + 3 }),
+          makeEvent(p, { ...identify, timestamp: 200 * D, bot: true }), // bots never count
+        ]);
+        const names = await s.eventNames(p);
+        const expected = [
+          { event: "$identify", type: "identify", count: 2, lastSeen: 100 * D + 7 },
+          { event: "$group", type: "group", count: 1, lastSeen: 60 * D },
+          ...(s.capabilities.rollups ? [{ event: "A", type: "track", count: 1, lastSeen: 0 }] : []),
+          {
+            event: "C",
+            type: "track",
+            count: 1,
+            lastSeen: s.capabilities.rollups ? 99 * D : 99 * D + 3,
+          },
+        ];
+        expect(names).toEqual(expected);
       });
     });
 

@@ -47,7 +47,13 @@ scoped to one project — and optionally one account (a Segment group).
 | the scope (`project / account`) in the header         | delete, export, every write                                  |
 
 The scoping is the server's, not the UI's: a viewer token's queries get `groupId = group` added
-server-side, and every other project answers `403`. Default `allow` is `["events:read"]`; add
+server-side, and every other project answers `403`.
+
+**What lands in an account is up to your ingest.** An event's account comes from `group` calls
+and `context.groupId`, and a browser write key is public: by default anyone holding it can send
+events into another tenant's account, or join its member list, and that tenant's widget shows them.
+Send `group` / `context.groupId` server-side only and set the project's `clientGroups: "ignore"`
+(see [IDENTITY.md](./IDENTITY.md#who-may-name-an-account)). Default `allow` is `["events:read"]`; add
 `persons:read` to let customers browse their own members.
 
 ## Server setup
@@ -82,13 +88,15 @@ default 1 h) or milliseconds. `verifyViewerToken(secret, token)` returns the cla
 - with `group`: trends, funnels and retention get `groupId = group` added to their `where`
   (retention's default cohort becomes "any event in the account"), the event list and live stream
   are filtered to that account, the persons list is limited to its members (another member's page
-  is `404`), and the accounts list shows only that account;
+  is `404`; a member's page lists only this account in `groups`), and the accounts list shows only
+  that account;
 - `/config` answers `viewer: { project, group?, expiresAt }`, `allowed` = the token's actions and
   `projects` = that project only.
 
-The event-name and property-key pickers list the project's names and keys (they are the tracking
-plan, not data); for a group viewer the event-name counts are withheld (`0`), since they would be
-project-wide.
+The event-name picker lists the project's names (they are the tracking plan, not data); for a
+group viewer the counts are withheld (`0`), since they would be project-wide. The property-key
+picker of a group viewer samples only that account's events, so other accounts' property names
+stay hidden.
 
 ## Props
 
@@ -104,4 +112,7 @@ To draw usage with your own components, pass the same token to the hooks —
 ## Revoking
 
 Tokens expire (1 h by default; keep them short and mint per page load). To revoke every token
-before expiry, rotate the secret.
+before expiry, rotate the secret. Since a single token can't be revoked, `POST …/viewer-tokens`
+refuses an `expiresIn` above `viewer.maxExpiresIn` (default `"30d"`) with a `400`; raise or lower
+it in `createFetchHandler({ viewer: { secret, maxExpiresIn: "7d" } })`. Tokens you mint yourself
+with `createViewerToken` are not capped — the lifetime is yours to choose.

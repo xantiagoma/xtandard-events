@@ -67,6 +67,25 @@ membership's seen range widens with each `group` call). Each event's `groupId` c
 Activity events (track / page / screen) widen their account's `lastSeen`. Account timelines and
 `unit: "group"` reports read the `groupId` column.
 
+### Who may name an account
+
+Segment's trust model: whoever holds a write key can send `group` calls and `context.groupId`. A
+browser write key is public, so any visitor can put events into another account's reports or join
+its member list — which matters when accounts are your tenants (the [widget](./WIDGET.md)).
+Send `group` calls and `context.groupId` **server-side** (in-process calls, or a server-only
+write key), and set the project's `clientGroups: "ignore"`:
+
+```ts
+await events.projects.update("app", { clientGroups: "ignore" });
+```
+
+With `"ignore"`, messages ingested **with a write key** (the HTTP routes) can't name an account:
+`context.groupId` is ignored (the event takes the person's current account) and `group` calls are
+dropped (counted in `dropped`). In-process calls (`events.group()`, `events.track({ context })`,
+`events.ingest(…, { project })`) are always trusted. Server SDKs that post over HTTP with a write
+key are treated like browsers, so call `group` in-process when you use `"ignore"`. The default is
+`"trust"`.
+
 ## Hooks
 
 | Hook                   | Phase          | Fields                                                    |
@@ -83,21 +102,37 @@ skipped and reported as `person.merge_refused` with `reason: "denied"`.
 
 ```ts
 const dump = await events.persons.export("web", personId, { actor });
-// { exportedAt, person (with distinctIds and groups), groups: Group[], events: StoredEvent[] }
+// { exportedAt, person (with distinctIds and groups), groups: Group[], events: AsyncIterable<StoredEvent> }
+for await (const event of dump.events) archive(event); // streamed from the store, oldest first
+
+// Or as one JSON document, streamed: { exportedAt, person, groups, events: [...] }
+return new Response(personExportJson(await events.persons.export("web", personId)));
 
 const { events: erased, identities } = await events.persons.delete("web", personId, { actor });
 ```
 
-`delete` removes the person's events (every distinct id mapped to it), identities, memberships and
+`export` never buffers the events (a person behind a shared id can have millions): read
+`dump.events` once; the `after("person.export")` hook fires when it has been read to the end, with
+the count. `delete` removes the person's events (every distinct id mapped to it), identities, memberships and
 person row, and decrements the rollups. Both throw `NotFoundError` for an unknown person and emit
 hooks (the audit bridge records them). Look a person up by any of its ids with
 `events.persons.byDistinctId(project, id)`.
 
 ## Concurrency
 
-Within one process, identity steps are serialized **per project** with a small async mutex, so
-concurrent batches can't race a merge. Across processes, `ensurePerson` is an insert-if-absent on
-the `(project, distinctId)` key and merges are idempotent re-points; last writer wins on traits.
+Within one process, identity steps and the insert of a batch's events are serialized **per
+project** with a small async mutex, together with merges, person erases and project deletes: a
+batch can't race a merge, and an erase can't slip between a batch's identity step and its insert
+(which would leave an event of the erased person behind).
+
+**Run one ingest writer per project.** The lock is per process: two processes ingesting into the
+same project can interleave identity steps. The store keeps that safe but not exact —
+`ensurePerson` is an insert-if-absent on the `(project, distinctId)` key, merges are idempotent
+re-points, last writer wins on traits, and when a race re-points a person's last distinct id
+`linkIdentity` deletes the emptied person in the same transaction — but an erase in one process can
+still race an insert in another and leave that event behind. Route a project's ingest to a single
+instance (or a queue with one consumer) when you need exact GDPR erasure and merges; see
+[DEPLOYMENT.md](./DEPLOYMENT.md#before-production).
 
 Identity runs before the events are inserted (each event's `groupId` depends on it), so a retried
 batch re-applies identity for its duplicates; every step is idempotent (same links, same traits,

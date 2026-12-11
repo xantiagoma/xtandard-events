@@ -24,6 +24,7 @@ import {
   type CorsOptions,
   type PanelHandler,
 } from "@xtandard/kit/server";
+import { durationToMs } from "@xtandard/kit/util";
 import type { AuthProvider } from "../auth/contract.ts";
 import type { AuthorizationProvider } from "../authorization/contract.ts";
 import type { Catalog } from "../catalog.ts";
@@ -163,6 +164,17 @@ export function createFetchHandler<C extends Catalog | undefined = Catalog | und
   };
   if (options.viewer && !options.viewer.secret) {
     throw new TypeError("createFetchHandler: `viewer.secret` must be a non-empty string");
+  }
+  if (options.viewer?.maxExpiresIn !== undefined) {
+    let max: number;
+    try {
+      max = durationToMs(options.viewer.maxExpiresIn);
+    } catch {
+      max = Number.NaN;
+    }
+    if (!(max > 0)) {
+      throw new TypeError("createFetchHandler: `viewer.maxExpiresIn` must be a positive duration");
+    }
   }
   const router = createApiRouter(ctx, options.auth ?? defaultAuth);
 

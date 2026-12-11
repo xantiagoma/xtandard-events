@@ -18,4 +18,4 @@ for await (const event of events.export({ project: "default" })) {
 
 const data = await events.persons.export("default", personId, { actor: { id: "admin_1" } });
 data.person.distinctIds;
-data.events.length;
+for await (const event of data.events) console.log(event.event); // streamed

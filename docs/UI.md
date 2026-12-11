@@ -45,9 +45,9 @@ with the project's first write key, pointed at this panel.
 
 `GET /config` reports the principal and the actions it may run (`allowed`): `events:read`,
 `persons:read`, `persons:write`, `persons:export`, `export:run`, `projects:read`, `projects:write`,
-`keys:read`, `keys:write`, `viewer-token:create`. The SPA hides the tabs and controls the principal
+`projects:delete`, `keys:read`, `keys:write`, `viewer-token:create`. The SPA hides the tabs and controls the principal
 can't use — People and Accounts need `persons:read`, Projects `projects:read`, Delete
-`persons:write`, Export `persons:export`. `readonly: true` hides every write (the API answers
+`persons:write`, Export `persons:export`, a project's Delete `projects:delete`. `readonly: true` hides every write (the API answers
 `423`). `capabilities` hides what the store can't do.
 
 ### Viewer mode

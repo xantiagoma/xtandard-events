@@ -36,7 +36,8 @@ behind your own gateway, never on the internet.
 | `persons:export`      | GDPR access export (`GET …/persons/:id/export`)                              |          |
 | `export:run`          | NDJSON export of a project's events                                          |          |
 | `projects:read`       | list / read projects                                                         |          |
-| `projects:write`      | create, update, delete projects                                              | ✓        |
+| `projects:write`      | create and update projects (name, modes)                                     | ✓        |
+| `projects:delete`     | delete a project with **all** its events, persons and keys                   | ✓        |
 | `keys:read`           | list write keys                                                              |          |
 | `keys:write`          | create and revoke write keys                                                 | ✓        |
 | `viewer-token:create` | mint viewer tokens for the widget                                            | ✓        |
@@ -80,7 +81,9 @@ They are the kit's providers, typed with this package's actions and resources.
 | `analyst` | viewer + `persons:export`, `export:run`, `viewer-token:create` |
 | `admin`   | everything (`"*"`)                                             |
 
-Pass your own `policy` (role → actions or `"*"`) to change it. The CLI and the Docker image use the
+Only `admin` may delete projects (`projects:delete` is in no other default role), so a policy can
+let an operator edit projects (`projects:write`) without letting it wipe one. Pass your own
+`policy` (role → actions or `"*"`) to change it. The CLI and the Docker image use the
 default policy with `AUTH_ROLE` (default `admin`) for the basic-auth user.
 
 ### Your own auth

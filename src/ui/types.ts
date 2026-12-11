@@ -18,6 +18,7 @@ export type {
   WriteKey,
   IpMode,
   BotMode,
+  ClientGroupsMode,
 } from "../schema.ts";
 export type {
   Breakdown,
@@ -42,7 +43,7 @@ export type {
   Where,
 } from "../store/contract.ts";
 import type { EventStoreCapabilities } from "../store/contract.ts";
-import type { IpMode, BotMode } from "../schema.ts";
+import type { IpMode, BotMode, ClientGroupsMode } from "../schema.ts";
 
 import { ApiError as KitApiError, type ApiErrorBody, type ShellConfigBase } from "@xtandard/kit/ui";
 
@@ -58,6 +59,7 @@ export type PanelAction =
   | "export:run"
   | "projects:read"
   | "projects:write"
+  | "projects:delete"
   | "keys:read"
   | "keys:write"
   | "viewer-token:create"
@@ -105,6 +107,7 @@ export interface ProjectUpdateBody {
   name?: string;
   ipMode?: IpMode;
   botMode?: BotMode;
+  clientGroups?: ClientGroupsMode;
 }
 
 /** `POST /api/projects/:project/viewer-tokens` body. */

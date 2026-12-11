@@ -4,8 +4,8 @@
  *
  * - **Ingest** — `ingest(messages, meta)` is the one write path (HTTP, CLI importer and the
  *   in-process `track` / `identify` / `page` / `screen` / `group` / `alias` all use it):
- *   normalize → tracking plan → bots → geo + IP mode → `before("ingest")` → identity (serialized
- *   per project) → `store.insertEvents` (idempotent by `messageId`) → `after("ingest")`.
+ *   normalize → tracking plan → bots → geo + IP mode → `before("ingest")` → identity and
+ *   `store.insertEvents` (idempotent by `messageId`), serialized per project → `after("ingest")`.
  * - **Reads** — `query.*`, `persons.*`, `groups.*`, `export()`: validated here (limits →
  *   `ReportLimitError`, malformed → `ValidationError`, missing store capability →
  *   `UnsupportedError`), computed by the store.
@@ -163,8 +163,9 @@ export interface CallCommon {
   project?: string;
   userId?: string | null;
   anonymousId?: string | null;
+  /** Default: a new ULID, so every call is its own event. Pass one to make retries idempotent. */
   messageId?: string;
-  /** When it happened. Default: now. */
+  /** When it happened. Default: now (stamped when the call is made, also when batching). */
   timestamp?: string | Date | number;
   context?: JsonObject;
   integrations?: JsonObject;
@@ -218,7 +219,12 @@ export interface PersonExport {
   exportedAt: string;
   person: Person;
   groups: Group[];
-  events: StoredEvent[];
+  /**
+   * Every event of the person (all mapped ids), oldest first, streamed from the store (never
+   * buffered; read it once). The `after("person.export")` hook fires when it has been read to the
+   * end. {@link personExportJson} writes the whole export as one JSON document.
+   */
+  events: AsyncIterable<StoredEvent>;
 }
 
 /** A person's or account's timeline query. */
@@ -257,8 +263,10 @@ export interface Events<C extends Catalog | undefined = undefined> {
     retention(q: RetentionQuery): Promise<RetentionResult>;
     /** Event list / live stream / timelines. */
     events(q: EventListQuery): Promise<Page<StoredEvent>>;
+    /** Event names by volume (see `EventStore.eventNames`); cached per project for 10 s. */
     eventNames(project: string): Promise<EventNameStat[]>;
-    propertyKeys(project: string, event?: string): Promise<string[]>;
+    /** Recent property keys (of `event`, and of account `groupId`, when given). */
+    propertyKeys(project: string, event?: string, groupId?: string): Promise<string[]>;
   };
   persons: {
     get(project: string, personId: string): Promise<Person | null>;
@@ -311,6 +319,38 @@ export function toNdjson(
       const { value, done } = await iterator.next();
       if (done) controller.close();
       else controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
+    },
+    async cancel() {
+      await iterator.return?.();
+    },
+  });
+}
+
+/** How long `query.eventNames()` answers from a per-project cache (ms). */
+export const EVENT_NAMES_TTL_MS = 10_000;
+
+/**
+ * Write a {@link PersonExport} as one JSON document — `{"exportedAt":…,"person":…,"groups":[…],
+ * "events":[…]}` — streaming the events (memory stays flat however many there are).
+ */
+export function personExportJson(exported: PersonExport): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  const { events, ...head } = exported;
+  const iterator = events[Symbol.asyncIterator]();
+  let first = true;
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(`${JSON.stringify(head).slice(0, -1)},"events":[`));
+    },
+    async pull(controller) {
+      const { value, done } = await iterator.next();
+      if (done) {
+        controller.enqueue(encoder.encode("]}"));
+        controller.close();
+        return;
+      }
+      controller.enqueue(encoder.encode(`${first ? "" : ","}${JSON.stringify(value)}`));
+      first = false;
     },
     async cancel() {
       await iterator.return?.();
@@ -375,6 +415,8 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
     mergeRefused: (e) => after({ type: "person.merge_refused", ...e, at: at() }),
   });
 
+  const eventNameCache = new Map<string, { at: number; value: EventNameStat[] }>();
+
   const requireCapability = (flag: keyof EventStoreCapabilities, what: string) => {
     if (!store.capabilities[flag]) throw new UnsupportedError(`This event store has no ${what}`);
   };
@@ -433,6 +475,14 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         continue;
       }
       const m = r.message;
+      // A write key may be public (browser): with clientGroups "ignore" it can't name accounts.
+      if (meta.writeKey !== undefined && project.clientGroups === "ignore") {
+        if (m.type === "group") {
+          dropped++;
+          continue;
+        }
+        m.contextGroupId = null;
+      }
       if (seen.has(m.messageId)) {
         duplicates++;
         continue;
@@ -532,10 +582,12 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
           });
           event.groupId = outcome.groupId;
         }
+        // Inside the lock: identity and insert are atomic against merges and erases in this
+        // process, so an erase can't run between them and leave an orphaned event (I2).
+        const result = await store.insertEvents(events);
+        inserted = new Set(result.inserted);
+        duplicates += result.duplicates.length;
       });
-      const result = await store.insertEvents(events);
-      inserted = new Set(result.inserted);
-      duplicates += result.duplicates.length;
     }
 
     const stored = events.filter((e) => inserted.has(e.messageId));
@@ -610,7 +662,13 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
     }
     const { project: projectInput, ...rest } = input;
     const project = projectInput ?? defaultProject;
-    const message = { ...rest, type } as SegmentMessage;
+    // Stamped here, not at flush time: a repeat of the same call is a new event (C1).
+    const message = {
+      ...rest,
+      messageId: rest.messageId || ids.newId("e").slice(2),
+      timestamp: rest.timestamp ?? now(),
+      type,
+    } as SegmentMessage;
     if (!batch) {
       const result = await ingest([message], { project });
       const r = result.rejected[0];
@@ -671,11 +729,16 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
       },
       async eventNames(project) {
         await registry.require(project);
-        return store.eventNames(project);
+        // Pickers and widgets ask often (any viewer can); a short per-project cache bounds it.
+        const hit = eventNameCache.get(project);
+        if (hit && now() - hit.at < EVENT_NAMES_TTL_MS) return hit.value.map((x) => ({ ...x }));
+        const value = await store.eventNames(project);
+        eventNameCache.set(project, { at: now(), value });
+        return value.map((x) => ({ ...x }));
       },
-      async propertyKeys(project, event) {
+      async propertyKeys(project, event, groupId) {
         await registry.require(project);
-        return store.propertyKeys(project, event);
+        return store.propertyKeys(project, event, groupId);
       },
     },
 
@@ -697,6 +760,7 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         const result = await identity.serialize(project, () =>
           store.deletePerson(project, personId),
         );
+        eventNameCache.delete(project);
         await after({ type: "person.delete", project, personId, result, actor, at: at() });
         return result;
       },
@@ -705,22 +769,29 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         const person = await store.getPerson(project, personId);
         if (!person) throw new NotFoundError(`Person ${JSON.stringify(personId)} not found`);
         await before({ type: "person.export", project, personId, actor });
-        const events: StoredEvent[] = [];
-        for await (const e of store.exportEvents({ project, personId })) events.push(e);
         const groups = (
           await Promise.all(person.groups.map((g) => store.getGroup(project, g)))
         ).filter((g): g is Group => g !== null);
-        const exported: PersonExport = { exportedAt: at(), person, groups, events };
-        await after({
-          type: "person.export",
-          project,
-          personId,
-          person,
-          events: events.length,
-          actor,
-          at: exported.exportedAt,
-        });
-        return exported;
+        const exportedAt = at();
+        const subject: Person = person;
+        // Streamed: a person behind a shared id can have millions of events (M9).
+        async function* events(): AsyncGenerator<StoredEvent> {
+          let count = 0;
+          for await (const e of store.exportEvents({ project, personId })) {
+            count++;
+            yield e;
+          }
+          await after({
+            type: "person.export",
+            project,
+            personId,
+            person: subject,
+            events: count,
+            actor,
+            at: exportedAt,
+          });
+        }
+        return { exportedAt, person, groups, events: events() };
       },
     },
 
@@ -762,6 +833,7 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         }
         await before({ type: "project.delete", project, actor });
         await identity.serialize(id, () => store.deleteProject(id));
+        eventNameCache.delete(id);
         if (project.createdAt !== new Date(0).toISOString()) await registry.delete(id);
         await after({ type: "project.delete", project, actor, at: at() });
       },

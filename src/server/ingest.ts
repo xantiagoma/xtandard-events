@@ -28,6 +28,7 @@
 import { error as errorResponse, json, mapError, type ErrorMap } from "@xtandard/kit/server";
 import { normalizeBasePath, stripBasePath } from "@xtandard/kit/server";
 import type { Events } from "../engine.ts";
+import { InvalidWriteKeyError } from "../errors.ts";
 import { clientIp } from "../ingest/ip.ts";
 import { MAX_BATCH_BYTES, type IngestMeta, type IngestRejection } from "../ingest/types.ts";
 import type { EventType, JsonObject } from "../schema.ts";
@@ -307,17 +308,34 @@ export function createIngestHandler(options: IngestHandlerOptions): IngestHandle
       const result = await events.ingest(messages, { ...meta, writeKey: requestKey });
       return result.rejected;
     }
-    // Per-message write keys: group by key, keep the original indexes.
+    // Per-message write keys: group by key, keep the original indexes. Every key is resolved
+    // before anything is ingested, so a bad key never answers 401 for a partly stored batch.
     const groups = new Map<string, number[]>();
+    const rejected: IngestRejection[] = [];
+    const badKey = (index: number, reason: string) =>
+      rejected.push({ index, code: "invalid_write_key", reason });
+    let missing = 0;
     for (const [index, m] of messages.entries()) {
       const key = isObject(m) ? keyOf(m.writeKey) : undefined;
-      if (key === undefined) throw new BodyError(401, "Missing write key", "MISSING_WRITE_KEY");
+      if (key === undefined) {
+        missing++;
+        badKey(index, "missing write key");
+        continue;
+      }
       const list = groups.get(key) ?? [];
       list.push(index);
       groups.set(key, list);
     }
-    const rejected: IngestRejection[] = [];
+    if (missing === messages.length) {
+      throw new BodyError(401, "Missing write key", "MISSING_WRITE_KEY");
+    }
+    const valid: [string, number[]][] = [];
     for (const [key, indexes] of groups) {
+      if (await events.keys.lookup(key)) valid.push([key, indexes]);
+      else for (const index of indexes) badKey(index, "unknown or revoked write key");
+    }
+    if (valid.length === 0) throw new InvalidWriteKeyError();
+    for (const [key, indexes] of valid) {
       const result = await events.ingest(
         indexes.map((i) => messages[i]),
         { ...meta, writeKey: key },

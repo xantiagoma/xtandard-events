@@ -19,7 +19,7 @@ const result = await events.ingest(messages, {
 ```
 
 One bad message never fails the batch: it is listed in `rejected` (codes `invalid`, `too_large`,
-`catalog_violation`, `unknown_event`) and the rest are stored — Segment's tolerance. The whole call
+`catalog_violation`, `unknown_event`; over HTTP also `invalid_write_key`) and the rest are stored — Segment's tolerance. The whole call
 throws only for `InvalidWriteKeyError` (unknown, revoked, or another project's key),
 `UnknownProjectError`, `PayloadTooLargeError` (batch over 500 KB), `ReadonlyError`, a
 non-array batch (`ValidationError`), or a `before("ingest")` hook that denies.
@@ -40,6 +40,10 @@ a call is ingested before it resolves and **throws** when its message is rejecte
 (`ValidationError`, or `CatalogViolationError` for the tracking plan). With
 `createEvents({ batch: { maxSize: 100, intervalMs: 1000 } })` calls are queued and resolve at once;
 queues flush by size, by timer, on `flush()` and on `close()`, and failures go to `onError`.
+
+Every call is stamped when it is made (also when batching): `messageId` defaults to a new ULID
+and `timestamp` to now. Two identical calls are two events; pass your own `messageId` to make a
+retried call idempotent.
 
 ## HTTP
 
@@ -112,9 +116,14 @@ dropped under the default `botMode: "drop"`; the response is still `200`.
      `userId` for `alias`. Ids may be strings or finite numbers (coerced), ≤ 200 characters;
      `properties`, `traits` and `context` must be objects;
    - **`distinctId`** = `userId ?? anonymousId` (`alias`: `userId`);
-   - **page / screen** — top-level `name` and `category` are copied into `properties`;
-   - **messageId** — the message's, else `h_` + 32 hex characters of a SHA-256 over the canonical
-     message without `sentAt`, `receivedAt` and `writeKey`: a retry of the same message dedupes;
+   - **page / screen** — top-level `name` and `category` are copied into `properties`; **alias** —
+     `previousId` is copied into `properties.previousId` (an export replays the merge);
+   - **messageId** — the message's. Without one, a message with a client timestamp (`timestamp`
+     or `originalTimestamp`) gets `h_` + 32 hex characters of a SHA-256 over the canonical message
+     without `sentAt`, `receivedAt`, `writeKey` and `context.ip`: a retry of the same message
+     dedupes. A message with neither gets a random ULID, so it is never deduplicated — like
+     Segment's HTTP API, which only dedupes on `messageId`. Raw HTTP clients that retry should send
+     a `messageId` (every Segment SDK does);
    - **context** — the batch `context` under the message's; `context.ip` is removed (it is the
      client IP — see below).
 4. **Clock skew** (Segment's correction). With a `sentAt` (message or batch) and a client timestamp
@@ -122,14 +131,21 @@ dropped under the default `botMode: "drop"`; the response is still `200`.
    `timestamp = receivedAt − (sentAt − clientTimestamp)`, and the client value is kept as
    `context.originalTimestamp`. Without `sentAt` the given `timestamp` is used as is (server SDKs,
    historical imports); without any, `receivedAt`. A timestamp more than **1 hour in the future** is
-   clamped to `receivedAt`. `receivedAt` is the server clock (`meta.receivedAt` or `now()`).
+   clamped to `receivedAt`, and so is a skew-corrected one that lands before 1970 or more than
+   **10 years** before `receivedAt` (a wild `sentAt`); `context.originalTimestamp` keeps the client
+   value. A time outside the JavaScript `Date` range (±8.64e15 ms) rejects the message
+   (`invalid`), like any other unreadable message — the rest of the batch is still stored.
+   `receivedAt` is the server clock (`meta.receivedAt` or `now()`).
+   With a write key and the project's `clientGroups: "ignore"`, `context.groupId` is ignored and
+   `group` calls are dropped (counted in `dropped`) — see
+   [IDENTITY.md](./IDENTITY.md#who-may-name-an-account).
 5. **Tracking plan** (`track` only, when a catalog is set) — see [TRACKING_PLAN.md](./TRACKING_PLAN.md).
 6. **Bots.** The user agent is `context.userAgent`, else `meta.userAgent`. With the project's
    `botMode: "drop"` (default) bot messages are skipped and counted in `dropped`; with `"keep"` they
    are stored with `bot: true` and `context.bot = true`, skip identity, and no report counts them.
 7. **Geo, then IP.** The `geo` lookup runs on the raw IP, then the project's `ipMode` applies.
 8. **Hooks.** `before("ingest")` receives the prepared events (it may deny the batch).
-9. **Identity** (serialized per project) — [IDENTITY.md](./IDENTITY.md); it also sets each event's
+9. **Identity** (serialized per project, together with step 10) — [IDENTITY.md](./IDENTITY.md); it also sets each event's
    `groupId`.
 10. **Store.** `store.insertEvents` — idempotent by `(project, messageId)`; duplicates (also within
     one batch) are counted in `duplicates`, not stored twice. `after("ingest")` gets the stored

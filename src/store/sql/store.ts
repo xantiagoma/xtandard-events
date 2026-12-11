@@ -26,6 +26,7 @@ import {
   DEFAULT_CAPABILITIES,
   OTHER_VALUE,
   type EventStore,
+  type EventNameStat,
   type EventStoreCapabilities,
   type FunnelLine,
   type Group,
@@ -33,7 +34,15 @@ import {
   type Person,
   type TrendsLine,
 } from "../contract.ts";
-import { canUseRollups, newPersonId, PROPERTY_KEY_SAMPLE } from "../shared.ts";
+import {
+  activityTypeOf,
+  canUseRollups,
+  compareEventNames,
+  EVENT_NAME_WINDOW_MS,
+  newPersonId,
+  NON_ACTIVITY_EVENTS,
+  PROPERTY_KEY_SAMPLE,
+} from "../shared.ts";
 import {
   breakdownExpr,
   bucketExpr,
@@ -100,6 +109,7 @@ const toEvent = (r: Row): StoredEvent => ({
 });
 
 const ACTIVITY_SQL = sql.raw(`(${ACTIVITY_TYPES.map((t) => `'${t}'`).join(", ")})`);
+const BOOKKEEPING_SQL = sql.raw(`(${NON_ACTIVITY_EVENTS.map((e) => `'${e}'`).join(", ")})`);
 
 const list = (values: readonly unknown[]): SQL =>
   sql.join(
@@ -450,11 +460,25 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
     },
 
     async linkIdentity(project, distinctId, personId) {
-      await exec.tx((ex) =>
-        ex.all(
+      await exec.tx(async (ex) => {
+        const [row] = await ex.all(
+          sql`SELECT person_id FROM ${T.identities} WHERE project = ${project} AND distinct_id = ${distinctId}`,
+        );
+        await ex.all(
           sql`INSERT INTO ${T.identities} (project, distinct_id, person_id, created_at) VALUES (${project}, ${distinctId}, ${personId}, ${now()}) ON CONFLICT (project, distinct_id) DO UPDATE SET person_id = excluded.person_id`,
-        ),
-      );
+        );
+        // Re-pointing the last id of another person leaves it empty: delete it (and memberships).
+        const previous = row ? String(row.person_id) : null;
+        if (previous === null || previous === personId) return;
+        const [left] = await ex.all(
+          sql`SELECT COUNT(*) AS n FROM ${T.identities} WHERE project = ${project} AND person_id = ${previous}`,
+        );
+        if (num(left?.n) > 0) return;
+        await ex.all(
+          sql`DELETE FROM ${T.members} WHERE project = ${project} AND person_id = ${previous}`,
+        );
+        await ex.all(sql`DELETE FROM ${T.persons} WHERE project = ${project} AND id = ${previous}`);
+      });
     },
 
     async mergePersons(project, from, into) {
@@ -774,23 +798,48 @@ SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, (rt.t - c.cs) /
     },
 
     async eventNames(project) {
-      const rows = await exec.all(
-        sql`SELECT e.event, e."type", COUNT(*) AS n, MAX(e."timestamp") AS last_seen FROM ${T.events} e WHERE e.project = ${project} AND ${notBot} GROUP BY e.event, e."type"`,
+      const out: EventNameStat[] = [];
+      if (capabilities.rollups) {
+        const rows = await exec.all(
+          sql`SELECT r.event, SUM(r.count) AS n, MAX(r.day) AS last_day FROM ${T.rollups} r WHERE r.project = ${project} AND r.count > 0 GROUP BY r.event`,
+        );
+        for (const r of rows) {
+          const event = String(r.event);
+          out.push({
+            event,
+            type: activityTypeOf(event),
+            count: num(r.n),
+            lastSeen: num(r.last_day),
+          });
+        }
+      }
+      // The bounded scan: the window up to the latest non-bot event (one index lookup).
+      const [latest] = await exec.all(
+        sql`SELECT MAX(e."timestamp") AS mx FROM ${T.events} e WHERE e.project = ${project} AND ${notBot}`,
       );
-      return rows
-        .map((r) => ({
-          event: String(r.event),
-          type: r.type as EventType,
-          count: num(r.n),
-          lastSeen: num(r.last_seen),
-        }))
-        .sort((a, b) => b.count - a.count || cmpStr(a.event, b.event) || cmpStr(a.type, b.type));
+      if (latest?.mx !== null && latest?.mx !== undefined) {
+        const since = num(latest.mx) - EVENT_NAME_WINDOW_MS;
+        const names = capabilities.rollups ? sql` AND e.event IN ${BOOKKEEPING_SQL}` : sql``;
+        const rows = await exec.all(
+          sql`SELECT e.event, e."type", COUNT(*) AS n, MAX(e."timestamp") AS last_seen FROM ${T.events} e WHERE e.project = ${project}${names} AND e."timestamp" >= ${since} AND ${notBot} GROUP BY e.event, e."type"`,
+        );
+        for (const r of rows) {
+          out.push({
+            event: String(r.event),
+            type: r.type as EventType,
+            count: num(r.n),
+            lastSeen: num(r.last_seen),
+          });
+        }
+      }
+      return out.sort(compareEventNames);
     },
 
-    async propertyKeys(project, event) {
+    async propertyKeys(project, event, groupId) {
       const eventCond = event === undefined ? sql`` : sql` AND e.event = ${event}`;
+      const groupCond = groupId === undefined ? sql`` : sql` AND e.group_id = ${groupId}`;
       const rows = await exec.all(
-        sql`SELECT DISTINCT k.key AS key FROM (SELECT e.properties FROM ${T.events} e WHERE e.project = ${project} AND ${notBot}${eventCond} ORDER BY e."timestamp" DESC, e.id DESC LIMIT ${PROPERTY_KEY_SAMPLE}) s, ${d.jsonKeys(sql`s.properties`, "k")}`,
+        sql`SELECT DISTINCT k.key AS key FROM (SELECT e.properties FROM ${T.events} e WHERE e.project = ${project} AND ${notBot}${eventCond}${groupCond} ORDER BY e."timestamp" DESC, e.id DESC LIMIT ${PROPERTY_KEY_SAMPLE}) s, ${d.jsonKeys(sql`s.properties`, "k")}`,
       );
       return rows.map((r) => String(r.key)).sort(cmpStr);
     },

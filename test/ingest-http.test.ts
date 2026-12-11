@@ -69,6 +69,24 @@ describe("Segment ingest routes", () => {
     expect((await all(events)).map((e) => e.event)).toEqual(["Ok"]);
   });
 
+  test("a message with an out-of-range timestamp is rejected; the batch still answers 200", async () => {
+    const { handler, events } = setup();
+    const r = await handler.fetch(
+      post("/v1/batch", {
+        writeKey: KEY,
+        sentAt: new Date(NOW).toISOString(),
+        batch: [
+          { type: "track", userId: "u1", event: "Good", timestamp: new Date(NOW).toISOString() },
+          { type: "track", userId: "u1", event: "Bad", timestamp: 1e16 },
+        ],
+      }),
+    );
+    expect(r.status).toBe(200);
+    const json = await body<{ success: boolean; rejected: { index: number; code: string }[] }>(r);
+    expect(json.rejected.map((x) => [x.index, x.code])).toEqual([[1, "invalid"]]);
+    expect((await all(events)).map((e) => e.event)).toEqual(["Good"]);
+  });
+
   test("write key: Basic > body > per message (grouped by key, indexes kept)", async () => {
     const { handler, events } = setup();
     const r = await handler.fetch(
@@ -98,6 +116,43 @@ describe("Segment ingest routes", () => {
     expect(basicWriteKey(req("/", { headers: { authorization: basic("wk_x") } }))).toBe("wk_x");
     expect(basicWriteKey(req("/", { headers: { authorization: "Basic !!" } }))).toBeUndefined();
     expect(basicWriteKey(req("/", { headers: { authorization: "Bearer x" } }))).toBeUndefined();
+  });
+
+  test("per-message keys are all resolved first: bad keys reject their messages, all bad → 401", async () => {
+    const { handler, events } = setup();
+    const mixed = await handler.fetch(
+      post("/v1/batch", {
+        batch: [
+          { type: "track", userId: "u1", event: "A", writeKey: KEY },
+          { type: "track", userId: "u1", event: "B", writeKey: "wk_bogus" },
+          { type: "track", userId: "u1", event: "C" },
+          { type: "track", userId: "u1", event: "D", writeKey: OTHER_KEY },
+        ],
+      }),
+    );
+    expect(mixed.status).toBe(200);
+    expect(await body(mixed)).toEqual({
+      success: true,
+      rejected: [
+        expect.objectContaining({ index: 1, code: "invalid_write_key" }),
+        expect.objectContaining({ index: 2, code: "invalid_write_key" }),
+      ],
+    });
+    expect((await all(events, "app")).map((e) => e.event)).toEqual(["A"]);
+    expect((await all(events, "other")).map((e) => e.event)).toEqual(["D"]);
+
+    // Every key bad → 401 and nothing stored.
+    const allBad = await handler.fetch(
+      post("/v1/batch", {
+        batch: [
+          { type: "track", userId: "u1", event: "E", writeKey: "wk_bogus" },
+          { type: "track", userId: "u1", event: "F", writeKey: "wk_other_bogus" },
+        ],
+      }),
+    );
+    expect(allBad.status).toBe(401);
+    expect(await body(allBad)).toMatchObject({ code: "INVALID_WRITE_KEY" });
+    expect((await all(events, "app")).map((e) => e.event)).toEqual(["A"]);
   });
 
   test("missing / unknown / revoked write key → 401", async () => {

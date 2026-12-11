@@ -27,18 +27,18 @@ Bun.serve({ port: 3000, fetch: panel.fetch }); // Bun passes its server: the soc
 `createFetchHandler` returns `{ fetch(request, info?), events, openapi(), close() }`. Every adapter
 wraps it ([ADAPTERS.md](./ADAPTERS.md)); the CLI's `serve` and the Docker image run it.
 
-| Option                      | Default            | What                                                                                                        |
-| --------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `events`                    | built from options | The engine. Or pass `store` (+ `storage`, `projects`, … any `createEvents` option) to build one.            |
-| `basePath`                  | `""`               | Mount prefix, e.g. `"/events"`.                                                                             |
-| `auth`, `authorization`     | anonymous, allow   | Kit providers for `/api/*` ([AUTHORIZATION.md](./AUTHORIZATION.md)). Ingest never uses them: write keys do. |
-| `viewer: { secret, allow }` | off                | Viewer tokens (`evt_…`): verified on `/api/*`, minted at `POST …/viewer-tokens` ([WIDGET.md](./WIDGET.md)). |
-| `readonly`                  | `false`            | Admin writes answer `423`. **Ingest still works** (the engine's own `readonly` is what blocks ingest).      |
-| `trustProxy`                | `false`            | Read the client IP and host from `X-Forwarded-*` / `X-Real-IP`. Only behind a proxy that sets them.         |
-| `publicUrl`                 | per request        | The public URL of this mount, advertised as analytics.js' `apiHost` in `/v1/projects/:key/settings`.        |
-| `ingest`                    | `true`             | `false` leaves `/v1/*` alone (serve ingest elsewhere with `createIngestHandler`).                           |
-| `cors`                      | off                | CORS for `/api/*` (a cross-origin widget or dashboard). Ingest always answers `*`.                          |
-| `title`, `logoUrl`, `uiDir` | —                  | The SPA's title and logo; where the built UI is served from.                                                |
+| Option                                    | Default            | What                                                                                                                                                        |
+| ----------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `events`                                  | built from options | The engine. Or pass `store` (+ `storage`, `projects`, … any `createEvents` option) to build one.                                                            |
+| `basePath`                                | `""`               | Mount prefix, e.g. `"/events"`.                                                                                                                             |
+| `auth`, `authorization`                   | anonymous, allow   | Kit providers for `/api/*` ([AUTHORIZATION.md](./AUTHORIZATION.md)). Ingest never uses them: write keys do.                                                 |
+| `viewer: { secret, allow, maxExpiresIn }` | off                | Viewer tokens (`evt_…`): verified on `/api/*`, minted at `POST …/viewer-tokens` (`expiresIn` ≤ `maxExpiresIn`, default 30 days) ([WIDGET.md](./WIDGET.md)). |
+| `readonly`                                | `false`            | Admin writes answer `423`. **Ingest still works** (the engine's own `readonly` is what blocks ingest).                                                      |
+| `trustProxy`                              | `false`            | Read the client IP and host from `X-Forwarded-*` / `X-Real-IP`. Only behind a proxy that sets them.                                                         |
+| `publicUrl`                               | per request        | The public URL of this mount, advertised as analytics.js' `apiHost` in `/v1/projects/:key/settings`.                                                        |
+| `ingest`                                  | `true`             | `false` leaves `/v1/*` alone (serve ingest elsewhere with `createIngestHandler`).                                                                           |
+| `cors`                                    | off                | CORS for `/api/*` (a cross-origin widget or dashboard). Ingest always answers `*`.                                                                          |
+| `title`, `logoUrl`, `uiDir`               | —                  | The SPA's title and logo; where the built UI is served from.                                                                                                |
 
 **The client IP.** The handler takes it from its second argument: Bun's server (`requestIP`) or
 `{ ip }` from an adapter. With `trustProxy`, the first `X-Forwarded-For` hop wins. Without either,
@@ -67,7 +67,10 @@ Bun.serve({ fetch: (req, server) => ingest.fetch(req, server) });
 | `POST /v1/m`                                                          | analytics.js metrics: accepted and ignored                    |
 
 - **Write key**: HTTP Basic (`base64(writeKey:)`), else `writeKey` in the body, else each
-  message's own `writeKey` (a mixed batch is split per key; indexes are kept).
+  message's own `writeKey` (a mixed batch is split per key; indexes are kept). Per-message keys
+  are all resolved before anything is stored: messages with a missing, unknown or revoked key are
+  listed in `rejected` (`invalid_write_key`) and the rest are stored; when no key is valid the
+  request answers `401`.
 - **Bodies**: JSON whatever the `content-type` (`text/plain` beacons included), optionally
   `Content-Encoding: gzip`; over 500 KB → `413`.
 - **Responses**: `200 { success: true }`; when some messages were skipped,
@@ -84,34 +87,34 @@ INVALID_MESSAGE` / `413 MESSAGE_TOO_LARGE` on the single-message routes.
 Every `/api/*` route is authorized with an action and a resource `{ type, project, id? }`
 ([AUTHORIZATION.md](./AUTHORIZATION.md)). Paths are relative to `basePath`.
 
-| Method + path                               | Action                | Returns                                                                 |
-| ------------------------------------------- | --------------------- | ----------------------------------------------------------------------- |
-| `GET /config`, `GET /api/config`            | —                     | The panel bootstrap (below)                                             |
-| `GET /api/projects`                         | `projects:read`       | `{ projects }` (stored + declared in code, filtered by `events:read`)   |
-| `POST /api/projects`                        | `projects:write`      | `201` the project. Body `{ id, name?, ipMode?, botMode? }`              |
-| `GET /api/projects/:p`                      | `projects:read`       | The project                                                             |
-| `PATCH /api/projects/:p`                    | `projects:write`      | The project. Body `{ name?, ipMode?, botMode? }`; declared ones → `423` |
-| `DELETE /api/projects/:p`                   | `projects:write`      | `204`; its keys, events and persons are gone                            |
-| `GET /api/projects/:p/keys`                 | `keys:read`           | `{ keys }` (revoked ones included, `revokedAt` set)                     |
-| `POST /api/projects/:p/keys`                | `keys:write`          | `201` the `WriteKey` (with `key`). Body `{ label? }`                    |
-| `DELETE /api/projects/:p/keys/:key`         | `keys:write`          | The revoked `WriteKey` (soft: kept, ingest with it → `401`)             |
-| `POST /api/projects/:p/viewer-tokens`       | `viewer-token:create` | `201 { token, project, group?, allow, expiresAt }`                      |
-| `POST /api/projects/:p/trends`              | `events:read`         | `TrendsResult` ([STORE.md](./STORE.md))                                 |
-| `POST /api/projects/:p/funnel`              | `events:read`         | `FunnelResult`; `501` when the store has no funnels                     |
-| `POST /api/projects/:p/retention`           | `events:read`         | `RetentionResult`                                                       |
-| `GET /api/projects/:p/events`               | `events:read`         | `{ items, next }` newest first, or the live stream (`after`)            |
-| `GET /api/projects/:p/event-names`          | `events:read`         | `{ events: [{ event, type, count, lastSeen }] }`                        |
-| `GET /api/projects/:p/property-keys?event=` | `events:read`         | `{ keys }`: `properties.<key>` paths                                    |
-| `GET /api/projects/:p/catalog`              | `events:read`         | `{ events, unknown, onViolation }` (the tracking plan)                  |
-| `GET /api/projects/:p/export?from&to`       | `export:run`          | NDJSON stream, oldest first, bots included                              |
-| `GET /api/projects/:p/persons`              | `persons:read`        | `{ items, next }`; `search`, `groupId`, `cursor`, `limit`               |
-| `GET /api/projects/:p/persons/:id`          | `persons:read`        | The person                                                              |
-| `GET /api/projects/:p/persons/:id/events`   | `persons:read`        | Its timeline (every distinct id), newest first                          |
-| `DELETE /api/projects/:p/persons/:id`       | `persons:write`       | GDPR erase: `{ events, identities }` deleted                            |
-| `GET /api/projects/:p/persons/:id/export`   | `persons:export`      | GDPR access: `{ person, groups, events }` as a JSON download            |
-| `GET /api/projects/:p/groups`               | `persons:read`        | Accounts `{ items, next }`; `search`, `cursor`, `limit`                 |
-| `GET /api/projects/:p/groups/:id`           | `persons:read`        | The account (`memberCount`, traits)                                     |
-| `GET /api/projects/:p/groups/:id/events`    | `persons:read`        | The account's events, newest first                                      |
+| Method + path                               | Action                | Returns                                                                                      |
+| ------------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------- |
+| `GET /config`, `GET /api/config`            | —                     | The panel bootstrap (below)                                                                  |
+| `GET /api/projects`                         | `projects:read`       | `{ projects }` (stored + declared in code, filtered by `events:read`)                        |
+| `POST /api/projects`                        | `projects:write`      | `201` the project. Body `{ id, name?, ipMode?, botMode?, clientGroups? }`                    |
+| `GET /api/projects/:p`                      | `projects:read`       | The project                                                                                  |
+| `PATCH /api/projects/:p`                    | `projects:write`      | The project. Body `{ name?, ipMode?, botMode?, clientGroups? }`; declared ones → `423`       |
+| `DELETE /api/projects/:p`                   | `projects:delete`     | `204`; its keys, events and persons are gone                                                 |
+| `GET /api/projects/:p/keys`                 | `keys:read`           | `{ keys }` (revoked ones included, `revokedAt` set)                                          |
+| `POST /api/projects/:p/keys`                | `keys:write`          | `201` the `WriteKey` (with `key`). Body `{ label? }`                                         |
+| `DELETE /api/projects/:p/keys/:key`         | `keys:write`          | The revoked `WriteKey` (soft: kept, ingest with it → `401`)                                  |
+| `POST /api/projects/:p/viewer-tokens`       | `viewer-token:create` | `201 { token, project, group?, allow, expiresAt }`; `expiresIn` above `maxExpiresIn` → `400` |
+| `POST /api/projects/:p/trends`              | `events:read`         | `TrendsResult` ([STORE.md](./STORE.md))                                                      |
+| `POST /api/projects/:p/funnel`              | `events:read`         | `FunnelResult`; `501` when the store has no funnels                                          |
+| `POST /api/projects/:p/retention`           | `events:read`         | `RetentionResult`                                                                            |
+| `GET /api/projects/:p/events`               | `events:read`         | `{ items, next }` newest first, or the live stream (`after`)                                 |
+| `GET /api/projects/:p/event-names`          | `events:read`         | `{ events: [{ event, type, count, lastSeen }] }` (bounded, cached 10 s)                      |
+| `GET /api/projects/:p/property-keys?event=` | `events:read`         | `{ keys }`: `properties.<key>` paths (a group viewer: its account's)                         |
+| `GET /api/projects/:p/catalog`              | `events:read`         | `{ events, unknown, onViolation }` (the tracking plan)                                       |
+| `GET /api/projects/:p/export?from&to`       | `export:run`          | NDJSON stream, oldest first, bots included                                                   |
+| `GET /api/projects/:p/persons`              | `persons:read`        | `{ items, next }`; `search`, `groupId`, `cursor`, `limit`                                    |
+| `GET /api/projects/:p/persons/:id`          | `persons:read`        | The person                                                                                   |
+| `GET /api/projects/:p/persons/:id/events`   | `persons:read`        | Its timeline (every distinct id), newest first                                               |
+| `DELETE /api/projects/:p/persons/:id`       | `persons:write`       | GDPR erase: `{ events, identities }` deleted                                                 |
+| `GET /api/projects/:p/persons/:id/export`   | `persons:export`      | GDPR access: `{ person, groups, events }` as a JSON download (streamed)                      |
+| `GET /api/projects/:p/groups`               | `persons:read`        | Accounts `{ items, next }`; `search`, `cursor`, `limit`                                      |
+| `GET /api/projects/:p/groups/:id`           | `persons:read`        | The account (`memberCount`, traits)                                                          |
+| `GET /api/projects/:p/groups/:id/events`    | `persons:read`        | The account's events, newest first                                                           |
 
 Reports take the engine's queries as JSON bodies (`project` comes from the path):
 

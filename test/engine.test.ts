@@ -1,11 +1,14 @@
 import * as v from "valibot";
 import { describe, expect, test, vi } from "vitest";
 import { defineCatalog } from "../src/catalog.ts";
-import { createEvents, toNdjson, type EventsOptions } from "../src/engine.ts";
+import { fromSegment } from "../src/importers.ts";
+import { createEvents, personExportJson, toNdjson, type EventsOptions } from "../src/engine.ts";
 import type { AfterEvent, BeforeEvent, EventsHooks } from "../src/hooks/contract.ts";
 import { headerGeo } from "../src/ingest/geo.ts";
 import { createMemoryStorage } from "../src/storage/memory.ts";
 import { createMemoryEventStore } from "../src/store/memory.ts";
+import type { EventStore } from "../src/store/contract.ts";
+import type { StoredEvent } from "../src/schema.ts";
 import type { Catalog } from "../src/catalog.ts";
 
 const DAY = 86_400_000;
@@ -195,7 +198,8 @@ describe("ingest", () => {
     const { events, store } = setup();
     const batch = [
       { type: "track", event: "A", anonymousId: "x", messageId: "1" },
-      { type: "track", event: "B", anonymousId: "x" },
+      // No messageId but a client timestamp: the content hash dedupes retries.
+      { type: "track", event: "B", anonymousId: "x", timestamp: new Date(T0).toISOString() },
     ];
     expect(await events.ingest(batch)).toMatchObject({ accepted: 2, duplicates: 0 });
     expect(await events.ingest(batch)).toMatchObject({ accepted: 0, duplicates: 2 });
@@ -207,6 +211,32 @@ describe("ingest", () => {
       ]),
     ).toMatchObject({ accepted: 1, duplicates: 1 });
     expect((await store.events({ project: "default" })).items).toHaveLength(3);
+  });
+
+  test("no messageId and no timestamp: every occurrence is a new event (Segment semantics)", async () => {
+    const { events, store } = setup();
+    const message = { type: "track", userId: "u1", event: "Clicked" };
+    expect(await events.ingest([message, message])).toMatchObject({ accepted: 2, duplicates: 0 });
+    expect(await events.ingest([message])).toMatchObject({ accepted: 1, duplicates: 0 });
+    expect((await store.events({ project: "default" })).items).toHaveLength(3);
+  });
+
+  test("repeated in-process calls are not deduped; messageId and timestamp are stamped at call time", async () => {
+    const { events, store, setNow } = setup();
+    await events.track({ userId: "u1", event: "Clicked" });
+    setNow(T0 + 5000);
+    await events.track({ userId: "u1", event: "Clicked" });
+    const items = (await store.events({ project: "default" })).items;
+    expect(items.map((e) => e.timestamp).sort()).toEqual([T0, T0 + 5000]);
+    for (const e of items) expect(e.messageId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    // A given messageId / timestamp is kept.
+    await events.track({ userId: "u1", event: "Clicked", messageId: "m-1", timestamp: T0 - DAY });
+    await events.track({ userId: "u1", event: "Clicked", messageId: "m-1", timestamp: T0 - DAY });
+    const kept = (await store.events({ project: "default" })).items.filter(
+      (e) => e.messageId === "m-1",
+    );
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.timestamp).toBe(T0 - DAY);
   });
 
   test("bad messages are rejected individually", async () => {
@@ -423,6 +453,77 @@ describe("ingest", () => {
   });
 });
 
+describe("export round-trip", () => {
+  test("an NDJSON export re-imported through fromSegment rebuilds the same identities", async () => {
+    const { events, advance } = setup();
+    await events.track({ anonymousId: "old", event: "Visited" });
+    advance(1000);
+    await events.page({ anonymousId: "a1", name: "Home" });
+    advance(1000);
+    await events.identify({ anonymousId: "a1", userId: "u1", traits: { email: "u1@example.com" } });
+    advance(1000);
+    await events.alias({ previousId: "old", userId: "u1" });
+    advance(1000);
+    await events.group({ userId: "u1", groupId: "acme" });
+    const original = (await events.persons.byDistinctId("default", "u1"))!;
+    expect([...original.distinctIds].sort()).toEqual(["a1", "old", "u1"]);
+
+    const alias = (await events.query.events({ project: "default", events: ["$alias"] })).items[0]!;
+    expect(alias.properties.previousId).toBe("old");
+
+    const text = await new Response(toNdjson(events.export({ project: "default" }))).text();
+    const fresh = setup().events;
+    const messages = text
+      .trim()
+      .split("\n")
+      .map((line) => fromSegment(JSON.parse(line)));
+    const result = await fresh.ingest(messages);
+    expect(result).toMatchObject({ accepted: 5, rejected: [] });
+    const copy = (await fresh.persons.byDistinctId("default", "u1"))!;
+    expect([...copy.distinctIds].sort()).toEqual(["a1", "old", "u1"]);
+    expect(copy.groups).toEqual(["acme"]);
+    expect(copy.traits).toMatchObject({ email: "u1@example.com" });
+  });
+});
+
+describe("client groups", () => {
+  test('clientGroups "ignore": write-key ingest can\'t set context.groupId or send group calls', async () => {
+    const { events, store } = setup();
+    await events.projects.create({ id: "web", clientGroups: "ignore" });
+    const key = await events.keys.create("web");
+    // Server-side (in-process) calls are trusted: u1 belongs to acme.
+    await events.group({ project: "web", userId: "u1", groupId: "acme" });
+    const r = await events.ingest(
+      [
+        { type: "track", userId: "u1", event: "Viewed", context: { groupId: "victim" } },
+        { type: "group", userId: "u1", groupId: "victim", traits: { name: "Pwned" } },
+      ],
+      { writeKey: key.key },
+    );
+    expect(r).toMatchObject({ accepted: 1, dropped: 1, rejected: [] });
+    const viewed = (await store.events({ project: "web" })).items.find(
+      (e) => e.event === "Viewed",
+    )!;
+    expect(viewed.groupId).toBe("acme");
+    expect(await events.groups.get("web", "victim")).toBeNull();
+    expect((await events.persons.byDistinctId("web", "u1"))!.groups).toEqual(["acme"]);
+    // In-process calls with context.groupId are still trusted.
+    await events.track({
+      project: "web",
+      userId: "u1",
+      event: "Did",
+      context: { groupId: "beta" },
+    });
+    const did = (await store.events({ project: "web" })).items.find((e) => e.event === "Did")!;
+    expect(did.groupId).toBe("beta");
+    // The default ("trust") keeps Segment's behaviour.
+    expect((await events.projects.get("default"))!.clientGroups ?? "trust").toBe("trust");
+    await expect(
+      events.projects.create({ id: "bad", clientGroups: "nope" as never }),
+    ).rejects.toMatchObject({ name: "ValidationError" });
+  });
+});
+
 describe("tracking plan", () => {
   const catalog = defineCatalog({
     events: {
@@ -500,6 +601,35 @@ describe("tracking plan", () => {
 });
 
 describe("GDPR", () => {
+  test("an erase that interleaves with an in-flight ingest leaves nothing behind", async () => {
+    const base = createMemoryEventStore();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let gated = false;
+    const store: EventStore = Object.assign(Object.create(base) as EventStore, {
+      insertEvents: async (e: StoredEvent[]) => {
+        if (gated) await gate;
+        return base.insertEvents(e);
+      },
+    });
+    const events = createEvents({ store, storage: createMemoryStorage() });
+    await events.identify({ userId: "alice", traits: { email: "a@example.com" }, messageId: "m1" });
+    const person = await events.persons.byDistinctId("default", "alice");
+    gated = true;
+    const inflight = events.ingest([
+      { type: "track", userId: "alice", event: "Paid", messageId: "m2" },
+    ]);
+    await new Promise((r) => setTimeout(r, 10));
+    const erased = events.persons.delete("default", person!.id);
+    await new Promise((r) => setTimeout(r, 10));
+    gated = false;
+    release();
+    await inflight;
+    await erased;
+    expect((await events.query.events({ project: "default" })).items).toEqual([]);
+    expect(await events.persons.byDistinctId("default", "alice")).toBeNull();
+  });
+
   test("export then delete a person (all mapped ids), with hooks", async () => {
     const { events, after, before } = setup();
     await events.page({ anonymousId: "a1" });
@@ -512,11 +642,21 @@ describe("GDPR", () => {
     const exported = await events.persons.export("default", person.id, { actor: { id: "admin" } });
     expect(exported.person.id).toBe(person.id);
     expect(exported.groups.map((g) => g.id)).toEqual(["acme"]);
-    expect(exported.events).toHaveLength(4);
+    // Events are streamed from the store, not buffered; the after hook fires once read.
+    expect(Array.isArray(exported.events)).toBe(false);
+    expect(after.find((e) => e.type === "person.export")).toBeUndefined();
+    const exportedEvents: StoredEvent[] = [];
+    for await (const e of exported.events) exportedEvents.push(e);
+    expect(exportedEvents).toHaveLength(4);
     expect(after.find((e) => e.type === "person.export")).toMatchObject({
       events: 4,
       actor: { id: "admin" },
     });
+    // The JSON document keeps the { exportedAt, person, groups, events: [...] } shape.
+    const again = await events.persons.export("default", person.id);
+    const doc = JSON.parse(await new Response(personExportJson(again)).text());
+    expect(doc).toMatchObject({ person: { id: person.id }, groups: [{ id: "acme" }] });
+    expect(doc.events.map((e: StoredEvent) => e.id)).toEqual(exportedEvents.map((e) => e.id));
 
     const result = await events.persons.delete("default", person.id);
     expect(result).toEqual({ events: 4, identities: 2 });
@@ -614,7 +754,7 @@ describe("queries", () => {
   });
 
   test("event names, property keys, lists, export and NDJSON", async () => {
-    const { events } = setup();
+    const { events, advance } = setup();
     await events.track({ anonymousId: "a", event: "A", properties: { k: 1 } });
     await events.group({ anonymousId: "a", groupId: "g1" });
     expect((await events.query.eventNames("default")).map((e) => e.event).sort()).toEqual([
@@ -622,13 +762,18 @@ describe("queries", () => {
       "A",
     ]);
     expect(await events.query.propertyKeys("default", "A")).toContain("k");
+    // eventNames is cached per project for 10 s (engine clock).
+    await events.track({ anonymousId: "a", event: "B" });
+    expect((await events.query.eventNames("default")).map((e) => e.event)).not.toContain("B");
+    advance(10_000);
+    expect((await events.query.eventNames("default")).map((e) => e.event)).toContain("B");
     expect((await events.persons.list({ project: "default" })).items).toHaveLength(1);
     expect((await events.groups.list({ project: "default" })).items.map((g) => g.id)).toEqual([
       "g1",
     ]);
     const exported: string[] = [];
     for await (const e of events.export({ project: "default" })) exported.push(e.event);
-    expect(exported).toEqual(["A", "$group"]);
+    expect(exported).toEqual(["A", "$group", "B"]);
     expect(() => events.export({ project: "" })).toThrow(/project/);
 
     const text = await new Response(toNdjson(events.export({ project: "default" }))).text();
@@ -637,7 +782,7 @@ describe("queries", () => {
         .trim()
         .split("\n")
         .map((l) => JSON.parse(l).event),
-    ).toEqual(["A", "$group"]);
+    ).toEqual(["A", "$group", "B"]);
     expect(await new Response(toNdjson([{ a: 1 }, { b: 2 }])).text()).toBe('{"a":1}\n{"b":2}\n');
   });
 });
@@ -737,7 +882,7 @@ describe("engine modes", () => {
       });
       const count = async () => (await store.events({ project: "default" })).items.length;
       await events.track({ anonymousId: "a", event: "1" });
-      await events.track({ anonymousId: "a", event: "2" });
+      await events.track({ anonymousId: "a", event: "1" }); // a repeat is its own event
       expect(await count()).toBe(0);
       await events.track({ anonymousId: "a", event: "3" }); // size flush
       await events.flush();

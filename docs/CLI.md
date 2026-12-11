@@ -72,7 +72,9 @@ with reasons. **Idempotent**: records keep their source id as `messageId`, so re
 - `--format segment`: Segment messages (S3 / raw exports, logs) pass through; **warehouse rows**
   (`tracks` / `pages` / `identifies` tables: `user_id`, `anonymous_id`, `event_text`,
   `context_page_path`…) are mapped back: columns to fields, `context_*` to `context`, the rest to
-  `properties` (or `traits`). `--type <call>` sets the call type of rows that have none.
+  `properties` (or `traits`). `--type <call>` sets the call type of rows that have none. An
+  `@xtandard/events` export (`xtandard-events export`, `GET …/export`) imports back as is: stored
+  `alias` events keep `properties.previousId`, so the person merges are rebuilt.
 - `--format jitsu`: Jitsu 2 events (Segment-shaped) pass through; Jitsu classic events
   (`event_type`, `eventn_ctx_event_id`, `user.anonymous_id`, `utc_time`, `url`, `page_title`, `utm`…)
   become `page` (`pageview`), `identify` (`user_identify`) or `track`.

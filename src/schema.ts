@@ -192,6 +192,14 @@ export type IpMode = "hash" | "drop" | "keep";
 /** What happens to bot traffic (ADR 0006 §6). */
 export type BotMode = "drop" | "keep";
 
+/**
+ * Whether account data sent with a write key (HTTP ingest) is trusted: `"trust"` (default,
+ * Segment's model) or `"ignore"` — `context.groupId` is ignored and `group` calls are dropped, so
+ * a public (browser) write key can't put events or members into another account. In-process
+ * calls are always trusted.
+ */
+export type ClientGroupsMode = "trust" | "ignore";
+
 /** A project: one source of events (an app, a tenant). */
 export interface Project {
   /** `[a-z0-9][a-z0-9_-]{0,62}`. */
@@ -199,6 +207,8 @@ export interface Project {
   name: string;
   ipMode: IpMode;
   botMode: BotMode;
+  /** Account data from write-key ingest. Absent means `"trust"`. */
+  clientGroups?: ClientGroupsMode;
   /** Always `"UTC"` in 0.1 (ADR 0005). */
   timezone: "UTC";
   /** Declared in code (`createEvents({ projects })`): read-only in the panel. */

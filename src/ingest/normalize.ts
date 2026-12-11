@@ -7,22 +7,30 @@
  *   on `group`; `previousId` and `userId` on `alias`. Ids may be strings or finite numbers
  *   (coerced), at most 200 characters.
  * - **distinctId** = `userId ?? anonymousId`.
- * - **page / screen**: top-level `name` / `category` are copied into `properties`.
- * - **messageId**: the message's, else `h_` + 32 hex of a SHA-256 over the canonical message
- *   (without `sentAt`, `receivedAt`, `writeKey`), so retries of the same message dedupe.
+ * - **page / screen**: top-level `name` / `category` are copied into `properties`; **alias**:
+ *   `previousId` is copied into `properties.previousId` (so an export replays the merge).
+ * - **messageId**: the message's. Without one, a message that carries a client timestamp
+ *   (`timestamp` / `originalTimestamp`) gets `h_` + 32 hex of a SHA-256 over the canonical message
+ *   (without `sentAt`, `receivedAt`, `writeKey`, `context.ip`), so retries of it dedupe; a message
+ *   with neither gets a random ULID (two such messages are two events, as in Segment's HTTP API).
  * - **Size**: a message over 32 KB (UTF-8 JSON) is rejected (`too_large`).
  * - **Clock skew** (ADR 0006 §5): with a `sentAt` (message or batch) and a client timestamp
  *   (`originalTimestamp ?? timestamp`), `timestamp = receivedAt − (sentAt − clientTimestamp)`
  *   and the client value is kept in `context.originalTimestamp`; without `sentAt` the given
- *   timestamp is used as is (server SDKs, imports). Timestamps more than 1 h in the future are
- *   clamped to `receivedAt`.
+ *   timestamp is used as is (server SDKs, imports). Timestamps more than 1 h in the future, and
+ *   skew-corrected ones before 1970 or more than 10 years before `receivedAt`, are clamped to
+ *   `receivedAt`. Times outside the `Date` range are rejected (`invalid`).
  * - **context**: the batch `context` under the message's; `context.ip` is removed from it (it is
  *   the event's client IP, handled per the project's `ipMode`).
  *
  * @module
  */
 
-import { canonicalStringify, type CanonicalInput } from "@xtandard/kit/util/core";
+import {
+  canonicalStringify,
+  createIdGenerator,
+  type CanonicalInput,
+} from "@xtandard/kit/util/core";
 import { sha256Hex } from "./ip.ts";
 import { MAX_MESSAGE_BYTES, type IngestRejectionCode } from "./types.ts";
 import { EVENT_TYPES, SPECIAL_EVENTS, type EventType, type JsonObject } from "../schema.ts";
@@ -33,6 +41,11 @@ export const MAX_ID_LENGTH = 200;
 export const MAX_EVENT_NAME_LENGTH = 200;
 /** How far in the future a timestamp may be before it is clamped to `receivedAt`. */
 export const MAX_FUTURE_MS = 60 * 60 * 1000;
+/**
+ * How far before `receivedAt` a skew-corrected timestamp may land before it is clamped to
+ * `receivedAt` (10 years). Timestamps given without `sentAt` (imports) are not bounded.
+ */
+export const MAX_SKEW_PAST_MS = 10 * 365.25 * 86_400_000;
 
 /** Request-level inputs of {@link normalizeMessage}. */
 export interface NormalizeContext {
@@ -85,12 +98,21 @@ export type NormalizeResult =
 const isObject = (v: unknown): v is JsonObject =>
   typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof Date);
 
-/** Parse a Segment time: ISO string, `Date` or epoch ms. `undefined` when absent, `NaN` when bad. */
+/** The largest epoch-ms magnitude a `Date` can hold (±100,000,000 days around 1970). */
+export const MAX_TIME_MS = 8.64e15;
+
+const inRange = (ms: number): number =>
+  Number.isFinite(ms) && Math.abs(ms) <= MAX_TIME_MS ? ms : Number.NaN;
+
+/**
+ * Parse a Segment time: ISO string, `Date` or epoch ms. `undefined` when absent, `NaN` when bad
+ * or outside the `Date` range (±{@link MAX_TIME_MS}).
+ */
 export function parseTime(value: unknown): number | undefined {
   if (value === undefined || value === null || value === "") return undefined;
-  if (value instanceof Date) return value.getTime();
-  if (typeof value === "number") return Number.isFinite(value) ? value : Number.NaN;
-  if (typeof value === "string") return Date.parse(value);
+  if (value instanceof Date) return inRange(value.getTime());
+  if (typeof value === "number") return inRange(value);
+  if (typeof value === "string") return inRange(Date.parse(value));
   return Number.NaN;
 }
 
@@ -121,11 +143,28 @@ const reject = (
 
 const RESERVED_NAMES = new Set<string>(Object.values(SPECIAL_EVENTS));
 
-/** Normalize one raw message. Never throws. */
+const randomIds = createIdGenerator({ format: "ulid", prefixes: ["m"] });
+
+/** Normalize one raw message. Never throws: anything unexpected is an `invalid` rejection. */
 export async function normalizeMessage(
   raw: unknown,
   ctx: NormalizeContext,
 ): Promise<NormalizeResult> {
+  try {
+    return await normalizeUnsafe(raw, ctx);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    let messageId: string | null = null;
+    try {
+      if (isObject(raw) && typeof raw.messageId === "string") messageId = raw.messageId;
+    } catch {
+      // A hostile getter: no id to report.
+    }
+    return reject("invalid", `message could not be read: ${reason}`, messageId);
+  }
+}
+
+async function normalizeUnsafe(raw: unknown, ctx: NormalizeContext): Promise<NormalizeResult> {
   if (!isObject(raw)) return reject("invalid", "message must be an object");
   const givenMessageId = typeof raw.messageId === "string" ? raw.messageId : null;
 
@@ -216,6 +255,9 @@ export async function normalizeMessage(
   if (sent !== undefined && clientTs !== undefined) {
     timestamp = receivedAt - (sent - clientTs);
     context.originalTimestamp = new Date(clientTs).toISOString();
+    // A wild sentAt can push the corrected time anywhere: before 1970, or more than 10 years
+    // back, is not a real event time.
+    if (timestamp < 0 || timestamp < receivedAt - MAX_SKEW_PAST_MS) timestamp = receivedAt;
   } else {
     timestamp = clientTs ?? receivedAt;
   }
@@ -241,12 +283,24 @@ export async function normalizeMessage(
     if (typeof raw.name === "string" && raw.name) properties.name = raw.name;
     if (typeof raw.category === "string" && raw.category) properties.category = raw.category;
   }
+  // Kept on the stored event so an export can be replayed (the merge itself lives in identities).
+  if (type === "alias") properties.previousId = previousId;
   const traits =
     type === "identify" || type === "group" ? { ...(raw.traits as JsonObject | undefined) } : null;
 
   let messageId = messageIdIn;
-  if (!messageId) {
+  if (!messageId && clientTs === undefined) {
+    // No client timestamp: nothing tells a retry from a second occurrence, so never dedupe.
+    messageId = randomIds.newId("m").slice(2);
+  } else if (!messageId) {
     const { sentAt: _s, receivedAt: _r, writeKey: _w, messageId: _m, ...rest } = raw;
+    // Never hash the client IP: the other inputs are stored, so the IP could be brute-forced
+    // back out of the id although the project's ipMode drops or hashes it (I1).
+    if (isObject(rest.context)) {
+      const { ip: _ip, ...contextRest } = rest.context;
+      if (Object.keys(contextRest).length) rest.context = contextRest;
+      else delete rest.context;
+    }
     messageId = `h_${(await sha256Hex(canonicalStringify(JSON.parse(JSON.stringify({ ...rest, type })) as CanonicalInput))).slice(0, 32)}`;
   }
 

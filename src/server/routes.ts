@@ -18,7 +18,7 @@
  * @module
  */
 
-import { durationToMs, ValidationError, type Actor } from "@xtandard/kit/util";
+import { durationToMs, ValidationError, type Actor, type Duration } from "@xtandard/kit/util";
 import {
   error,
   intParam,
@@ -46,7 +46,7 @@ import {
   type EventsResource,
   type EventsResourceType,
 } from "../authorization/contract.ts";
-import { toNdjson } from "../engine.ts";
+import { personExportJson, toNdjson } from "../engine.ts";
 import { NotFoundError, UnknownProjectError, UnsupportedError } from "../errors.ts";
 import type { EventType, Group, Person, Project } from "../schema.ts";
 import type {
@@ -82,7 +82,16 @@ export interface ViewerOptions {
    * `events:read` and `persons:read` are grantable.
    */
   allow?: EventsAction[];
+  /**
+   * The longest `expiresIn` `POST …/viewer-tokens` accepts (a duration such as `"7d"`, or ms);
+   * above it the request is a `400`. Default {@link DEFAULT_VIEWER_MAX_EXPIRES_IN} (30 days).
+   * Tokens can't be revoked one by one (only by rotating the secret), so keep it short.
+   */
+  maxExpiresIn?: Duration;
 }
+
+/** The default `viewer.maxExpiresIn`: 30 days. */
+export const DEFAULT_VIEWER_MAX_EXPIRES_IN: Duration = "30d";
 
 /** Everything the API router needs. */
 export interface ApiContext {
@@ -249,7 +258,8 @@ async function visiblePerson(c: Call): Promise<Person> {
   if (!person || (group !== null && !person.groups.includes(group))) {
     throw new NotFoundError(`Person ${JSON.stringify(c.params.id)} not found`);
   }
-  return person;
+  // A group-scoped viewer never learns the person's other accounts.
+  return group === null ? person : { ...person, groups: [group] };
 }
 
 async function visibleGroup(c: Call): Promise<Group> {
@@ -276,6 +286,7 @@ const COLLECTION: Record<EventsAction, EventsResource> = {
   "export:run": { type: "export" },
   "projects:read": { type: "project" },
   "projects:write": { type: "project" },
+  "projects:delete": { type: "project" },
   "keys:read": { type: "key" },
   "keys:write": { type: "key" },
   "viewer-token:create": { type: "viewer-token" },
@@ -485,7 +496,7 @@ const ROUTES: ApiRoute[] = [
     operationId: "deleteProject",
     summary: "Delete a project, its write keys and ALL its events and persons",
     tag: "projects",
-    action: "projects:write",
+    action: "projects:delete",
     resource: res("project"),
     response: { status: 204, description: "Deleted" },
     async handle(c) {
@@ -576,6 +587,12 @@ const ROUTES: ApiRoute[] = [
         } catch {
           throw new ValidationError([
             { path: "expiresIn", message: 'must be a duration like "1h" or "7d"' },
+          ]);
+        }
+        const max = viewer.maxExpiresIn ?? DEFAULT_VIEWER_MAX_EXPIRES_IN;
+        if (expiresInMs > durationToMs(max)) {
+          throw new ValidationError([
+            { path: "expiresIn", message: `must be at most ${String(max)} (viewer.maxExpiresIn)` },
           ]);
         }
       }
@@ -688,7 +705,9 @@ const ROUTES: ApiRoute[] = [
     query: [{ name: "event", type: "string", description: "Only this event's properties." }],
     response: { status: 200, schema: "PropertyKeyList", description: "Property paths" },
     async handle(c) {
-      const keys = await c.ctx.events.query.propertyKeys(projectOf(c), queryOf(c, "event"));
+      // A group-scoped viewer samples its account's events only (others' property names stay hidden).
+      const group = scopedGroup(c) ?? undefined;
+      const keys = await c.ctx.events.query.propertyKeys(projectOf(c), queryOf(c, "event"), group);
       return json({ keys: [...new Set(keys.map(asField))].sort() });
     },
   },
@@ -837,9 +856,13 @@ const ROUTES: ApiRoute[] = [
       const exported = await c.ctx.events.persons.export(projectOf(c), c.params.id!, {
         actor: actorOf(c),
       });
-      return json(exported, 200, {
-        "content-disposition": `attachment; filename="person-${encodeURIComponent(c.params.id!)}.json"`,
-        "cache-control": "no-store",
+      // Streamed: the events are written as they are read, never buffered.
+      return new Response(personExportJson(exported), {
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "content-disposition": `attachment; filename="person-${encodeURIComponent(c.params.id!)}.json"`,
+          "cache-control": "no-store",
+        },
       });
     },
   },

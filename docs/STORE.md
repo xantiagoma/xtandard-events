@@ -26,7 +26,7 @@ interface EventStore {
   // reads
   events(query): Promise<Page<StoredEvent>>; // timelines, filters, live stream (`after`)
   trends / funnel / retention
-  eventNames(project); propertyKeys(project, event?);
+  eventNames(project); propertyKeys(project, event?, groupId?);
   // data rights
   deletePerson(project, personId); exportEvents(query); deleteProject(project);
 }
@@ -42,7 +42,8 @@ ranges. Pass `capabilities: { … }` to any factory to lower a limit or turn rol
 The memory store's reports **are** the specification: `src/reports/reference.ts`. In short (full
 text in PLAN.md "Report semantics" and ADR 0005):
 
-- **Common.** One project; `from` inclusive, `to` exclusive (epoch ms or ISO-8601); UTC day or ISO
+- **Common.** One project; `from` inclusive, `to` exclusive (epoch ms within ±8.64e15 — the `Date`
+  range — or ISO-8601; anything else, and a cursor outside that range, is a `ValidationError`); UTC day or ISO
   week (Monday) buckets; bot events never count; an event's person is the person its `distinctId`
   maps to now (or the distinct id itself when unmapped); `"$any"` matches `track` / `page` /
   `screen`.
@@ -60,6 +61,10 @@ text in PLAN.md "Report semantics" and ADR 0005):
 - **Rollup fast path.** `daily_rollups` (written in the insert transaction, decremented by
   `deletePerson`) answer trends when every series is a plain `total` without `where`, there is no
   breakdown, and `from` / `to` are UTC midnights. `fromRollups: true` says so.
+- **Event names** (`eventNames`, the pickers) never scan the whole table: activity names come from
+  `daily_rollups` (exact `count`, `lastSeen` = UTC start of the last day seen); `$identify` /
+  `$group` / `$alias` — and every name when rollups are off — are counted over the 90 days up to
+  the project's latest event (exact `lastSeen`). The engine caches the answer per project for 10 s.
 
 ### Filters and fields
 
@@ -67,7 +72,9 @@ text in PLAN.md "Report semantics" and ADR 0005):
 column filters. A field is a top-level column (`event`, `type`, `distinctId`, `userId`,
 `anonymousId`, `groupId`, `country`, `region`, `city`; kinds `text` / `enum`) or a path into a JSON
 column: `properties.<path>`, `context.<path>`, `traits.<path>` with segments `[A-Za-z0-9_$-]+`
-(kinds `text`, `enum`, `number`, `boolean`). Anything else is a `ValidationError`.
+(kinds `text`, `enum`, `number`, `boolean`). A segment may not be all digits: paths never index
+into arrays (`properties.items.0.sku` is refused — Postgres would read `0` as an index, SQLite and
+the reference as a key). Anything else is a `ValidationError`.
 
 JSON values are read **by type** on every engine: a `text` filter sees strings only, a `number`
 filter numbers only (the string `"12"` is not `12`), a `boolean` filter booleans only. NULLs follow
@@ -112,6 +119,11 @@ await store.migrate();
 - Needs SQLite 3.38+ (the JSON `->` operator); every current driver bundles a newer one.
 - JSON is `text`, booleans `0` / `1`, times `integer` epoch ms. `eventsSqliteSchema(prefix?)`
   returns the Drizzle schema.
+- Text matching follows Postgres: the `like` filter is case-sensitive (rendered as `GLOB` with a
+  translated pattern, `\` escapes honoured). Case-insensitive matching — `ilike`, `notIlike`,
+  `contains`, `startsWith`, `endsWith` and the persons / accounts `search` — uses SQLite's
+  `LIKE` / `lower()`, which fold **ASCII letters only**: `"É"` and `"é"` differ on SQLite, not on
+  Postgres or the memory store.
 
 ## Table layout
 

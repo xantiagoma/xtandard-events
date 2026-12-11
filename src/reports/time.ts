@@ -13,14 +13,26 @@ export const DAY_MS = 86_400_000;
 /** One week in ms. */
 export const WEEK_MS = 7 * DAY_MS;
 
+/** The largest epoch-ms magnitude a `Date` can hold (±100,000,000 days around 1970). */
+export const MAX_EPOCH_MS = 8.64e15;
+
+/** Whether `ms` is an integer epoch-ms value within the `Date` range (±{@link MAX_EPOCH_MS}). */
+export const isEpochMs = (ms: unknown): ms is number =>
+  typeof ms === "number" && Number.isSafeInteger(ms) && Math.abs(ms) <= MAX_EPOCH_MS;
+
 /**
  * Parse a {@link TimeInput} to epoch ms: a finite number is taken as is (truncated to an integer),
- * a string must parse with `Date.parse` (ISO-8601). Anything else is a `ValidationError` at `path`.
+ * a string must parse with `Date.parse` (ISO-8601). The result must lie within the `Date` range
+ * (±8.64e15 ms). Anything else is a `ValidationError` at `path`.
  */
 export function toMs(input: TimeInput, path = "time"): number {
   if (typeof input === "number") {
     if (!Number.isFinite(input)) throw new ValidationError([{ path, message: "must be finite" }]);
-    return Math.trunc(input);
+    const ms = Math.trunc(input);
+    if (!isEpochMs(ms)) {
+      throw new ValidationError([{ path, message: "must be within ±8.64e15 ms (the Date range)" }]);
+    }
+    return ms;
   }
   if (typeof input === "string" && input.trim() !== "") {
     const ms = Date.parse(input);

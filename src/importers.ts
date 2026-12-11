@@ -3,7 +3,8 @@
  * `import` command uses them; so can your own scripts).
  *
  * - **Segment** ({@link fromSegment}): Segment's JSON exports (S3 / "raw data" destinations,
- *   `analytics-node` logs) are messages already — passed through. Warehouse rows (`tracks`,
+ *   `analytics-node` logs) are messages already — passed through (an `alias` without
+ *   `previousId` takes `properties.previousId`, as `@xtandard/events` exports store it). Warehouse rows (`tracks`,
  *   `pages`, `identifies` tables: snake_case columns such as `user_id`, `anonymous_id`,
  *   `event_text`, `context_page_path`) are mapped back: known columns to fields, `context_*` to
  *   `context`, the rest to `properties` (or `traits` for identifies).
@@ -81,7 +82,17 @@ export function fromSegment(record: unknown, type?: EventType): JsonObject | nul
     "messageId" in record ||
     ("type" in record && !("user_id" in record) && !("anonymous_id" in record));
   if (looksLikeMessage) {
-    return type && !record.type ? { ...record, type } : { ...record };
+    const message: JsonObject = type && !record.type ? { ...record, type } : { ...record };
+    // Our own exports keep an alias's previousId in properties.previousId.
+    if (
+      message.type === "alias" &&
+      message.previousId === undefined &&
+      isObject(message.properties) &&
+      str(message.properties.previousId)
+    ) {
+      message.previousId = str(message.properties.previousId);
+    }
+    return message;
   }
   const rowType =
     type ??
