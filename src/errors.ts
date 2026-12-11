@@ -11,6 +11,7 @@
  * | `NotFoundError`         | a referenced record does not exist                            | 404  |
  * | `UnknownProjectError`   | no such project                                               | 404  |
  * | `CatalogViolationError` | a `track` that fails the tracking plan (`onViolation: "reject"`) | 400 |
+ * | `PayloadTooLargeError`  | an ingest batch over 500 KB                                   | 413  |
  * | `UnsupportedError`      | the store lacks the capability                                | 501  |
  * | `ReadonlyError`         | a mutation on a readonly engine / panel                       | 423  |
  *
@@ -93,5 +94,15 @@ export class ReadonlyError extends Error {
   constructor(message = "@xtandard/events is in readonly mode") {
     super(message);
     named(this, "ReadonlyError");
+  }
+}
+
+/** An ingest batch over the size limit (500 KB, ADR 0006 §3). */
+export class PayloadTooLargeError extends Error {
+  readonly limit: number;
+  constructor(limit: number, message = `Batch is larger than ${Math.round(limit / 1024)} KB`) {
+    super(message);
+    named(this, "PayloadTooLargeError");
+    this.limit = limit;
   }
 }
