@@ -24,3 +24,11 @@
   `projects`, `keys`, `migrate`), standalone Docker app, real analytics-node + analytics-next e2e,
   e2e server on the real handler with `scripts/seed-demo.ts`, docs (HTTP_API, ADAPTERS,
   AUTHORIZATION, CLI, DEPLOYMENT, INGEST/WIDGET server halves).
+- Merged `feat/ui` (SPA, SVG charts, viewer mode, `/react`, `/react/embed`, 28 screenshots) and
+  `feat/server` (Segment ingest, API, viewer tokens, adapters, CLI, Docker, real analytics-node +
+  analytics-next e2e). Fixed the flaky batched-timer engine test. Gate: 615 vitest, 101 bun,
+  23 playwright, build green.
+- t1r: kit gap (socket IP not passed to the handler by kit `startServer`/adapters) approved as a
+  post-0.1 kit PR alongside `server/request-meta`; for 0.1, `TRUST_PROXY` is documented (CLI,
+  DEPLOYMENT, standalone README).
+- Workers: `events-docs` (t127), `events-review` (t128, read-only).
