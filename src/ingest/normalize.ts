@@ -8,8 +8,10 @@
  *   (coerced), at most 200 characters.
  * - **distinctId** = `userId ?? anonymousId`.
  * - **page / screen**: top-level `name` / `category` are copied into `properties`.
- * - **messageId**: the message's, else `h_` + 32 hex of a SHA-256 over the canonical message
- *   (without `sentAt`, `receivedAt`, `writeKey`), so retries of the same message dedupe.
+ * - **messageId**: the message's. Without one, a message that carries a client timestamp
+ *   (`timestamp` / `originalTimestamp`) gets `h_` + 32 hex of a SHA-256 over the canonical message
+ *   (without `sentAt`, `receivedAt`, `writeKey`, `context.ip`), so retries of it dedupe; a message
+ *   with neither gets a random ULID (two such messages are two events, as in Segment's HTTP API).
  * - **Size**: a message over 32 KB (UTF-8 JSON) is rejected (`too_large`).
  * - **Clock skew** (ADR 0006 §5): with a `sentAt` (message or batch) and a client timestamp
  *   (`originalTimestamp ?? timestamp`), `timestamp = receivedAt − (sentAt − clientTimestamp)`
@@ -22,7 +24,11 @@
  * @module
  */
 
-import { canonicalStringify, type CanonicalInput } from "@xtandard/kit/util/core";
+import {
+  canonicalStringify,
+  createIdGenerator,
+  type CanonicalInput,
+} from "@xtandard/kit/util/core";
 import { sha256Hex } from "./ip.ts";
 import { MAX_MESSAGE_BYTES, type IngestRejectionCode } from "./types.ts";
 import { EVENT_TYPES, SPECIAL_EVENTS, type EventType, type JsonObject } from "../schema.ts";
@@ -120,6 +126,8 @@ const reject = (
   messageId ? { ok: false, code, reason, messageId } : { ok: false, code, reason };
 
 const RESERVED_NAMES = new Set<string>(Object.values(SPECIAL_EVENTS));
+
+const randomIds = createIdGenerator({ format: "ulid", prefixes: ["m"] });
 
 /** Normalize one raw message. Never throws. */
 export async function normalizeMessage(
@@ -245,7 +253,10 @@ export async function normalizeMessage(
     type === "identify" || type === "group" ? { ...(raw.traits as JsonObject | undefined) } : null;
 
   let messageId = messageIdIn;
-  if (!messageId) {
+  if (!messageId && clientTs === undefined) {
+    // No client timestamp: nothing tells a retry from a second occurrence, so never dedupe.
+    messageId = randomIds.newId("m").slice(2);
+  } else if (!messageId) {
     const { sentAt: _s, receivedAt: _r, writeKey: _w, messageId: _m, ...rest } = raw;
     messageId = `h_${(await sha256Hex(canonicalStringify(JSON.parse(JSON.stringify({ ...rest, type })) as CanonicalInput))).slice(0, 32)}`;
   }

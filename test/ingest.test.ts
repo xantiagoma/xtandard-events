@@ -131,7 +131,24 @@ describe("normalizeMessage", () => {
     ).toEqual({});
   });
 
-  test("messageId: deterministic hash when absent, ignoring sentAt / writeKey", async () => {
+  test("messageId: random when absent and there is no client timestamp", async () => {
+    const base = { type: "track", event: "x", anonymousId: "a" };
+    const a = await ok(base);
+    const b = await ok(base);
+    expect(a.messageId).not.toBe(b.messageId);
+    expect(a.messageId).not.toMatch(/^h_/);
+    // With only sentAt (no timestamp) it's still random.
+    const c = await ok({ ...base, sentAt: iso(T0) });
+    const d = await ok({ ...base, sentAt: iso(T0) });
+    expect(c.messageId).not.toBe(d.messageId);
+    // originalTimestamp counts as a client timestamp.
+    const e = await ok({ ...base, originalTimestamp: iso(T0) });
+    const f = await ok({ ...base, originalTimestamp: iso(T0) });
+    expect(e.messageId).toMatch(/^h_/);
+    expect(e.messageId).toBe(f.messageId);
+  });
+
+  test("messageId: deterministic hash when absent with a timestamp, ignoring sentAt / writeKey", async () => {
     const base = { type: "track", event: "x", anonymousId: "a", timestamp: iso(T0) };
     const a = await ok({ ...base, sentAt: iso(T0), writeKey: "k1" });
     const b = await ok({ ...base, sentAt: iso(T0 + 5000), writeKey: "k2" });

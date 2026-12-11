@@ -195,7 +195,8 @@ describe("ingest", () => {
     const { events, store } = setup();
     const batch = [
       { type: "track", event: "A", anonymousId: "x", messageId: "1" },
-      { type: "track", event: "B", anonymousId: "x" },
+      // No messageId but a client timestamp: the content hash dedupes retries.
+      { type: "track", event: "B", anonymousId: "x", timestamp: new Date(T0).toISOString() },
     ];
     expect(await events.ingest(batch)).toMatchObject({ accepted: 2, duplicates: 0 });
     expect(await events.ingest(batch)).toMatchObject({ accepted: 0, duplicates: 2 });
@@ -207,6 +208,32 @@ describe("ingest", () => {
       ]),
     ).toMatchObject({ accepted: 1, duplicates: 1 });
     expect((await store.events({ project: "default" })).items).toHaveLength(3);
+  });
+
+  test("no messageId and no timestamp: every occurrence is a new event (Segment semantics)", async () => {
+    const { events, store } = setup();
+    const message = { type: "track", userId: "u1", event: "Clicked" };
+    expect(await events.ingest([message, message])).toMatchObject({ accepted: 2, duplicates: 0 });
+    expect(await events.ingest([message])).toMatchObject({ accepted: 1, duplicates: 0 });
+    expect((await store.events({ project: "default" })).items).toHaveLength(3);
+  });
+
+  test("repeated in-process calls are not deduped; messageId and timestamp are stamped at call time", async () => {
+    const { events, store, setNow } = setup();
+    await events.track({ userId: "u1", event: "Clicked" });
+    setNow(T0 + 5000);
+    await events.track({ userId: "u1", event: "Clicked" });
+    const items = (await store.events({ project: "default" })).items;
+    expect(items.map((e) => e.timestamp).sort()).toEqual([T0, T0 + 5000]);
+    for (const e of items) expect(e.messageId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    // A given messageId / timestamp is kept.
+    await events.track({ userId: "u1", event: "Clicked", messageId: "m-1", timestamp: T0 - DAY });
+    await events.track({ userId: "u1", event: "Clicked", messageId: "m-1", timestamp: T0 - DAY });
+    const kept = (await store.events({ project: "default" })).items.filter(
+      (e) => e.messageId === "m-1",
+    );
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.timestamp).toBe(T0 - DAY);
   });
 
   test("bad messages are rejected individually", async () => {
@@ -737,7 +764,7 @@ describe("engine modes", () => {
       });
       const count = async () => (await store.events({ project: "default" })).items.length;
       await events.track({ anonymousId: "a", event: "1" });
-      await events.track({ anonymousId: "a", event: "2" });
+      await events.track({ anonymousId: "a", event: "1" }); // a repeat is its own event
       expect(await count()).toBe(0);
       await events.track({ anonymousId: "a", event: "3" }); // size flush
       await events.flush();

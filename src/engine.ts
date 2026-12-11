@@ -163,8 +163,9 @@ export interface CallCommon {
   project?: string;
   userId?: string | null;
   anonymousId?: string | null;
+  /** Default: a new ULID, so every call is its own event. Pass one to make retries idempotent. */
   messageId?: string;
-  /** When it happened. Default: now. */
+  /** When it happened. Default: now (stamped when the call is made, also when batching). */
   timestamp?: string | Date | number;
   context?: JsonObject;
   integrations?: JsonObject;
@@ -610,7 +611,13 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
     }
     const { project: projectInput, ...rest } = input;
     const project = projectInput ?? defaultProject;
-    const message = { ...rest, type } as SegmentMessage;
+    // Stamped here, not at flush time: a repeat of the same call is a new event (C1).
+    const message = {
+      ...rest,
+      messageId: rest.messageId || ids.newId("e").slice(2),
+      timestamp: rest.timestamp ?? now(),
+      type,
+    } as SegmentMessage;
     if (!batch) {
       const result = await ingest([message], { project });
       const r = result.rejected[0];

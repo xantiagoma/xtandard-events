@@ -41,6 +41,10 @@ a call is ingested before it resolves and **throws** when its message is rejecte
 `createEvents({ batch: { maxSize: 100, intervalMs: 1000 } })` calls are queued and resolve at once;
 queues flush by size, by timer, on `flush()` and on `close()`, and failures go to `onError`.
 
+Every call is stamped when it is made (also when batching): `messageId` defaults to a new ULID
+and `timestamp` to now. Two identical calls are two events; pass your own `messageId` to make a
+retried call idempotent.
+
 ## HTTP
 
 Mount the handler ([HTTP_API.md](./HTTP_API.md#the-handler)) and point any Segment SDK at it: the
@@ -113,8 +117,12 @@ dropped under the default `botMode: "drop"`; the response is still `200`.
      `properties`, `traits` and `context` must be objects;
    - **`distinctId`** = `userId ?? anonymousId` (`alias`: `userId`);
    - **page / screen** — top-level `name` and `category` are copied into `properties`;
-   - **messageId** — the message's, else `h_` + 32 hex characters of a SHA-256 over the canonical
-     message without `sentAt`, `receivedAt` and `writeKey`: a retry of the same message dedupes;
+   - **messageId** — the message's. Without one, a message with a client timestamp (`timestamp`
+     or `originalTimestamp`) gets `h_` + 32 hex characters of a SHA-256 over the canonical message
+     without `sentAt`, `receivedAt`, `writeKey` and `context.ip`: a retry of the same message
+     dedupes. A message with neither gets a random ULID, so it is never deduplicated — like
+     Segment's HTTP API, which only dedupes on `messageId`. Raw HTTP clients that retry should send
+     a `messageId` (every Segment SDK does);
    - **context** — the batch `context` under the message's; `context.ip` is removed (it is the
      client IP — see below).
 4. **Clock skew** (Segment's correction). With a `sentAt` (message or batch) and a client timestamp
