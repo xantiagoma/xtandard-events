@@ -32,3 +32,9 @@
   post-0.1 kit PR alongside `server/request-meta`; for 0.1, `TRUST_PROXY` is documented (CLI,
   DEPLOYMENT, standalone README).
 - Workers: `events-docs` (t127), `events-review` (t128, read-only).
+- PR #1 (docs, site, examples, bridges, CI/pages/release) and PR #2 (pre-release review fixes:
+  1 critical, 4 important, 10 minor; each with a regression test) merged with CI green, including
+  live Postgres conformance and browser e2e. Site live at https://me.xantiagoma.com/xtandard-events/.
+- Release prep: build, publint and `npm pack --dry-run` clean (359 files, 4.4 MB); every example
+  demo exits 0. `chore(release): v0.1.0` (version + CHANGELOG), untagged — the first publish is by
+  hand (t1r, 2FA), then the tag runs `release.yml`.
