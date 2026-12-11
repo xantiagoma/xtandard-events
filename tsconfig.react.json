@@ -1,0 +1,9 @@
+{
+  "extends": ["./tsconfig.json", "@xtandard/kit/tsconfig/react.json"],
+  "compilerOptions": {
+    "outDir": "dist/types-react",
+    "rootDir": "src"
+  },
+  "include": ["src/entry-react-embed.ts"],
+  "exclude": ["dist", "node_modules", "test/**/*.bun.test.ts"]
+}
