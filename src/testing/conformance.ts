@@ -1,0 +1,845 @@
+/**
+ * The event-store conformance suite (ADR 0003). The test API is injected (the kit's pattern), so
+ * it runs under vitest, `bun:test` or anything with the same `describe` / `test` / `expect` shape.
+ *
+ * Every case uses its own fresh project ids, so `makeStore` may return the same (migrated) store
+ * for every case; it is called once per case.
+ *
+ * @module
+ */
+
+import type { EventType, StoredEvent } from "../schema.ts";
+import type { EventStore, FunnelLine, Page, TrendsLine } from "../store/contract.ts";
+import { loadReportFixtures, reportFixtures } from "./fixtures.ts";
+
+/** The matchers the suite uses. vitest's and `bun:test`'s `expect` both satisfy it. */
+export interface ConformanceMatchers {
+  /** `Object.is` equality. */
+  toBe(expected: unknown): void;
+  /** Deep equality. */
+  toEqual(expected: unknown): void;
+  /** `=== null`. */
+  toBeNull(): void;
+}
+
+/** The injected test API: pass `{ describe, test, expect }` from your runner. */
+export interface ConformanceTestApi {
+  /** Group tests. */
+  describe(name: string, fn: () => void): void;
+  /** Register one test (the third argument is the timeout in ms). */
+  test(name: string, fn: () => Promise<void>, timeout?: number): void;
+  /** Make an assertion. */
+  expect(actual: unknown): ConformanceMatchers;
+}
+
+/** A factory for the store under test (may return the same store every time). */
+export type MakeEventStore = () => EventStore | Promise<EventStore>;
+
+/** Options for {@link runEventStoreConformance}. */
+export interface EventStoreConformanceOptions {
+  /** Name of the top-level `describe`. Default `"EventStore conformance"`. */
+  name?: string;
+  /** Per-test timeout in ms. Default 30 000. */
+  timeout?: number;
+}
+
+let projectCounter = 0;
+const salt = Math.random().toString(36).slice(2, 8);
+/** A project id no other case uses. */
+const freshProject = (tag: string): string => `cf_${salt}_${tag}_${projectCounter++}`;
+
+const BASE = Date.UTC(2026, 0, 5); // a Monday
+const HOUR = 3_600_000;
+
+let eventCounter = 0;
+
+/** A minimal stored event for the generic cases. */
+function makeEvent(project: string, over: Partial<StoredEvent> = {}): StoredEvent {
+  const n = eventCounter++;
+  return {
+    id: `ev${String(n).padStart(8, "0")}`,
+    project,
+    messageId: `m${n}`,
+    type: "track",
+    event: "Clicked",
+    distinctId: "d1",
+    userId: null,
+    anonymousId: "d1",
+    groupId: null,
+    timestamp: BASE + n,
+    receivedAt: BASE + n,
+    sentAt: null,
+    properties: {},
+    traits: null,
+    context: {},
+    ip: null,
+    country: null,
+    region: null,
+    city: null,
+    bot: false,
+    ...over,
+  };
+}
+
+const round = (v: number | null): number | null => (v === null ? null : Math.round(v * 1e6) / 1e6);
+
+/** Funnel numbers rounded to 6 decimals (SQL and JS float arithmetic may differ in the last bit). */
+const roundFunnel = (l: FunnelLine): FunnelLine => ({
+  ...l,
+  steps: l.steps.map((s) => ({
+    ...s,
+    conversion: round(s.conversion)!,
+    stepConversion: round(s.stepConversion)!,
+    avgSecondsFromPrevious: round(s.avgSecondsFromPrevious),
+  })),
+});
+
+const roundTrends = (lines: TrendsLine[]): TrendsLine[] =>
+  lines.map((l) => ({
+    ...l,
+    total: round(l.total)!,
+    buckets: l.buckets.map((b) => ({ ...b, value: round(b.value)! })),
+  }));
+
+/** Await `fn` and return the thrown error's `name` (or `"none"`). */
+async function errorName(fn: () => Promise<unknown>): Promise<string> {
+  try {
+    await fn();
+    return "none";
+  } catch (error) {
+    return (error as Error).name;
+  }
+}
+
+async function collect<T>(it: AsyncIterable<T>): Promise<T[]> {
+  const out: T[] = [];
+  for await (const x of it) out.push(x);
+  return out;
+}
+
+/** Page through `events()` to the end. */
+async function allPages(
+  fetch: (cursor: string | undefined) => Promise<Page<StoredEvent>>,
+): Promise<StoredEvent[]> {
+  const out: StoredEvent[] = [];
+  let cursor: string | undefined;
+  for (let i = 0; i < 1000; i++) {
+    const page = await fetch(cursor);
+    out.push(...page.items);
+    if (!page.next) return out;
+    cursor = page.next;
+  }
+  throw new Error("paging did not end");
+}
+
+/**
+ * Register the event-store conformance suite.
+ *
+ * @example
+ * ```ts
+ * import { describe, expect, test } from "vitest";
+ * import { runEventStoreConformance } from "@xtandard/events/testing";
+ * import { createMemoryEventStore } from "@xtandard/events/store/memory";
+ *
+ * runEventStoreConformance({ describe, test, expect }, () => createMemoryEventStore());
+ * ```
+ */
+export function runEventStoreConformance(
+  api: ConformanceTestApi,
+  makeStore: MakeEventStore,
+  options: EventStoreConformanceOptions = {},
+): void {
+  const { describe, expect } = api;
+  const timeout = options.timeout ?? 30_000;
+  const test = (name: string, fn: (store: EventStore) => Promise<void>) =>
+    api.test(name, async () => fn(await makeStore()), timeout);
+
+  describe(options.name ?? "EventStore conformance", () => {
+    describe("insertEvents", () => {
+      test("inserts and skips duplicates by messageId (in a batch and across batches)", async (s) => {
+        const p = freshProject("ins");
+        const a = makeEvent(p, { messageId: "a" });
+        const b = makeEvent(p, { messageId: "b" });
+        const a2 = makeEvent(p, { messageId: "a" });
+        expect(await s.insertEvents([a, b, a2])).toEqual({
+          inserted: ["a", "b"],
+          duplicates: ["a"],
+        });
+        const c = makeEvent(p, { messageId: "c" });
+        expect(await s.insertEvents([makeEvent(p, { messageId: "b" }), c])).toEqual({
+          inserted: ["c"],
+          duplicates: ["b"],
+        });
+        const page = await s.events({ project: p, limit: 10 });
+        expect(page.items.map((e) => e.id)).toEqual([c.id, b.id, a.id]);
+        expect(page.items[2]).toEqual(a);
+      });
+
+      test("messageIds are unique per project only", async (s) => {
+        const p1 = freshProject("iso");
+        const p2 = freshProject("iso");
+        const r1 = await s.insertEvents([makeEvent(p1, { messageId: "same" })]);
+        const r2 = await s.insertEvents([makeEvent(p2, { messageId: "same" })]);
+        expect(r1.inserted).toEqual(["same"]);
+        expect(r2.inserted).toEqual(["same"]);
+      });
+
+      test("an empty batch is a no-op", async (s) => {
+        expect(await s.insertEvents([])).toEqual({ inserted: [], duplicates: [] });
+      });
+
+      test("round-trips every field (JSON, nulls, unicode, bot)", async (s) => {
+        const p = freshProject("rt");
+        const e = makeEvent(p, {
+          type: "identify",
+          event: "$identify",
+          userId: "u-ñ",
+          anonymousId: null,
+          distinctId: "u-ñ",
+          groupId: "g1",
+          sentAt: BASE - 5,
+          properties: { nested: { a: [1, "two", null, true] }, emoji: "🎉" },
+          traits: { email: "x@example.com" },
+          context: { page: { url: "https://example.com/?q=1" } },
+          ip: "hash",
+          country: "CO",
+          region: "ANT",
+          city: "Medellín",
+          bot: true,
+        });
+        await s.insertEvents([e]);
+        const [got] = await collect(s.exportEvents({ project: p }));
+        expect(got).toEqual(e);
+      });
+    });
+
+    describe("identity primitives", () => {
+      test("ensurePerson creates once, then returns the same person", async (s) => {
+        const p = freshProject("ens");
+        const a = await s.ensurePerson(p, "anon-1", 1000);
+        expect(a.created).toBe(true);
+        const b = await s.ensurePerson(p, "anon-1", 2000);
+        expect(b).toEqual({ personId: a.personId, created: false });
+        const person = await s.getPerson(p, a.personId);
+        expect(person?.distinctIds).toEqual(["anon-1"]);
+        expect(person?.firstSeen).toBe(1000);
+        expect(person?.lastSeen).toBe(1000);
+        expect(person?.identified).toBe(false);
+        expect(person?.traits).toEqual({});
+      });
+
+      test("concurrent ensurePerson calls agree on one person", async (s) => {
+        const p = freshProject("race");
+        const results = await Promise.all(
+          Array.from({ length: 8 }, () => s.ensurePerson(p, "racer", 5)),
+        );
+        const ids = new Set(results.map((r) => r.personId));
+        expect(ids.size).toBe(1);
+        expect(results.filter((r) => r.created).length).toBe(1);
+        const list = await s.listPersons({ project: p });
+        expect(list.items.length).toBe(1);
+      });
+
+      test("resolve returns known ids only", async (s) => {
+        const p = freshProject("res");
+        const { personId } = await s.ensurePerson(p, "x", 1);
+        const map = await s.resolve(p, ["x", "unknown"]);
+        expect([...map.entries()]).toEqual([["x", personId]]);
+        expect((await s.resolve(p, [])).size).toBe(0);
+        expect((await s.resolve(freshProject("res"), ["x"])).size).toBe(0);
+      });
+
+      test("linkIdentity inserts and re-points", async (s) => {
+        const p = freshProject("link");
+        const a = await s.ensurePerson(p, "a", 1);
+        const b = await s.ensurePerson(p, "b", 2);
+        await s.linkIdentity(p, "c", a.personId);
+        await s.linkIdentity(p, "b", a.personId);
+        const map = await s.resolve(p, ["a", "b", "c"]);
+        expect(map.get("b")).toBe(a.personId);
+        expect(map.get("c")).toBe(a.personId);
+        const person = await s.getPerson(p, a.personId);
+        expect([...(person?.distinctIds ?? [])].sort()).toEqual(["a", "b", "c"]);
+        expect((await s.getPerson(p, b.personId))?.distinctIds).toEqual([]);
+      });
+
+      test("updatePerson: set, setOnce, seenAt, identified", async (s) => {
+        const p = freshProject("upd");
+        const { personId } = await s.ensurePerson(p, "u", 5000);
+        await s.updatePerson(p, personId, { set: { name: "Ada", plan: "free" }, seenAt: 7000 });
+        await s.updatePerson(p, personId, {
+          set: { plan: "pro" },
+          setOnce: { name: "Bob", source: "ads" },
+          seenAt: 3000,
+          identified: true,
+        });
+        const person = await s.getPerson(p, personId);
+        expect(person?.traits).toEqual({ name: "Ada", plan: "pro", source: "ads" });
+        expect(person?.firstSeen).toBe(3000);
+        expect(person?.lastSeen).toBe(7000);
+        expect(person?.identified).toBe(true);
+        // a missing person is a no-op
+        await s.updatePerson(p, "nobody", { set: { a: 1 } });
+        expect(await s.getPerson(p, "nobody")).toBeNull();
+      });
+
+      test("mergePersons: identities, traits (into wins), seen range, identified, memberships; idempotent", async (s) => {
+        const p = freshProject("merge");
+        const from = (await s.ensurePerson(p, "anon", 1000)).personId;
+        const into = (await s.ensurePerson(p, "user", 5000)).personId;
+        await s.linkIdentity(p, "anon-2", from);
+        await s.updatePerson(p, from, { set: { name: "Anon", referrer: "x" }, seenAt: 9000 });
+        await s.updatePerson(p, into, { set: { name: "Ada" }, identified: true });
+        await s.addGroupMember(p, "g1", from, 1500);
+        await s.addGroupMember(p, "g2", from, 2000);
+        await s.addGroupMember(p, "g2", into, 6000);
+        await s.mergePersons(p, from, into);
+        await s.mergePersons(p, from, into);
+        expect(await s.getPerson(p, from)).toBeNull();
+        const person = await s.getPerson(p, into);
+        expect([...(person?.distinctIds ?? [])].sort()).toEqual(["anon", "anon-2", "user"]);
+        expect(person?.traits).toEqual({ name: "Ada", referrer: "x" });
+        expect(person?.firstSeen).toBe(1000);
+        expect(person?.lastSeen).toBe(9000);
+        expect(person?.identified).toBe(true);
+        expect(person?.groups).toEqual(["g2", "g1"]);
+        const map = await s.resolve(p, ["anon", "anon-2", "user"]);
+        expect(new Set(map.values())).toEqual(new Set([into]));
+        expect((await s.getGroup(p, "g2"))?.memberCount).toBe(1);
+        expect((await s.getGroup(p, "g1"))?.memberCount).toBe(1);
+        // merging a person into itself does nothing
+        await s.mergePersons(p, into, into);
+        expect((await s.getPerson(p, into))?.id).toBe(into);
+      });
+
+      test("groups: upsert, members, currentGroup, getGroup", async (s) => {
+        const p = freshProject("grp");
+        const a = (await s.ensurePerson(p, "a", 1)).personId;
+        const b = (await s.ensurePerson(p, "b", 1)).personId;
+        await s.upsertGroup(p, "acme", { set: { name: "Acme", plan: "pro" }, seenAt: 2000 });
+        await s.upsertGroup(p, "acme", { set: { plan: "team" }, seenAt: 1000 });
+        await s.addGroupMember(p, "acme", a, 3000);
+        await s.addGroupMember(p, "acme", b, 3000);
+        await s.addGroupMember(p, "globex", a, 4000);
+        expect(await s.currentGroup(p, a)).toBe("globex");
+        expect(await s.currentGroup(p, b)).toBe("acme");
+        expect(await s.currentGroup(p, "nobody")).toBeNull();
+        await s.addGroupMember(p, "acme", a, 5000);
+        expect(await s.currentGroup(p, a)).toBe("acme");
+        expect(await s.getGroup(p, "acme")).toEqual({
+          id: "acme",
+          project: p,
+          traits: { name: "Acme", plan: "team" },
+          firstSeen: 1000,
+          lastSeen: 2000,
+          memberCount: 2,
+        });
+        // addGroupMember creates a missing group
+        const globex = await s.getGroup(p, "globex");
+        expect(globex?.memberCount).toBe(1);
+        expect(globex?.traits).toEqual({});
+        expect(await s.getGroup(p, "nope")).toBeNull();
+        expect((await s.getPerson(p, a))?.groups).toEqual(["acme", "globex"]);
+      });
+
+      test("listPersons: lastSeen desc, keyset paging, search, groupId", async (s) => {
+        const p = freshProject("lp");
+        const ids: string[] = [];
+        for (let i = 0; i < 7; i++) {
+          const { personId } = await s.ensurePerson(p, `visitor-${i}`, 1000 + i);
+          ids.push(personId);
+        }
+        await s.updatePerson(p, ids[2]!, { set: { email: "Ada@Example.com" } });
+        await s.updatePerson(p, ids[4]!, { set: { name: "ADA Lovelace" } });
+        await s.addGroupMember(p, "acme", ids[1]!, 1);
+        await s.addGroupMember(p, "acme", ids[5]!, 1);
+        const seen: string[] = [];
+        let cursor: string | undefined;
+        for (;;) {
+          const page = await s.listPersons({ project: p, limit: 3, cursor });
+          seen.push(...page.items.map((x) => x.id));
+          if (!page.next) break;
+          cursor = page.next;
+        }
+        expect(seen).toEqual([...ids].reverse());
+        const ada = await s.listPersons({ project: p, search: "ada" });
+        expect(ada.items.map((x) => x.id)).toEqual([ids[4], ids[2]]);
+        const byId = await s.listPersons({ project: p, search: "TOR-3" });
+        expect(byId.items.map((x) => x.id)).toEqual([ids[3]]);
+        expect(byId.items[0]?.distinctIds).toEqual(["visitor-3"]);
+        const acme = await s.listPersons({ project: p, groupId: "acme" });
+        expect(acme.items.map((x) => x.id)).toEqual([ids[5], ids[1]]);
+        const none = await s.listPersons({ project: p, search: "100%_" });
+        expect(none.items).toEqual([]);
+      });
+
+      test("listGroups: lastSeen desc, keyset paging, search", async (s) => {
+        const p = freshProject("lg");
+        for (let i = 0; i < 5; i++) {
+          await s.upsertGroup(p, `org-${i}`, { set: { name: `Org ${i}` }, seenAt: 100 + i });
+        }
+        await s.upsertGroup(p, "special", { set: { name: "The Initech" }, seenAt: 1 });
+        const seen: string[] = [];
+        let cursor: string | undefined;
+        for (;;) {
+          const page = await s.listGroups({ project: p, limit: 2, cursor });
+          seen.push(...page.items.map((g) => g.id));
+          if (!page.next) break;
+          cursor = page.next;
+        }
+        expect(seen).toEqual(["org-4", "org-3", "org-2", "org-1", "org-0", "special"]);
+        expect(
+          (await s.listGroups({ project: p, search: "initech" })).items.map((g) => g.id),
+        ).toEqual(["special"]);
+        expect(
+          (await s.listGroups({ project: p, search: "ORG-2" })).items.map((g) => g.id),
+        ).toEqual(["org-2"]);
+      });
+    });
+
+    describe("events()", () => {
+      async function seed(s: EventStore) {
+        const p = freshProject("ev");
+        const anon = (await s.ensurePerson(p, "anon", BASE)).personId;
+        const user = (await s.ensurePerson(p, "user", BASE)).personId;
+        const events: StoredEvent[] = [];
+        for (let i = 0; i < 12; i++) {
+          events.push(
+            makeEvent(p, {
+              distinctId: i % 3 === 0 ? "anon" : i % 3 === 1 ? "user" : "other",
+              event: i % 2 === 0 ? "Clicked" : "Viewed",
+              type: (i === 5 ? "page" : "track") as EventType,
+              groupId: i % 4 === 0 ? "acme" : null,
+              // two events share a timestamp: ids break the tie
+              timestamp: BASE + (i === 7 ? 6 : i) * HOUR,
+              receivedAt: BASE + 100 * HOUR + i,
+              properties: { i, tier: i % 2 === 0 ? "gold" : "silver" },
+              bot: i === 11,
+            }),
+          );
+        }
+        await s.insertEvents(events);
+        return { p, anon, user, events };
+      }
+
+      const newestFirst = (rows: StoredEvent[]) =>
+        [...rows].sort((a, b) => b.timestamp - a.timestamp || (a.id < b.id ? 1 : -1));
+
+      test("newest first, keyset paging without duplicates or gaps, bots hidden", async (s) => {
+        const { p, events } = await seed(s);
+        const all = await allPages((cursor) => s.events({ project: p, limit: 4, cursor }));
+        expect(all.map((e) => e.id)).toEqual(
+          newestFirst(events.filter((e) => !e.bot)).map((e) => e.id),
+        );
+        const withBots = await allPages((cursor) =>
+          s.events({ project: p, limit: 5, cursor, includeBots: true }),
+        );
+        expect(withBots.length).toBe(12);
+        const exact = await s.events({ project: p, limit: 11 });
+        expect(exact.next).toBeNull();
+      });
+
+      test("person timeline spans every mapped distinct id (after a merge)", async (s) => {
+        const { p, anon, user, events } = await seed(s);
+        await s.mergePersons(p, anon, user);
+        const rows = await allPages((cursor) =>
+          s.events({ project: p, personId: user, cursor, limit: 3 }),
+        );
+        const expected = events.filter(
+          (e) => !e.bot && (e.distinctId === "anon" || e.distinctId === "user"),
+        );
+        expect(rows.map((e) => e.id)).toEqual(newestFirst(expected).map((e) => e.id));
+      });
+
+      test("group, distinctId, events, types, where and time filters", async (s) => {
+        const { p, events } = await seed(s);
+        const ids = async (q: Omit<Parameters<EventStore["events"]>[0], "project">) =>
+          (await s.events({ project: p, limit: 100, ...q })).items.map((e) => e.id).sort();
+        const pick = (f: (e: StoredEvent) => boolean) =>
+          events
+            .filter((e) => !e.bot && f(e))
+            .map((e) => e.id)
+            .sort();
+        expect(await ids({ groupId: "acme" })).toEqual(pick((e) => e.groupId === "acme"));
+        expect(await ids({ distinctId: "other" })).toEqual(pick((e) => e.distinctId === "other"));
+        expect(await ids({ events: ["Viewed"] })).toEqual(pick((e) => e.event === "Viewed"));
+        expect(await ids({ types: ["page"] })).toEqual(pick((e) => e.type === "page"));
+        expect(
+          await ids({
+            where: [
+              { field: "properties.tier", filter: { kind: "text", operator: "eq", value: "gold" } },
+              { field: "properties.i", filter: { kind: "number", operator: "gte", value: 4 } },
+            ],
+          }),
+        ).toEqual(pick((e) => e.properties.tier === "gold" && (e.properties.i as number) >= 4));
+        expect(
+          await ids({ from: BASE + 3 * HOUR, to: new Date(BASE + 6 * HOUR).toISOString() }),
+        ).toEqual(pick((e) => e.timestamp >= BASE + 3 * HOUR && e.timestamp < BASE + 6 * HOUR));
+      });
+
+      test("live mode: after a cursor, oldest first by receivedAt", async (s) => {
+        const { p, events } = await seed(s);
+        const start = await s.events({ project: p, after: "" });
+        expect(start.items).toEqual([]);
+        const live = [
+          makeEvent(p, { receivedAt: BASE + 200 * HOUR }),
+          makeEvent(p, { receivedAt: BASE + 201 * HOUR }),
+        ];
+        await s.insertEvents(live);
+        const page = await s.events({ project: p, after: start.next! });
+        expect(page.items.map((e) => e.id)).toEqual(live.map((e) => e.id));
+        const again = await s.events({ project: p, after: page.next! });
+        expect(again.items).toEqual([]);
+        expect(again.next).toBe(page.next);
+        const fromStart = await s.events({ project: p, after: start.next!, limit: 1 });
+        expect(fromStart.items.map((e) => e.id)).toEqual([live[0]!.id]);
+        expect(events.length).toBe(12);
+      });
+
+      test("bad cursors and bad fields are ValidationErrors", async (s) => {
+        const p = freshProject("bad");
+        expect(await errorName(() => s.events({ project: p, cursor: "not a cursor" }))).toBe(
+          "ValidationError",
+        );
+        expect(
+          await errorName(() =>
+            s.events({
+              project: p,
+              where: [{ field: "password", filter: { kind: "text", operator: "eq", value: "x" } }],
+            }),
+          ),
+        ).toBe("ValidationError");
+        expect(
+          await errorName(() =>
+            s.events({
+              project: p,
+              where: [
+                { field: "properties.a'b", filter: { kind: "text", operator: "eq", value: "x" } },
+              ],
+            }),
+          ),
+        ).toBe("ValidationError");
+      });
+    });
+
+    describe("pickers", () => {
+      test("eventNames by count, lastSeen; propertyKeys sorted", async (s) => {
+        const p = freshProject("pick");
+        await s.insertEvents([
+          makeEvent(p, { event: "A", timestamp: 10, properties: { x: 1, b: 2 } }),
+          makeEvent(p, { event: "B", timestamp: 30, properties: { y: 1 } }),
+          makeEvent(p, { event: "A", timestamp: 20, properties: { a: 1 } }),
+          makeEvent(p, { event: "$page", type: "page", timestamp: 5, properties: { path: "/" } }),
+          makeEvent(p, { event: "A", timestamp: 99, properties: { botonly: 1 }, bot: true }),
+        ]);
+        expect(await s.eventNames(p)).toEqual([
+          { event: "A", type: "track", count: 2, lastSeen: 20 },
+          { event: "$page", type: "page", count: 1, lastSeen: 5 },
+          { event: "B", type: "track", count: 1, lastSeen: 30 },
+        ]);
+        expect(await s.propertyKeys(p)).toEqual(["a", "b", "path", "x", "y"]);
+        expect(await s.propertyKeys(p, "A")).toEqual(["a", "b", "x"]);
+        expect(await s.eventNames(freshProject("pick"))).toEqual([]);
+      });
+    });
+
+    describe("data rights", () => {
+      test("deletePerson removes events of every mapped id, identities, memberships; rollups follow", async (s) => {
+        const p = freshProject("del");
+        const ids = await loadReportFixtures(s, p);
+        const before = await collect(s.exportEvents({ project: p }));
+        const fast = { project: p, from: "2026-03-02", to: "2026-03-23", interval: "day" as const };
+        const slowWhere = [
+          { field: "event", filter: { kind: "text" as const, operator: "isNotNull" as const } },
+        ];
+        await s.addGroupMember(p, "acme", ids.u1!, Date.UTC(2026, 2, 2));
+        const result = await s.deletePerson(p, ids.u1!);
+        // P1 = a1 + u1: #1–#9
+        expect(result).toEqual({ events: 9, identities: 2 });
+        expect(await s.getPerson(p, ids.u1!)).toBeNull();
+        expect((await s.resolve(p, ["a1", "u1"])).size).toBe(0);
+        expect((await s.getGroup(p, "acme"))?.memberCount ?? 0).toBe(0);
+        const after = await collect(s.exportEvents({ project: p }));
+        expect(after.length).toBe(before.length - 9);
+        expect(after.some((e) => e.distinctId === "a1" || e.distinctId === "u1")).toBe(false);
+        const a = await s.trends({
+          ...fast,
+          series: [
+            { event: "$any", math: "total" },
+            { event: "Signed Up", math: "total" },
+          ],
+        });
+        const b = await s.trends({
+          ...fast,
+          series: [
+            { event: "$any", math: "total", where: slowWhere },
+            { event: "Signed Up", math: "total", where: slowWhere },
+          ],
+        });
+        expect(a.lines.map((l) => l.buckets)).toEqual(b.lines.map((l) => l.buckets));
+        // $any over the range: 38 − 3 non-activity − 1 bot − #16 (before) − #33 (at `to`) = 32, − 7 of P1
+        expect(a.lines[0]!.total).toBe(25);
+        expect(a.lines[1]!.total).toBe(7);
+        expect(await s.deletePerson(p, "nobody")).toEqual({ events: 0, identities: 0 });
+      });
+
+      test("exportEvents: oldest first, range, person, bots included", async (s) => {
+        const p = freshProject("exp");
+        const ids = await loadReportFixtures(s, p);
+        const all = await collect(s.exportEvents({ project: p }));
+        expect(all.length).toBe(38);
+        expect(all[0]!.id).toBe("fx016");
+        for (let i = 1; i < all.length; i++) {
+          const ok =
+            all[i - 1]!.timestamp < all[i]!.timestamp ||
+            (all[i - 1]!.timestamp === all[i]!.timestamp && all[i - 1]!.id < all[i]!.id);
+          expect(ok).toBe(true);
+        }
+        const week = await collect(
+          s.exportEvents({ project: p, from: "2026-03-16T00:00:00Z", to: "2026-03-23T00:00:00Z" }),
+        );
+        expect(week.map((e) => e.id)).toEqual([
+          "fx030",
+          "fx031",
+          "fx009",
+          "fx034",
+          "fx035",
+          "fx036",
+          "fx032",
+        ]);
+        const p2 = await collect(s.exportEvents({ project: p, personId: ids.u2! }));
+        expect(p2.map((e) => e.id)).toEqual([
+          "fx010",
+          "fx011",
+          "fx012",
+          "fx013",
+          "fx014",
+          "fx015",
+          "fx037",
+        ]);
+      });
+
+      test("deleteProject drops the project and nothing else", async (s) => {
+        const p = freshProject("dp");
+        const other = freshProject("dp");
+        await loadReportFixtures(s, p);
+        await loadReportFixtures(s, other);
+        await s.upsertGroup(p, "g", { seenAt: 1 });
+        await s.deleteProject(p);
+        expect((await collect(s.exportEvents({ project: p }))).length).toBe(0);
+        expect((await s.listPersons({ project: p })).items).toEqual([]);
+        expect((await s.listGroups({ project: p })).items).toEqual([]);
+        expect(await s.eventNames(p)).toEqual([]);
+        const t = await s.trends({
+          project: p,
+          from: "2026-03-02",
+          to: "2026-03-09",
+          interval: "week",
+          series: [{ event: "$any", math: "total" }],
+        });
+        expect(t.lines[0]!.total).toBe(0);
+        expect((await collect(s.exportEvents({ project: other }))).length).toBe(38);
+        expect((await s.listPersons({ project: other })).items.length).toBe(7);
+        // the project is usable again
+        expect((await s.insertEvents([reportFixtures.events(p)[0]!])).inserted).toEqual(["msg-1"]);
+      });
+    });
+
+    describe("reports (hand-computed fixtures)", () => {
+      for (const c of reportFixtures.trends) {
+        test(`trends: ${c.name}`, async (s) => {
+          const p = freshProject("tr");
+          await loadReportFixtures(s, p);
+          await loadReportFixtures(s, freshProject("noise"));
+          const r = await s.trends({ ...c.query, project: p });
+          expect(roundTrends(r.lines)).toEqual(roundTrends(c.expected));
+        });
+      }
+
+      test("trends: the rollup fast path agrees with the slow path", async (s) => {
+        const p = freshProject("roll");
+        await loadReportFixtures(s, p);
+        const base = { project: p, from: "2026-03-02", to: "2026-03-23" };
+        const where = [
+          { field: "type", filter: { kind: "enum" as const, operator: "isNotNull" as const } },
+        ];
+        for (const interval of ["day", "week"] as const) {
+          const series = ["$any", "Signed Up", "$page", "Nope"].map((event) => ({
+            event,
+            math: "total" as const,
+          }));
+          const fast = await s.trends({ ...base, interval, series });
+          const slow = await s.trends({
+            ...base,
+            interval,
+            series: series.map((x) => ({ ...x, where })),
+          });
+          expect(fast.lines).toEqual(slow.lines);
+          if (s.capabilities.rollups) expect(fast.fromRollups).toBe(true);
+          expect(slow.fromRollups ?? false).toBe(false);
+        }
+        // a range that is not day-aligned cannot use rollups
+        const partial = await s.trends({
+          project: p,
+          from: "2026-03-02T09:07:00Z",
+          to: "2026-03-03T00:00:00Z",
+          interval: "day",
+          series: [{ event: "$any", math: "total" }],
+        });
+        expect(partial.lines[0]!.total).toBe(3); // #3 09:10, #4 09:30, #5 10:00 (#1 at 09:00 is before)
+      });
+
+      for (const c of reportFixtures.funnels) {
+        test(`funnel: ${c.name}`, async (s) => {
+          const p = freshProject("fn");
+          await loadReportFixtures(s, p);
+          await loadReportFixtures(s, freshProject("noise"));
+          const r = await s.funnel({ ...c.query, project: p });
+          expect(roundFunnel(r.overall)).toEqual(roundFunnel(c.expected.overall));
+          expect(r.breakdown?.map(roundFunnel)).toEqual(c.expected.breakdown?.map(roundFunnel));
+        });
+      }
+
+      for (const c of reportFixtures.retention) {
+        test(`retention: ${c.name}`, async (s) => {
+          const p = freshProject("rt");
+          await loadReportFixtures(s, p);
+          await loadReportFixtures(s, freshProject("noise"));
+          expect(await s.retention({ ...c.query, project: p })).toEqual(c.expected);
+        });
+      }
+
+      test("limits are ReportLimitErrors, malformed queries ValidationErrors", async (s) => {
+        const p = freshProject("lim");
+        const range = { project: p, from: "2026-01-01", to: "2026-01-08" };
+        const series = { event: "$any", math: "total" as const };
+        expect(
+          await errorName(() =>
+            s.trends({ ...range, to: "2028-01-01", interval: "day", series: [series] }),
+          ),
+        ).toBe("ReportLimitError");
+        expect(
+          await errorName(() =>
+            s.trends({ ...range, interval: "day", series: Array(6).fill(series) }),
+          ),
+        ).toBe("ReportLimitError");
+        expect(await errorName(() => s.trends({ ...range, interval: "day", series: [] }))).toBe(
+          "ValidationError",
+        );
+        expect(
+          await errorName(() =>
+            s.trends({ ...range, interval: "hour" as "day", series: [series] }),
+          ),
+        ).toBe("ValidationError");
+        expect(
+          await errorName(() =>
+            s.trends({
+              ...range,
+              from: "2026-01-08",
+              to: "2026-01-01",
+              interval: "day",
+              series: [series],
+            }),
+          ),
+        ).toBe("ValidationError");
+        expect(
+          await errorName(() =>
+            s.trends({
+              ...range,
+              interval: "day",
+              series: [{ event: "A", math: "sum", property: "country" }],
+            }),
+          ),
+        ).toBe("ValidationError");
+        const steps = Array.from({ length: s.capabilities.maxFunnelSteps + 1 }, () => ({
+          event: "A",
+        }));
+        expect(await errorName(() => s.funnel({ ...range, steps }))).toBe("ReportLimitError");
+        expect(await errorName(() => s.funnel({ ...range, steps: [{ event: "A" }] }))).toBe(
+          "ValidationError",
+        );
+        expect(
+          await errorName(() =>
+            s.funnel({
+              ...range,
+              steps: [{ event: "A" }, { event: "B" }],
+              windowMs: 91 * 86_400_000,
+            }),
+          ),
+        ).toBe("ReportLimitError");
+        expect(
+          await errorName(() => s.retention({ ...range, interval: "week", periods: 27 })),
+        ).toBe("ReportLimitError");
+        expect(
+          await errorName(() =>
+            s.trends({
+              ...range,
+              interval: "day",
+              series: [series],
+              where: [{ field: "properties.x", filter: { kind: "date", operator: "isNull" } }],
+            }),
+          ),
+        ).toBe("ValidationError");
+      });
+
+      test("empty project: zero-filled buckets, empty funnel and cohorts", async (s) => {
+        const p = freshProject("empty");
+        const t = await s.trends({
+          project: p,
+          from: "2026-01-05",
+          to: "2026-01-08",
+          interval: "day",
+          series: [{ event: "$any", math: "uniques" }],
+          breakdown: { field: "country" },
+        });
+        expect(t.lines).toEqual([]);
+        const f = await s.funnel({
+          project: p,
+          from: "2026-01-05",
+          to: "2026-01-08",
+          steps: [{ event: "A" }, { event: "B" }],
+        });
+        expect(
+          f.overall.steps.map((x) => [
+            x.count,
+            x.conversion,
+            x.stepConversion,
+            x.avgSecondsFromPrevious,
+          ]),
+        ).toEqual([
+          [0, 0, 1, null],
+          [0, 0, 0, null],
+        ]);
+        const r = await s.retention({
+          project: p,
+          from: "2026-01-05",
+          to: "2026-01-07",
+          interval: "day",
+          periods: 2,
+        });
+        expect(r.cohorts).toEqual([
+          { at: "2026-01-05T00:00:00.000Z", size: 0, counts: [0, 0] },
+          { at: "2026-01-06T00:00:00.000Z", size: 0, counts: [0, 0] },
+        ]);
+        const plain = await s.trends({
+          project: p,
+          from: "2026-01-05T12:00:00Z",
+          to: "2026-01-06T12:00:00Z",
+          interval: "day",
+          series: [{ event: "$any", math: "sum", property: "properties.v" }],
+        });
+        expect(plain.lines).toEqual([
+          {
+            series: 0,
+            label: "$any",
+            buckets: [
+              { at: "2026-01-05T00:00:00.000Z", value: 0 },
+              { at: "2026-01-06T00:00:00.000Z", value: 0 },
+            ],
+            total: 0,
+          },
+        ]);
+      });
+    });
+  });
+}
