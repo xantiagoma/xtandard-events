@@ -1,4 +1,5 @@
 import { createEvents, type EventsOptions } from "../src/engine.ts";
+import type { AnyEvents } from "../src/server/ingest.ts";
 import { createFetchHandler, type EventsPanelOptions } from "../src/server/create-fetch-handler.ts";
 import { createMemoryEventStore, type MemoryEventStoreOptions } from "../src/store/memory.ts";
 import { createMemoryStorage } from "../src/storage/memory.ts";
@@ -13,9 +14,10 @@ export const OTHER_KEY = "wk_other_static";
 
 /** An engine with two static projects (`app`, `other`), memory storage and a fixed clock. */
 export function setupEngine(
-  extra: Partial<EventsOptions> = {},
+  // oxlint-disable-next-line no-explicit-any -- tests mix catalog and catalog-free engines
+  extra: Partial<EventsOptions<any>> = {},
   store: MemoryEventStoreOptions = {},
-) {
+): AnyEvents {
   return createEvents({
     store: createMemoryEventStore(store),
     storage: createMemoryStorage(),
@@ -31,7 +33,8 @@ export function setupEngine(
 /** The handler over {@link setupEngine} (no UI dir). */
 export function setup(
   options: Partial<EventsPanelOptions> = {},
-  engine: Partial<EventsOptions> = {},
+  // oxlint-disable-next-line no-explicit-any -- see setupEngine
+  engine: Partial<EventsOptions<any>> = {},
   store: MemoryEventStoreOptions = {},
 ) {
   const events = options.events ?? setupEngine(engine, store);
@@ -62,7 +65,7 @@ export const body = async <T = Record<string, unknown>>(r: Response): Promise<T>
   (await r.json()) as T;
 
 /** A small dataset: two users in `acme`, one in `globex`, an anonymous visitor. */
-export async function seed(events: ReturnType<typeof setupEngine>): Promise<void> {
+export async function seed(events: AnyEvents): Promise<void> {
   const t = (h: number) => new Date(NOW - DAY + h * 3_600_000).toISOString();
   await events.ingest(
     [

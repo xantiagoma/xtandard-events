@@ -71,7 +71,7 @@ describe("viewer tokens", () => {
   test("project scope: only its project, only its actions, host provider bypassed", async () => {
     const { handler } = await panel({
       auth: basicAuth({ users: [] }),
-      authorization: { authorize: () => false },
+      authorization: { authorize: async () => false },
     });
     const token = await createViewerToken(SECRET, { project: "app" });
     const h = bearer(token);
