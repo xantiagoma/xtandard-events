@@ -1,0 +1,104 @@
+# Identity
+
+Segment traffic carries an `anonymousId` before sign-up and a `userId` after; `identify` ties them,
+`alias` ties two ids explicitly, `group` ties a user to an account. Reports count **people** and
+**accounts**, not ids (ADR 0004).
+
+## The model
+
+- **Events never change.** Each stored event keeps `distinctId = userId ?? anonymousId` (alias:
+  `userId`) plus both raw ids.
+- **`identities(project, distinctId) → personId`** is the merge table. Reports resolve every event
+  through it at query time, so a merge shows up in every past report at once, and a merge costs
+  O(identities of the person), never O(events).
+- **Persons** carry `traits`, `identified`, `firstSeen`, `lastSeen` and their accounts.
+- **Groups are accounts** (`traits`, `firstSeen`, `lastSeen`, members).
+
+The engine owns the rules below (`src/identity.ts`); event stores only provide the primitives
+(`ensurePerson`, `linkIdentity`, `mergePersons`, `updatePerson`, `upsertGroup`, `addGroupMember`,
+`currentGroup`).
+
+## Merge rules
+
+For every stored event (kept bot events are skipped):
+
+| The message carries                           | What happens                                                               |
+| --------------------------------------------- | -------------------------------------------------------------------------- |
+| one id D                                      | first sight of D creates a person; later events reuse it                   |
+| `anonymousId` A and `userId` U, neither known | one person for both                                                        |
+| only U known                                  | A is linked to U's person                                                  |
+| only A known, A's person anonymous            | U is linked to A's person, which becomes identified                        |
+| only A known, A's person already identified   | U gets its own person; A stays where it is (a shared device)               |
+| both known, same person                       | nothing                                                                    |
+| both known, A's person **anonymous**          | A's person **merges into** U's (`person.merge`, reason `"identify"`)       |
+| both known, **both identified**               | nothing; `person.merge_refused` (reason `"identified"`)                    |
+| `alias(previousId P, userId U)`               | as above, but two known persons **always** merge (P's into U's), `"alias"` |
+
+Any message with both ids applies these rules, not only `identify`. Two identified users are never
+merged implicitly (PostHog's rule); `alias` is the explicit way to do it.
+
+A merge re-points every identity and account membership of the merged person, merges traits (the
+surviving person's win), widens `firstSeen` / `lastSeen`, ORs `identified`, then deletes the merged
+person. Merges are idempotent.
+
+## Traits
+
+- `identify` traits are `$set` on the person; so are `context.traits` on any message (identify's
+  win on conflicts).
+- `traits.$set` (an object) is `$set` too; `traits.$set_once` only fills keys the person lacks.
+- `group` traits are `$set` on the **account**, not the person.
+- On merge the surviving person's traits win.
+
+## Seen range and `identified`
+
+Every event widens its person's `firstSeen` / `lastSeen` to the event `timestamp` (retention
+cohorts read `firstSeen`). A message with a `userId` marks the person `identified`.
+
+## Accounts
+
+`group({ userId, groupId, traits })` upserts the account and adds the person as a member (the
+membership's seen range widens with each `group` call). Each event's `groupId` column is:
+
+1. `context.groupId`, when the message has one;
+2. else, for a `group` call, the call's `groupId`;
+3. else the person's **most recent** account at ingest time (denormalized on the row, like
+   PostHog's `$group_0`), or `null`.
+
+Activity events (track / page / screen) widen their account's `lastSeen`. Account timelines and
+`unit: "group"` reports read the `groupId` column.
+
+## Hooks
+
+| Hook                   | Phase          | Fields                                                    |
+| ---------------------- | -------------- | --------------------------------------------------------- |
+| `person.merge`         | before / after | `project`, `from`, `into`, `reason`, `distinctIds`        |
+| `person.merge_refused` | after          | same, `reason: "identified" \| "denied"`                  |
+| `person.delete`        | before / after | `project`, `personId`, `actor`; after: `result`           |
+| `person.export`        | before / after | `project`, `personId`, `actor`; after: `person`, `events` |
+
+A `before("person.merge")` hook that throws does **not** fail the ingest batch: the merge is
+skipped and reported as `person.merge_refused` with `reason: "denied"`.
+
+## Data rights (GDPR)
+
+```ts
+const dump = await events.persons.export("web", personId, { actor });
+// { exportedAt, person (with distinctIds and groups), groups: Group[], events: StoredEvent[] }
+
+const { events: erased, identities } = await events.persons.delete("web", personId, { actor });
+```
+
+`delete` removes the person's events (every distinct id mapped to it), identities, memberships and
+person row, and decrements the rollups. Both throw `NotFoundError` for an unknown person and emit
+hooks (the audit bridge records them). Look a person up by any of its ids with
+`events.persons.byDistinctId(project, id)`.
+
+## Concurrency
+
+Within one process, identity steps are serialized **per project** with a small async mutex, so
+concurrent batches can't race a merge. Across processes, `ensurePerson` is an insert-if-absent on
+the `(project, distinctId)` key and merges are idempotent re-points; last writer wins on traits.
+
+Identity runs before the events are inserted (each event's `groupId` depends on it), so a retried
+batch re-applies identity for its duplicates; every step is idempotent (same links, same traits,
+same seen range).
