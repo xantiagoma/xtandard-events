@@ -1,0 +1,101 @@
+name: Release
+
+# Publishes to npm when a version tag is pushed (e.g. v0.1.0).
+#
+# Release flow (manual, proven in the flags repo): bump version with `npm pkg
+# set version=X`, prepend the CHANGELOG entry, commit `chore(release): vX`,
+# tag `vX`, push main FIRST and the tag second — the tag push triggers this
+# workflow.
+#
+# The kit's reusable release-prepare.yml checks the tag against package.json,
+# runs the gate, builds, runs publint, packs the tarball and extracts the notes.
+# Publishing stays in this file: npm trusted publishing validates the calling
+# workflow, so the `publish` job below runs `npm publish` on the prepared
+# tarball.
+#
+# Auth is npm trusted publishing (OIDC) — no NPM_TOKEN secret. The trust is
+# configured on npmjs.com for this repo + this workflow file
+# (`npm trust github @xtandard/events --repo xantiagoma/xtandard-events --file release.yml`),
+# and needs npm >= 11.5.1 (Node 24 ships it).
+#
+# Re-publish an existing tag (e.g. after a failed publish): run this workflow
+# manually with `tag` set — `gh workflow run release.yml -f tag=v0.1.3`.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish (e.g. v0.1.3)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    uses: xantiagoma/xtandard-kit/.github/workflows/release-prepare.yml@v0.1
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      bun-version: "1.4.4" # bun.lock is the Bun 1.4 (v2) format
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub Release
+      id-token: write # npm provenance
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      TARBALL: ${{ needs.prepare.outputs.tarball }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: pack
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: .
+
+      # Skips a version already on npm (the hand-published v0.1.0, or a re-run), so the
+      # tag still gets its GitHub Release.
+      - name: Publish to npm (with provenance)
+        run: |
+          VERSION="${TAG#v}"
+          if npm view "@xtandard/events@${VERSION}" version >/dev/null 2>&1; then
+            echo "@xtandard/events@${VERSION} is already on npm; skipping publish."
+          elif ! npm publish "./pack/${TARBALL}" --provenance --access public 2>publish.err; then
+            cat publish.err
+            # A version published moments ago can still 404 on `npm view` while npm processes it;
+            # the registry then answers 409 ("previously published" / "previously staged").
+            if grep -qE "E409|previously (published|staged)|cannot publish over" publish.err; then
+              echo "@xtandard/events@${VERSION} is already on npm (409); skipping publish."
+            else
+              exit 1
+            fi
+          fi
+
+      # Turn the pushed tag into a GitHub Release (shown on /releases), with the
+      # tag's CHANGELOG.md section and a compare link (from release-prepare).
+      - name: Create or publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} exists — publishing it."
+            gh release edit "${TAG}" --draft=false --latest --notes-file notes.md
+          else
+            gh release create "${TAG}" --title "${TAG}" --notes-file notes.md --verify-tag --latest
+          fi
