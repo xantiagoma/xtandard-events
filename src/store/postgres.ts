@@ -21,7 +21,7 @@ import {
 import type { EventStoreCapabilities } from "./contract.ts";
 import type { DrizzleEventStore } from "./drizzle-types.ts";
 import { pgDialect } from "./sql/dialect.ts";
-import { pgExecutor, type PgLikeDatabase } from "./sql/exec.ts";
+import { pgExecutor, pgProjectLock, type PgLikeDatabase } from "./sql/exec.ts";
 import { DEFAULT_TABLE_PREFIX, tableNames } from "./sql/schema.ts";
 import { createSqlEventStore } from "./sql/store.ts";
 
@@ -178,6 +178,7 @@ export function createPostgresEventStore(options: PostgresEventStoreOptions): Dr
     exec: pgExecutor(options.db as PgLikeDatabase),
     dialect: pgDialect,
     tables,
+    projectLock: pgProjectLock(tables.events),
     capabilities: options.capabilities,
     generateId: options.generateId,
     now: options.now,

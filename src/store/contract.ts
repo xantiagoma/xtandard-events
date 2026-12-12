@@ -62,6 +62,17 @@ export interface EventStoreCapabilities {
   cohorts?: boolean;
   /** `paths()` (ADR 0016). Default `false`. */
   paths?: boolean;
+  /**
+   * The store implements `withProjectLock()`: identity steps and inserts of one project are
+   * serialized across processes, in one transaction (ADR 0015). Without it, only writers in one
+   * process are serialized (the engine's in-process mutex). Default `false`.
+   */
+  identityLocks?: boolean;
+  /**
+   * `withProjectLock()` runs in one transaction: its writes commit or roll back together (the
+   * SQL stores). `false` for a lock without rollback (MongoDB's lease). Default `false`.
+   */
+  transactions?: boolean;
 }
 
 /** The 0.1 defaults every bundled store reports (stores may lower them). */
@@ -82,6 +93,8 @@ export const DEFAULT_CAPABILITIES: EventStoreCapabilities = {
   unorderedFunnels: false,
   cohorts: false,
   paths: false,
+  identityLocks: false,
+  transactions: false,
 };
 
 // ─── Shared query pieces ────────────────────────────────────────────────────────────────────
@@ -584,6 +597,40 @@ export interface DeletePersonResult {
   identities: number;
 }
 
+/** Options for `reconcilePersons()`. */
+export interface ReconcileOptions {
+  /**
+   * Persons created less than this long ago are never treated as empty: a writer in another
+   * process may be between creating a person and claiming its distinct id. Default 60 000 ms.
+   */
+  graceMs?: number;
+}
+
+/** Result of `rebuildRollups()`. */
+export interface RebuildRollupsResult {
+  /** `(day, event)` rollup rows the recount produced. */
+  rows: number;
+  /** Rows that were wrong (added, corrected or removed). */
+  fixed: number;
+}
+
+/** Result of `reconcilePersons()` (counts of repaired rows). */
+export interface ReconcileResult {
+  /** Persons with no identity left (lost a creation race, or emptied by a racing re-point): deleted. */
+  emptyPersons: number;
+  /**
+   * Identities whose person row is missing (a link raced a merge or an erase): re-pointed to the
+   * person the missing one was merged into, or given a new person row.
+   */
+  danglingIdentities: number;
+  /**
+   * Non-bot events whose distinct id maps to no person: counted, not changed. An erase racing an
+   * insert in another process leaves these; so do events written by `insertEvents` /
+   * `importParquet` without identity steps, so they are reported for review, never deleted.
+   */
+  unresolvedEvents: number;
+}
+
 // ─── The port ───────────────────────────────────────────────────────────────────────────────
 
 /** The event-store port. Every method is scoped to one project. */
@@ -681,6 +728,33 @@ export interface EventStore {
   importParquet?(path: string, options?: ParquetImportOptions): Promise<ParquetImportResult>;
   /** Drop everything of a project. */
   deleteProject(project: string): Promise<void>;
+
+  // multi-writer (ADR 0015)
+  /**
+   * Run `fn` holding the project's write lock, exclusive across processes: `fn` receives a view
+   * of this store to do its work through. On transactional stores (the SQL ones) the view is
+   * bound to one transaction, and every write made through it commits (or rolls back, when `fn`
+   * throws) together; MongoDB holds a lease (mutual exclusion, no rollback). Writers of other
+   * projects are not blocked. Present when `capabilities.identityLocks` is true.
+   *
+   * Use only the view inside `fn`: on a single-connection database a call on the outer store
+   * waits for the transaction that `fn` is running in. The engine wraps each ingest batch's
+   * identity steps + insert, and every `persons.delete` / `projects.delete`, in it.
+   */
+  withProjectLock?<T>(project: string, fn: (store: EventStore) => Promise<T>): Promise<T>;
+  /**
+   * Idempotent identity repair for stores where writers in different processes can race
+   * (ClickHouse) or a crash can leave a half-done step (MongoDB): deletes persons left without
+   * identities, re-points or re-creates persons for identities whose person is missing, and
+   * counts events that resolve to no person. Safe to run on a schedule while ingesting.
+   */
+  reconcilePersons?(project: string, options?: ReconcileOptions): Promise<ReconcileResult>;
+  /**
+   * Recount the project's daily rollups from its events and fix the rows that differ, for stores
+   * whose rollups are not updated in the insert's transaction (a crash between the two leaves
+   * them stale). Present when `capabilities.rollups` is true on such stores.
+   */
+  rebuildRollups?(project: string): Promise<RebuildRollupsResult>;
   close?(): Promise<void>;
 }
 

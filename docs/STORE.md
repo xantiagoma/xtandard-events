@@ -36,15 +36,44 @@ interface EventStore {
   deletePerson(project, personId); exportEvents(query); deleteProject(project);
   // optional, when capabilities.parquet
   exportParquet?(query): Promise<{ rows; path }>; importParquet?(path, options?): Promise<{ inserted; duplicates }>;
+  // optional, multi-writer (ADR 0015)
+  withProjectLock?(project, fn: (view: EventStore) => Promise<T>): Promise<T>; // when identityLocks
+  reconcilePersons?(project, { graceMs }?): Promise<{ emptyPersons; danglingIdentities; unresolvedEvents }>;
+  rebuildRollups?(project): Promise<{ rows; fixed }>;
 }
 ```
 
 `capabilities` says what a store can do (`rollups`, `trends`, `funnels`, `retention`, `timelines`,
 `exactUniques`, `sql`, `maxFunnelSteps`, `maxRangeDays`, and from 0.2 `parquet`, `identity`,
-`timeZones`, `sampled`); the engine, the API and the UI adapt to it. Every bundled store reports the 0.1 defaults (`DEFAULT_CAPABILITIES`): 6 funnel steps, 366-day
+`timeZones`, `sampled`, then `identityLocks`, `transactions` (ADR 0015)); the engine, the API and the UI
+adapt to it. Every bundled store reports the 0.1 defaults (`DEFAULT_CAPABILITIES`): 6 funnel steps, 366-day
 ranges, plus `timeZones: true` (the default stays `false`, so a third-party store that spreads
 `DEFAULT_CAPABILITIES` must opt in). Pass `capabilities: { … }` to any factory to lower a limit or
 turn rollups off.
+
+### Several writers (ADR 0015)
+
+`identityLocks` means the store has `withProjectLock(project, fn)`: `fn` holds the project's write
+lock **across processes** and works through the view it receives (bound to one transaction when
+`transactions` is true). The engine runs each ingest batch's identity steps + insert, every
+`persons.delete` / `projects.delete` and the maintenance calls in it, so several app servers can
+ingest into one project. Without it, only writers in one process are serialized.
+
+| Store               | `identityLocks` | `transactions` | How                                                                          | `reconcilePersons` | `rebuildRollups` |
+| ------------------- | --------------- | -------------- | ---------------------------------------------------------------------------- | ------------------ | ---------------- |
+| memory              | —               | —              | one process by nature                                                        | —                  | —                |
+| Postgres, Timescale | ✓               | ✓              | `pg_advisory_xact_lock(hashtextextended('<events table>:<project>', 0))`     | —                  | —                |
+| MySQL, MariaDB      | ✓               | ✓              | row lock on the project's row in `<prefix>locks` (`migrate()` creates it)    | —                  | —                |
+| SQLite              | ✓               | ✓              | the transaction's `BEGIN IMMEDIATE` + `busyTimeoutMs` (default 5000)         | —                  | —                |
+| MongoDB             | ✓               | —              | lease document in `<prefix>locks` (`lockLeaseMs` 30 s, `lockTimeoutMs` 60 s) | ✓                  | ✓                |
+| DuckDB              | —               | —              | one read-write process per file (DuckDB's rule)                              | —                  | —                |
+| ClickHouse          | —               | —              | none: run one writer per project, or reconcile on a schedule                 | ✓                  | ✓                |
+
+`reconcilePersons` and `rebuildRollups` are exposed as `events.maintenance.*` and as
+`xtandard-events maintenance reconcile|rebuild-rollups --project <id>`; on a store without them the
+engine throws `UnsupportedError` (the SQL stores keep identity and rollups in the insert's
+transaction, so there is nothing to repair). `test/multiwriter-harness.ts` runs 4 Bun processes
+against one project and checks the invariants; reuse it for a new store.
 
 ### Report semantics, in one place
 
@@ -132,7 +161,10 @@ await store.migrate();
 ```
 
 - Sync drivers (bun:sqlite, better-sqlite3) and async ones (libsql / Turso) both work. Writes are
-  serialized in-process (SQLite has one writer anyway).
+  serialized in-process, and across processes sharing the file by SQLite's own write lock: every
+  transaction starts with `BEGIN IMMEDIATE`, and the store sets `PRAGMA busy_timeout` to
+  `busyTimeoutMs` (default 5000) when the connection has none, so a second process waits instead
+  of failing with `SQLITE_BUSY`. Use WAL (`PRAGMA journal_mode = WAL`) so readers don't block.
 - **libsql `:memory:` doesn't work for writes:** a libsql transaction takes the client's connection
   and the next one opens a fresh, empty in-memory database. Use a file or a remote database.
 - Needs SQLite 3.38+ (the JSON `->` operator); every current driver bundles a newer one.
@@ -160,7 +192,9 @@ await store.migrate(); // CREATE TABLE IF NOT EXISTS, indexes inline — idempot
   InnoDB with the default `DYNAMIC` row format. Tested on `mysql:8` and `mariadb:11`; `mysql2` is
   an optional peer.
 - **Pass a pool.** Transactions take a pooled connection; on a single connection the store
-  serializes its own transactions in-process. They run at `READ COMMITTED` (what the shared SQL
+  serializes its own transactions in-process. Identity transactions of one project are serialized
+  across processes by a row lock on the project's row in `<prefix>locks` (`migrate()` creates the
+  table; `eventsMysqlSchema()` exports it as `locks`). They run at `READ COMMITTED` (what the shared SQL
   assumes, as on Postgres) and are retried when InnoDB picks them as a deadlock victim. With
   statement-based binary logging (`binlog_format=STATEMENT`) InnoDB refuses writes at
   `READ COMMITTED`: use `ROW` or `MIXED` (the defaults).
@@ -375,10 +409,18 @@ ClickHouse has neither transactions nor unique constraints, so:
 - **Identity primitives** read the latest row version, then insert the next one (or a tombstone).
 - Both are serialized **per project inside one process** (an async mutex), which is what makes
   concurrent `ensurePerson` calls agree on one person and a retried batch a no-op.
-- **Multi-writer caveat.** Two processes writing the same project can race: both may insert the
-  same `messageId` (a duplicate event), or create two persons for one new distinct id. Run one
-  writer per project (one ingest worker, or route by project), or accept rare duplicates. Reads
-  don't dedupe events.
+- **Multi-writer caveat** (`identityLocks: false`, ADR 0015). Two processes writing the same
+  project can race: both may insert the same `messageId` (a duplicate event), a link can race a
+  merge (an identity pointing at a merged-away person), an erase can race an insert (an event
+  left without a person). Run one writer per project (one ingest worker, or route by project), or
+  run `reconcilePersons(project)` (`events.maintenance.reconcilePersons`, CLI `maintenance
+reconcile`) on a schedule: it follows the `$merged_into` breadcrumb merge tombstones carry to
+  re-point dangling identities (or re-creates the person), removes persons without identities
+  older than `graceMs` (60 s) and counts events no person maps to. `ensurePerson` re-reads after
+  claiming an id and hands its person over when another process won. Reads don't dedupe events.
+- **Rollups** are inserted after the events (no transaction): a crash between the two leaves the
+  trends fast path behind; `rebuildRollups(project)` (CLI `maintenance rebuild-rollups`) recounts
+  and inserts correction rows.
 - **GDPR erase and `deleteProject`** are lightweight `DELETE`s (`mutations_sync = 2`, so they
   finish before the call returns) of every row version; `deletePerson` also writes negative rollup
   deltas. Deleted rows disappear from queries at once and from disk on the next merge.
@@ -490,6 +532,14 @@ atomic operation, in an order that keeps the data consistent:
 - **`updatePerson` / `upsertGroup`** are single pipeline updates (`$mergeObjects`, `$min`,
   `$max`), so concurrent trait updates don't lose keys. `mergePersons` and `deletePerson` are a
   few statements each; re-running one after a crash completes it.
+- **Several writers** (ADR 0015): `identityLocks` is a lease document per project in
+  `<prefix>locks` (`{ _id: project, owner, expiresAt }`, expiry on the server's clock). A writer
+  takes it over once lapsed or inserts it; the holder renews it every third of `lockLeaseMs`
+  (default 30 s) and deletes it when done; others retry with backoff up to `lockTimeoutMs`
+  (default 60 s). It is mutual exclusion, not a transaction (`transactions: false`): a crash
+  mid-batch can still leave a stale rollup or a person without identity — `rebuildRollups` and
+  `reconcilePersons` repair both. A holder stalled longer than the lease loses it (a warning is
+  logged; run the repairs).
 
 ### MongoDB query access
 
@@ -686,5 +736,6 @@ runEventStoreConformance({ describe, test, expect }, async () => myStore, { name
 - **MySQL / MariaDB** compare text by code point through a binary collation (PAD SPACE by
   default, see above) and fold case with `LOWER()` for `ilike` and search, like Postgres.
 - **Concurrency.** `ensurePerson` is insert-if-absent on the identities key, so concurrent first
-  sightings agree on one person. Trait updates are read-modify-write: across processes the last
-  writer wins (ADR 0004).
+  sightings agree on one person. On stores with `identityLocks` the engine serializes a project's
+  identity work across processes (ADR 0015); on ClickHouse trait updates are read-modify-write and
+  the last writer wins (ADR 0004).

@@ -120,19 +120,34 @@ hooks (the audit bridge records them). Look a person up by any of its ids with
 
 ## Concurrency
 
-Within one process, identity steps and the insert of a batch's events are serialized **per
-project** with a small async mutex, together with merges, person erases and project deletes: a
-batch can't race a merge, and an erase can't slip between a batch's identity step and its insert
-(which would leave an event of the erased person behind).
+Identity steps and the insert of a batch's events are serialized **per project**, together with
+merges, person erases and project deletes: a batch can't race a merge, and an erase can't slip
+between a batch's identity step and its insert (which would leave an event of the erased person
+behind). Within one process a small async mutex does it; **across processes** the store's project
+lock does (`capabilities.identityLocks`, ADR 0015):
 
-**Run one ingest writer per project.** The lock is per process: two processes ingesting into the
-same project can interleave identity steps. The store keeps that safe but not exact —
-`ensurePerson` is an insert-if-absent on the `(project, distinctId)` key, merges are idempotent
-re-points, last writer wins on traits, and when a race re-points a person's last distinct id
-`linkIdentity` deletes the emptied person in the same transaction — but an erase in one process can
-still race an insert in another and leave that event behind. Route a project's ingest to a single
-instance (or a queue with one consumer) when you need exact GDPR erasure and merges; see
-[DEPLOYMENT.md](./DEPLOYMENT.md#before-production).
+| Store                 | Across processes                                                                 |
+| --------------------- | -------------------------------------------------------------------------------- |
+| Postgres, TimescaleDB | transaction-scoped advisory lock; the batch is one transaction                   |
+| MySQL, MariaDB        | a row lock on the project's row in `<prefix>locks`; the batch is one transaction |
+| SQLite                | the file's write lock (`BEGIN IMMEDIATE`, busy timeout); one transaction         |
+| MongoDB               | a lease document per project (mutual exclusion; no rollback)                     |
+| DuckDB                | one read-write process per file (DuckDB's own rule)                              |
+| ClickHouse            | none — run one writer per project, or repair with `reconcilePersons`             |
+
+So several app servers may ingest into one project on every store but ClickHouse. On ClickHouse
+two processes can interleave identity steps; the store keeps that safe but not exact (merges are
+idempotent re-points, last writer wins on traits, and `ensurePerson` re-reads after claiming an id)
+and an erase can still race an insert in another process. Route a ClickHouse project's ingest to
+a single instance, or run `events.maintenance.reconcilePersons(project)` (CLI:
+`xtandard-events maintenance reconcile --project <id>`) on a schedule: it re-points identities
+whose person was merged away (or re-creates the person), deletes persons left without identities
+(older than `graceMs`, 60 s) and counts events that resolve to no person. MongoDB has it too, for
+what a crash mid-batch leaves. See [DEPLOYMENT.md](./DEPLOYMENT.md#before-production).
+
+On the lock stores, `afterMerge` / `person.merge_refused` hooks of a batch run after its lock is
+released (and not when its transaction rolls back); `beforeMerge` runs inside, holding the lock:
+keep it short.
 
 Identity runs before the events are inserted (each event's `groupId` depends on it), so a retried
 batch re-applies identity for its duplicates; every step is idempotent (same links, same traits,
