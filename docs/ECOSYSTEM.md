@@ -77,6 +77,10 @@ const events = createEvents({ store, hooks: auditHooks(audit) });
 
 With a custom `actionPrefix`, use `eventsAuditActions(prefix)` instead (same specs, your prefix).
 
+`auditHooks` takes a typed `AuditCore<typeof actions>` or a buffered `createRecorder(core)` as is:
+`record()` may return a promise or nothing (the bridge awaits a thenable only), and the metadata is
+a plain JSON object.
+
 ## Webhooks — `bridges/webhooks`
 
 `webhooksHooks(webhooks, { application, … })` publishes through `@xtandard/webhooks` (anything with
