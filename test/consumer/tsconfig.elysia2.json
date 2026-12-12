@@ -1,0 +1,8 @@
+{
+  // `elysia` is Elysia 2 here, as for a consumer of `@xtandard/events/elysia2`.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": { "elysia": ["./node_modules/elysia-v2"] }
+  },
+  "include": ["src/elysia2.ts"]
+}
