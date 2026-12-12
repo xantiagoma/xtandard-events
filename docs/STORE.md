@@ -15,8 +15,17 @@ Events, identities, persons, accounts and daily rollups live behind one port, th
 | `@xtandard/events/store/clickhouse` | `createClickhouseEventStore({ url })` | ClickHouse over its HTTP interface (`fetch`, no driver), 23.3+ / Cloud (0.2) |
 | `@xtandard/events/store/mongodb`    | `createMongoEventStore({ db })`       | MongoDB 6.0+ on the `mongodb` driver; reports as aggregation pipelines (0.2) |
 
+Two more keep only events and lean on a **companion** store for identities
+([below](#companion-identity)):
+
+| Subpath                                   | Factory                                                       | Runs on                                                                                   |
+| ----------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `@xtandard/events/store/tinybird`         | `createTinybirdEventStore({ token, companion })`              | a Tinybird data source: Events API writes, Query API (ClickHouse SQL) reads; every report |
+| `@xtandard/events/store/analytics-engine` | `createAnalyticsEngineEventStore({ datasetName, companion })` | Workers Analytics Engine: binding writes, SQL API reads; sampled, trends + timelines only |
+
 All of them pass the same conformance suite, including report fixtures whose expected numbers were
-computed by hand.
+computed by hand; a store skips only the parts its capability flags say it can't do (funnels,
+retention, cross-batch dedupe, deletes on Analytics Engine).
 
 ## The port
 
@@ -59,15 +68,16 @@ lock **across processes** and works through the view it receives (bound to one t
 `persons.delete` / `projects.delete` and the maintenance calls in it, so several app servers can
 ingest into one project. Without it, only writers in one process are serialized.
 
-| Store               | `identityLocks` | `transactions` | How                                                                          | `reconcilePersons` | `rebuildRollups` |
-| ------------------- | --------------- | -------------- | ---------------------------------------------------------------------------- | ------------------ | ---------------- |
-| memory              | —               | —              | one process by nature                                                        | —                  | —                |
-| Postgres, Timescale | ✓               | ✓              | `pg_advisory_xact_lock(hashtextextended('<events table>:<project>', 0))`     | —                  | —                |
-| MySQL, MariaDB      | ✓               | ✓              | row lock on the project's row in `<prefix>locks` (`migrate()` creates it)    | —                  | —                |
-| SQLite              | ✓               | ✓              | the transaction's `BEGIN IMMEDIATE` + `busyTimeoutMs` (default 5000)         | —                  | —                |
-| MongoDB             | ✓               | —              | lease document in `<prefix>locks` (`lockLeaseMs` 30 s, `lockTimeoutMs` 60 s) | ✓                  | ✓                |
-| DuckDB              | —               | —              | one read-write process per file (DuckDB's rule)                              | —                  | —                |
-| ClickHouse          | —               | —              | none: run one writer per project, or reconcile on a schedule                 | ✓                  | ✓                |
+| Store                      | `identityLocks` | `transactions` | How                                                                          | `reconcilePersons` | `rebuildRollups` |
+| -------------------------- | --------------- | -------------- | ---------------------------------------------------------------------------- | ------------------ | ---------------- |
+| memory                     | —               | —              | one process by nature                                                        | —                  | —                |
+| Postgres, Timescale        | ✓               | ✓              | `pg_advisory_xact_lock(hashtextextended('<events table>:<project>', 0))`     | —                  | —                |
+| MySQL, MariaDB             | ✓               | ✓              | row lock on the project's row in `<prefix>locks` (`migrate()` creates it)    | —                  | —                |
+| SQLite                     | ✓               | ✓              | the transaction's `BEGIN IMMEDIATE` + `busyTimeoutMs` (default 5000)         | —                  | —                |
+| MongoDB                    | ✓               | —              | lease document in `<prefix>locks` (`lockLeaseMs` 30 s, `lockTimeoutMs` 60 s) | ✓                  | ✓                |
+| DuckDB                     | —               | —              | one read-write process per file (DuckDB's rule)                              | —                  | —                |
+| ClickHouse                 | —               | —              | none: run one writer per project, or reconcile on a schedule                 | ✓                  | ✓                |
+| Tinybird, Analytics Engine | the companion's | —              | the companion's `withProjectLock` (identity); event dedupe is per process    | —                  | —                |
 
 `reconcilePersons` and `rebuildRollups` are exposed as `events.maintenance.*` and as
 `xtandard-events maintenance reconcile|rebuild-rollups --project <id>`; on a store without them the
@@ -466,9 +476,9 @@ GROUP BY day, event HAVING n > 0 ORDER BY day, n DESC;
   chain rows and step events, newest first). `windowFunnel` is not used: it returns no step times
   (`avgSecondsFromPrevious`), no chosen first event (breakdowns) and has its own same-millisecond
   rules.
-- The ClickHouse-SQL builder (`src/store/clickhouse/sql.ts`) is shared with the ClickHouse-dialect
-  stores to come (Tinybird, Analytics Engine): it renders with bound parameters or escaped
-  literals, and both give identical reports (tested live).
+- The ClickHouse-SQL builder (`src/store/clickhouse/sql.ts`) is shared with the Tinybird store:
+  it renders with bound parameters (ClickHouse) or escaped literals (Tinybird's Query API), and
+  both give identical reports (tested live).
 
 ### ClickHouse limits
 
@@ -617,6 +627,161 @@ db.xtandard_events_daily_rollups.find({ project: "default", count: { $gt: 0 } })
   report runs well under a second on `mongo:7` (funnel ~0.6 s, trends ~0.7 s, retention ~0.5 s).
 - Collations: the store relies on the default binary (simple) collation; don't give its
   collections a case-insensitive default collation.
+
+## Companion identity
+
+Tinybird and Analytics Engine are built for appending and scanning events, not for the small,
+mutable, read-your-writes tables identity needs (the merge table, persons, accounts). Stores with
+`capabilities.identity: "companion"` take a `companion: EventStore` (any store with native
+identity: memory for a test, SQLite on D1, Postgres) and split the work
+(`src/store/companion.ts`, `createCompanionEventStore(backend, { companion })` if you write one):
+
+- **The companion** answers every identity primitive (`resolve`, `ensurePerson`, `linkIdentity`,
+  `mergePersons`, persons and groups lists) and lends its `withProjectLock` (so a Postgres or
+  SQLite companion makes `identityLocks: true`; `transactions` is always `false`: the events live
+  elsewhere). `deletePerson` / `deleteProject` delete the backend's events first, then the
+  companion's rows.
+- **The backend** keeps events and runs reports. A report first reads the distinct ids it touches
+  (`SELECT DISTINCT distinct_id` with the report's filters), resolves them through the companion
+  (`resolve`, one call per id — batch-friendly companions make this cheap), then runs with the
+  map. A person counts as the smallest of its distinct ids, so only **aliases** (the other ids of
+  multi-id persons) travel with the query: on Tinybird they are inlined as a literal array joined
+  to the events; on Analytics Engine they map rows in TypeScript.
+- **The cost is bounded**: at most `maxDistinctIds` (default 10 000) ids per report, else a
+  `ReportLimitError` (HTTP 413) asking for a narrower range or filter. Totals need no ids at all;
+  retention's default cohort also loads the persons' `firstSeen` (`getPerson`, 16 at a time).
+- A person filter on `events()` / `exportEvents()` becomes the person's distinct ids
+  (`getPerson`), pushed to the backend as `distinct_id IN (…)`.
+
+## Tinybird
+
+```ts
+import { createTinybirdEventStore, tinybirdDatasource } from "@xtandard/events/store/tinybird";
+import { createPostgresEventStore } from "@xtandard/events/store/postgres";
+
+// once: write the data source file into your Tinybird project and `tb deploy`
+await Bun.write("datasources/xtandard_events.datasource", tinybirdDatasource());
+
+const store = createTinybirdEventStore({
+  token: process.env.TINYBIRD_TOKEN!, // can append to, read and delete from the data source
+  host: "https://api.us-east.aws.tinybird.co", // your region; default https://api.tinybird.co
+  datasource: "xtandard_events", // default
+  companion: createPostgresEventStore({ db }),
+});
+await store.migrate(); // checks the data source exists (Classic workspaces: creates it)
+```
+
+- **Setup.** Tinybird Forward workspaces (and `tinybird-local`) create data sources only through
+  deployments: `tinybirdDatasource({ ttl? })` returns the `.datasource` file (the ClickHouse store's
+  events columns, `MergeTree`, sorting key `project, event, timestamp, id`); add it to your project
+  and `tb deploy`. `migrate()` then only checks it exists, and says so when it doesn't. On Classic
+  workspaces `migrate()` creates it through the Data Sources API.
+- **No driver.** `fetch` only (pass `fetch` to inject one). `store.client` is the HTTP client:
+  `sql(statement)` (the Query API), `append`, `deleteWhere`.
+- **Capabilities.** trends, funnels, retention, timelines, `exactUniques`, time zones; no rollups
+  (Tinybird scans are the fast path), no Parquet. Full conformance on `tinybirdco/tinybird-local`.
+- **Writes.** The Events API, NDJSON in 8 MB chunks, with `wait=true` (default): the call returns
+  once rows are readable, which dedupe and read-your-writes need. Quarantined rows are an error
+  (look at `<datasource>_quarantine`).
+- **Dedupe by `message_id`**: a read-before-insert per batch (`has([…], message_id)`, 1 000 ids per
+  query), serialized per project inside one process — the ClickHouse store's approach. Two
+  processes ingesting one project at once can both insert a retried message; route a project to
+  one ingest worker, or keep that risk (reports count the duplicate).
+- **Deletes.** GDPR erase and `deleteProject` run the Data Source delete API (a job, polled until
+  done) with `project = … AND has([…ids], distinct_id)`.
+- **Reads.** Reports are the ClickHouse store's SQL (`chTrends` / `chFunnel` / `chRetention`), with
+  values inlined as escaped literals (the Query API has no bound parameters) and the identity map
+  as `arrayJoin(CAST([…], 'Array(Tuple(String, Nullable(String)))'))`. Query size grows about 40
+  bytes per alias (≈ 400 KB at the 10 000-id default, under `tinybird-local`'s 768 KB
+  `max_query_size`); lower `maxDistinctIds` if your workspace's limit is smaller.
+
+### Tinybird SQL access
+
+The data source is ClickHouse: query it in a Tinybird pipe or `store.client.sql(…)` exactly like
+the [ClickHouse events table](#clickhouse-sql-access), minus the `identities` join (identities are
+in the companion). Counting persons needs the companion's map; counting events or distinct ids
+doesn't:
+
+```sql
+SELECT intDiv(timestamp, 86400000) * 86400000 AS day_ms, count() AS events, uniqExact(distinct_id) AS ids
+FROM xtandard_events
+WHERE project = 'default' AND bot = 0 AND type IN ('track', 'page', 'screen')
+GROUP BY day_ms ORDER BY day_ms
+```
+
+### Tinybird limits
+
+- Person-level reports resolve at most `maxDistinctIds` distinct ids (above).
+- Deletes are asynchronous jobs on Tinybird's side; the store waits for each one.
+- `wait: false` makes writes faster but dedupe and read-your-writes best effort.
+
+## Workers Analytics Engine
+
+```ts
+// wrangler.jsonc: "analytics_engine_datasets": [{ "binding": "EVENTS", "dataset": "xtandard_events" }]
+import { createAnalyticsEngineEventStore } from "@xtandard/events/store/analytics-engine";
+import { createSqliteEventStore } from "@xtandard/events/store/sqlite";
+
+const store = createAnalyticsEngineEventStore({
+  dataset: env.EVENTS, // writes (inside a Worker)
+  datasetName: "xtandard_events",
+  accountId: env.CF_ACCOUNT_ID, // reads: the SQL API
+  apiToken: env.CF_ANALYTICS_TOKEN, // a token with Account Analytics: Read
+  companion: createSqliteEventStore({ db: drizzle(env.DB) }), // D1 keeps identities
+});
+```
+
+Analytics Engine is cheap, unbounded ingest with **sampling** and a deliberately small SQL. The store
+is honest about it (`capabilities`):
+
+| Capability              | Value   | Why                                                                                   |
+| ----------------------- | ------- | ------------------------------------------------------------------------------------- |
+| `trends`                | ✓       | totals and sums weight each row by `_sample_interval`                                 |
+| `timelines`, `events()` | ✓       | rows newest first; at volume, sampled-out rows are missing                            |
+| `funnels`, `retention`  | —       | sampling drops a person's steps and returns: the numbers would be wrong, not rough    |
+| `exactUniques`          | `false` | uniques count the units of the rows that survived sampling                            |
+| `sampled`               | `true`  | the UI marks numbers as estimates                                                     |
+| `dedupe`                | `false` | append-only: duplicates within one batch are dropped, a retried batch is not          |
+| `deletes`               | `false` | no delete API: `deletePerson` throws `UnsupportedError`; data ages out (three months) |
+| `rollups`, `parquet`    | —       | `sql` stays `true`: `store.sql(…)` runs your own statements                           |
+
+**Data point layout.** `index1` = project (the sampling key; at most 96 bytes). Blobs: 1 id,
+2 message id, 3 type, 4 event, 5 distinct id, 6 user id, 7 anonymous id, 8 group id, 9 ip,
+10 country, 11 region, 12 city, 13 `properties` JSON, 14 `traits` JSON, 15 `context` JSON. Doubles:
+1 timestamp, 2 received at, 3 sent at (0 when null), 4 bot (0/1), 5 a null mask (`NULL_BITS`: which
+nullable blobs were `null` rather than `""`). Blobs share Analytics Engine's 16 KB per point: an
+event over it is written with `context` emptied, and refused (an error) if still too large.
+`toDataPoint` / `fromRow` are exported.
+
+**Reads.** Analytics Engine SQL has one table, no joins, no JSON functions, no window functions,
+so:
+
+- Plain trend series (no `where`, no breakdown, `total` / `uniques`) aggregate in SQL:
+  `SUM(_sample_interval)` (or distinct ids) per UTC day — per 15 minutes when the report has a time
+  zone — folded into the report's buckets; uniques map ids to persons through the companion.
+- Anything that reads JSON (a `where`, a breakdown, a `sum`) fetches the matching rows and runs the
+  reference implementation over them, each row counted `_sample_interval` times — at most
+  `maxRows` (default 100 000) rows standing for at most `10 × maxRows` sampled events, else
+  `ReportLimitError`.
+- `events()` / timelines / export page by `(timestamp, id)` in SQL; JSON filters run on the rows
+  (scanning at most `maxRows` per call).
+
+**Live use.** Writes happen in a Worker (the binding); reads go to
+`https://api.cloudflare.com/client/v4/accounts/<accountId>/analytics_engine/sql` and work from
+anywhere (the same Worker, a Node server, the CLI). Data points become queryable after a few
+seconds, so a write is not readable at once. `store.sql(statement)` runs your own SQL:
+
+```sql
+SELECT floor(double1 / 86400000) * 86400000 AS day_ms, SUM(_sample_interval) AS events
+FROM xtandard_events
+WHERE index1 = 'default' AND double4 = 0
+GROUP BY day_ms ORDER BY day_ms
+```
+
+**Tests.** No local Analytics Engine exists: `test/store-analytics-engine.test.ts` runs the
+conformance suite on a fake SQL API that executes the store's statements on ClickHouse (the same
+SQL dialect) against a table shaped like a dataset (`index1`, `blob1..20`, `double1..20`,
+`_sample_interval`), plus unit tests of the generated SQL.
 
 ## Table layout
 

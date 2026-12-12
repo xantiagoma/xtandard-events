@@ -54,6 +54,19 @@ export interface EventStoreCapabilities {
   /** The store samples events (counts are estimates). Default `false`. */
   sampled?: boolean;
   /**
+   * `insertEvents()` skips a `(project, messageId)` already stored (idempotent ingest). `false`
+   * for append-only stores that can't look rows up before writing (Workers Analytics Engine):
+   * only duplicates within one batch are dropped there. Default `true`.
+   */
+  dedupe?: boolean;
+  /**
+   * `deletePerson()` erases the person's events and `deleteProject()` the project's events.
+   * `false` for append-only stores (Workers Analytics Engine): `deletePerson()` throws
+   * `UnsupportedError` and events outlive `deleteProject()` until the store's retention drops
+   * them. Default `true`.
+   */
+  deletes?: boolean;
+  /**
    * The store implements `withProjectLock()`: identity steps and inserts of one project are
    * serialized across processes, in one transaction (ADR 0015). Without it, only writers in one
    * process are serialized (the engine's in-process mutex). Default `false`.
@@ -81,6 +94,8 @@ export const DEFAULT_CAPABILITIES: EventStoreCapabilities = {
   identity: "native",
   timeZones: false,
   sampled: false,
+  dedupe: true,
+  deletes: true,
   identityLocks: false,
   transactions: false,
 };

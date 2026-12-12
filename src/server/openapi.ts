@@ -147,6 +147,8 @@ const schemas: Record<string, Schema> = {
       identity: { type: "string", enum: ["native", "companion"] },
       timeZones: bool,
       sampled: bool,
+      dedupe: bool,
+      deletes: bool,
     },
     [
       "rollups",
