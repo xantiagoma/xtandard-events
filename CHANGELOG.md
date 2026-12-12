@@ -22,6 +22,10 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
   can't bill or exhaust another account's quota. `serverWriteKeys` trusts keys only your backend
   holds; `source: "any"` restores the old behavior. `after("ingest")` events now carry `source`
   (`"server"` / `"write-key"`) and `writeKey`; the log hook masks write keys.
+- **identity:** `before("person.merge")` hooks run outside the store's project lock (ADR 0015
+  amendment): a hook writing to another project no longer hangs forever on SQLite, PGlite or a
+  single MySQL connection, and a MySQL deadlock retry no longer runs the hook twice. A locked scope
+  commits its identity steps so far, asks the hook, and re-runs with the decision cached.
 
 ## v0.4.0
 

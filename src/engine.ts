@@ -623,6 +623,7 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
     }
 
     let inserted = new Set<string>();
+    let insertDuplicates = 0;
     if (events.length) {
       await identity.serialize(project.id, async (scope) => {
         for (const { event, message } of prepared) {
@@ -646,9 +647,11 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         // process; across processes too when the store has identityLocks), so an erase can't run
         // between them and leave an orphaned event (I2).
         const result = await scope.store.insertEvents(events);
+        // Assigned, not added: the scope may run again (a retried transaction, a merge decision).
         inserted = new Set(result.inserted);
-        duplicates += result.duplicates.length;
+        insertDuplicates = result.duplicates.length;
       });
+      duplicates += insertDuplicates;
     }
 
     const stored = events.filter((e) => inserted.has(e.messageId));

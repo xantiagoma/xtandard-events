@@ -406,3 +406,105 @@ describe("identity: store project locks (ADR 0015)", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("identity: before-merge hooks and the project lock (I5, M9)", () => {
+  class Deadlock extends Error {}
+
+  /**
+   * A memory store with a project lock. `victims`: how many `mergePersons` calls fail as deadlock
+   * victims (before writing, so a retry starts from the same state, as after a rollback); the lock
+   * retries the whole function then, like `mysqlExecutor`.
+   */
+  function lockedStore(victims = 0) {
+    const store = createMemoryEventStore();
+    let held = false;
+    let left = victims;
+    const view: EventStore = Object.assign(Object.create(store) as EventStore, {
+      async mergePersons(project: string, from: string, into: string) {
+        if (left > 0) {
+          left--;
+          throw new Deadlock("deadlock victim");
+        }
+        return store.mergePersons(project, from, into);
+      },
+    });
+    const locked: EventStore = Object.assign(Object.create(store) as EventStore, {
+      capabilities: { ...store.capabilities, identityLocks: true },
+      async withProjectLock<T>(_project: string, fn: (view: EventStore) => Promise<T>) {
+        for (;;) {
+          held = true;
+          try {
+            return await fn(view);
+          } catch (error) {
+            if (!(error instanceof Deadlock)) throw error;
+          } finally {
+            held = false;
+          }
+        }
+      },
+    });
+    return { store: locked, isHeld: () => held };
+  }
+
+  const input = (over: Partial<IdentityInput>): IdentityInput => ({
+    project: P,
+    type: "identify",
+    distinctId: (over.userId ?? over.anonymousId)!,
+    userId: null,
+    anonymousId: null,
+    previousId: null,
+    groupId: null,
+    contextGroupId: null,
+    timestamp: 1000,
+    traits: null,
+    context: {},
+    ...over,
+  });
+
+  async function anonymousThenUser(identity: ReturnType<typeof createIdentity>) {
+    await identity.serialize(P, (s) => s.apply(input({ type: "track", anonymousId: "a1" })));
+    await identity.serialize(P, (s) => s.apply(input({ userId: "u1" })));
+    await identity.serialize(P, (s) => s.apply(input({ userId: "u1", anonymousId: "a1" })));
+  }
+
+  test("beforeMerge runs outside the store lock, once, and the merge still happens", async () => {
+    const locked = lockedStore();
+    const heldDuringHook: boolean[] = [];
+    const identity = createIdentity(locked.store, {
+      beforeMerge: () => void heldDuringHook.push(locked.isHeld()),
+    });
+    await anonymousThenUser(identity);
+    expect(heldDuringHook).toEqual([false]);
+    const ids = await locked.store.resolve(P, ["a1", "u1"]);
+    expect(ids.get("a1")).toBe(ids.get("u1"));
+  });
+
+  test("a retried transaction (deadlock victim) doesn't run beforeMerge again (M9)", async () => {
+    const locked = lockedStore(2);
+    const log: string[] = [];
+    const identity = createIdentity(locked.store, {
+      beforeMerge: () => void log.push("before"),
+      afterMerge: () => void log.push("after"),
+    });
+    await anonymousThenUser(identity);
+    expect(log).toEqual(["before", "after"]);
+    const ids = await locked.store.resolve(P, ["a1", "u1"]);
+    expect(ids.get("a1")).toBe(ids.get("u1"));
+  });
+
+  test("a denial skips the merge and is reported once, after the commit", async () => {
+    const locked = lockedStore();
+    const log: string[] = [];
+    const identity = createIdentity(locked.store, {
+      beforeMerge: () => {
+        log.push(`before held=${locked.isHeld()}`);
+        throw new Error("no");
+      },
+      mergeRefused: (e) => void log.push(`refused ${e.reason} held=${locked.isHeld()}`),
+    });
+    await anonymousThenUser(identity);
+    expect(log).toEqual(["before held=false", "refused denied held=false"]);
+    const ids = await locked.store.resolve(P, ["a1", "u1"]);
+    expect(ids.get("a1")).not.toBe(ids.get("u1"));
+  });
+});

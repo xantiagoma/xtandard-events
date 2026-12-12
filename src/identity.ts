@@ -26,6 +26,15 @@
  * Steps are serialized per project with a small async mutex (in-process) and, when the store has
  * `identityLocks`, inside its cross-process project lock (ADR 0015).
  *
+ * **`beforeMerge` never runs under the store lock.** On SQLite, PGlite or a single MySQL
+ * connection the lock is the connection's one transaction, so a hook that writes anything (even to
+ * another project) would wait forever for its own caller. When a locked scope reaches a merge the
+ * hook hasn't decided yet, it commits the identity steps done so far (no events: the insert comes
+ * last, and identity steps are idempotent), asks the hook outside the lock — with persons that
+ * exist — and runs the scope again with the decision cached. A store retrying a transaction (a
+ * deadlock victim) reuses the decisions, so the hook runs once per merge. After-the-fact hooks of
+ * the committed rounds fire once.
+ *
  * @module
  */
 
@@ -95,7 +104,9 @@ export interface Identity {
    * Run `fn` exclusively for `project`: an in-process mutex (the fast path), then, when the store
    * has `identityLocks`, its cross-process project lock (one transaction, ADR 0015). `fn` gets the
    * scope to work in. In a locked scope, `afterMerge` / `mergeRefused` run after the commit (and
-   * not at all when it rolls back).
+   * not at all when it rolls back), and `beforeMerge` runs outside the lock: `fn` may then run
+   * more than once (its identity steps are committed before each decision, its last run commits
+   * the rest), so it must be idempotent — write results, don't accumulate them.
    */
   serialize<T>(project: string, fn: (scope: IdentityScope) => Promise<T>): Promise<T>;
 }
@@ -129,27 +140,59 @@ export function traitPatch(input: Pick<IdentityInput, "type" | "traits" | "conte
   return out;
 }
 
-/** Runs an after-the-fact hook now, or queues it until the lock's transaction commits. */
-type Notify = (fn: () => unknown) => Promise<void> | void;
+/**
+ * Runs an after-the-fact hook now, or queues it until the lock's transaction commits. `key`
+ * identifies the notification, so a re-run of a committed round doesn't repeat it.
+ */
+type Notify = (key: string, fn: () => unknown) => Promise<void> | void;
+
+/** Whether a merge may happen (`beforeMerge` didn't throw). */
+type Decide = (event: MergeEvent) => Promise<boolean> | boolean;
+
+/** Thrown inside a locked scope at a merge `beforeMerge` hasn't decided yet. */
+class UndecidedMerge extends Error {
+  constructor(readonly event: MergeEvent) {
+    super("identity: a merge waits for before(person.merge)");
+    this.name = "UndecidedMerge";
+  }
+}
+
+const mergeKey = (e: MergeEvent): string =>
+  JSON.stringify([e.project, e.from, e.into, e.reason, e.distinctIds]);
+
+/** Rounds (merge decisions) one locked scope may take before giving up. */
+const MAX_DECISION_ROUNDS = 1000;
 
 /** Build the identity resolver over a store. */
 export function createIdentity(outer: EventStore, hooks: IdentityHooks = {}): Identity {
   const locks = new Map<string, Promise<unknown>>();
-  const inline: Notify = async (fn) => {
+  const inline: Notify = async (_key, fn) => {
     await fn();
   };
+  /** Ask `beforeMerge`: a throw denies. */
+  const ask: Decide = async (event) => {
+    try {
+      await hooks.beforeMerge?.(event);
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
-  /** The rules on `store`; `notify` runs (or defers) the after-the-fact hooks. */
-  function scope(store: EventStore, notify: Notify): IdentityScope {
+  /**
+   * The rules on `store`; `notify` runs (or defers) the after-the-fact hooks, `decide` answers
+   * whether a merge may happen.
+   */
+  function scope(store: EventStore, notify: Notify, decide: Decide): IdentityScope {
     async function merge(event: MergeEvent): Promise<boolean> {
-      try {
-        await hooks.beforeMerge?.(event);
-      } catch {
-        await notify(() => hooks.mergeRefused?.({ ...event, reason: "denied" }));
+      if (!(await decide(event))) {
+        await notify(`refused:denied:${mergeKey(event)}`, () =>
+          hooks.mergeRefused?.({ ...event, reason: "denied" }),
+        );
         return false;
       }
       await store.mergePersons(event.project, event.from, event.into);
-      await notify(() => hooks.afterMerge?.(event));
+      await notify(`merged:${mergeKey(event)}`, () => hooks.afterMerge?.(event));
       return true;
     }
 
@@ -192,14 +235,15 @@ export function createIdentity(outer: EventStore, hooks: IdentityHooks = {}): Id
       if (!explicit) {
         const person = await store.getPerson(project, pOther!);
         if (person?.identified) {
-          await notify(() =>
-            hooks.mergeRefused?.({
-              project,
-              from: pOther!,
-              into: pUser!,
-              reason: "identified",
-              distinctIds,
-            }),
+          const refused = {
+            project,
+            from: pOther!,
+            into: pUser!,
+            reason: "identified" as const,
+            distinctIds,
+          };
+          await notify(`refused:identified:${JSON.stringify(refused)}`, () =>
+            hooks.mergeRefused?.(refused),
           );
           return pUser!;
         }
@@ -266,7 +310,55 @@ export function createIdentity(outer: EventStore, hooks: IdentityHooks = {}): Id
     }
   }
 
-  const unlocked = scope(outer, inline);
+  const unlocked = scope(outer, inline, hooks.beforeMerge ? ask : () => true);
+
+  /** `fn` in the store's project lock, with `beforeMerge` asked outside it (see the module doc). */
+  async function locked<T>(
+    lock: NonNullable<EventStore["withProjectLock"]>,
+    project: string,
+    fn: (scope: IdentityScope) => Promise<T>,
+  ): Promise<T> {
+    const decisions = new Map<string, boolean>();
+    const decide: Decide = (event) => {
+      if (!hooks.beforeMerge) return true;
+      const decided = decisions.get(mergeKey(event));
+      if (decided === undefined) throw new UndecidedMerge(event);
+      return decided;
+    };
+    /** Notifications already fired, per key (a re-run repeats the committed rounds' steps). */
+    const fired = new Map<string, number>();
+    for (let round = 0; ; round++) {
+      let pending: [string, () => unknown][] = [];
+      const outcome = await lock(project, async (view) => {
+        // A store may retry the transaction (deadlock victim): hooks of a rolled-back try drop.
+        pending = [];
+        try {
+          const value = await fn(scope(view, (key, f) => void pending.push([key, f]), decide));
+          return { done: true as const, value };
+        } catch (error) {
+          // Commit what ran so far (identity steps, no events) and ask outside the lock.
+          if (error instanceof UndecidedMerge) return { done: false as const, event: error.event };
+          throw error;
+        }
+      });
+      const seen = new Map<string, number>();
+      for (const [key, f] of pending) {
+        const n = (seen.get(key) ?? 0) + 1;
+        seen.set(key, n);
+        if (n > (fired.get(key) ?? 0)) {
+          fired.set(key, n);
+          await f();
+        }
+      }
+      if (outcome.done) return outcome.value;
+      if (round >= MAX_DECISION_ROUNDS) {
+        throw new Error(
+          `identity: more than ${MAX_DECISION_ROUNDS} before(person.merge) decisions in one scope`,
+        );
+      }
+      decisions.set(mergeKey(outcome.event), await ask(outcome.event));
+    }
+  }
 
   return {
     apply: (input) => unlocked.apply(input),
@@ -276,19 +368,7 @@ export function createIdentity(outer: EventStore, hooks: IdentityHooks = {}): Id
           outer.capabilities.identityLocks && outer.withProjectLock
             ? outer.withProjectLock.bind(outer)
             : null;
-        if (!lock) return fn(unlocked);
-        let pending: (() => unknown)[] = [];
-        const result = await lock(project, (view) => {
-          // A store may retry the transaction (deadlock victim): hooks of a rolled-back try drop.
-          pending = [];
-          return fn(
-            scope(view, (f) => {
-              pending.push(f);
-            }),
-          );
-        });
-        for (const f of pending) await f();
-        return result;
+        return lock ? locked(lock, project, fn) : fn(unlocked);
       });
     },
   };
