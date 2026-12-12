@@ -3,6 +3,36 @@
 All notable changes to `@xtandard/events`. Versions follow ZeroVer (`0.x`); entries are generated
 from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)).
 
+## v0.2.0
+
+[compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.1.1...v0.2.0)
+
+Four new event stores (ADR 0013), each passing the full conformance suite with the same
+hand-computed fixtures in CI, and Parquet export / import.
+
+### 🚀 Enhancements
+
+- **store/mysql:** Drizzle MySQL 8 / MariaDB 10.6+ event store (`createMysqlEventStore`), with
+  `store.kv()` on the kit's Drizzle MySQL KV (MariaDB supported since kit 0.1.4).
+- **store/timescale:** TimescaleDB event store — events as a hypertable; rollups stay a table
+  (continuous aggregates aren't exact until refreshed; ADR 0013 amendment).
+- **store/duckdb:** in-process DuckDB event store on `@duckdb/node-api` (Bun and Node), with
+  `exportParquet` / `importParquet` (local paths, or S3 / R2 / GCS through `httpfs`).
+- **store/clickhouse:** ClickHouse event store over `fetch` (no dependency): bound parameters,
+  `uniqExact` uniques, window-function funnels matching the reference, synchronous GDPR deletes; the
+  ClickHouse-SQL builder is shared for the coming Tinybird / Analytics Engine stores.
+- **store:** optional `exportParquet` / `importParquet` on the `EventStore` port
+  (`capabilities.parquet`); `events.exportParquet()` / `importParquet()`; CLI
+  `export --format parquet` and the `duckdb:<file>` store.
+- **store/sql:** an optional message-key table for idempotency without a unique events index; dialect
+  hooks for upserts, `RETURNING`, CTE hints and integer division.
+- **deps:** `@xtandard/kit` `^0.1.4`.
+
+### 📖 Documentation
+
+- STORE.md sections, examples and CI jobs for MySQL / MariaDB, TimescaleDB, DuckDB and ClickHouse;
+  EXPORT.md Parquet; ADR 0013 (the store matrix) and its TimescaleDB amendment.
+
 ## v0.1.1
 
 [compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.1.0...v0.1.1)
