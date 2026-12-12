@@ -180,13 +180,13 @@ SDKs and scripts) is **not** a bot. `isBot(ua)` without options is the strict ch
 ```ts
 import { clientIp } from "@xtandard/events";
 
-const ip = clientIp(request, { trustProxy: true, fallback: server.requestIP(request)?.address });
+const ip = clientIp(request, { trustProxy: true, socketIp: server.requestIP(request)?.address });
 await events.ingest(batch, { writeKey, ip, request });
 ```
 
 `clientIp` reads `CF-Connecting-IP`, `True-Client-IP`, `X-Real-IP`, `Fly-Client-IP`, then the first
 `X-Forwarded-For` entry — **only with `trustProxy`** (anyone can send those headers otherwise);
-without it, it returns `fallback` (the socket address). A message's own `context.ip` (server-side
+without it, or when none is set, it returns `socketIp` (the socket address; `fallback` still works). A message's own `context.ip` (server-side
 SDKs forwarding the end user's IP) wins over the request IP.
 
 ## IP modes
@@ -223,9 +223,9 @@ no geo). Countries are stored uppercase (ISO 3166-1 alpha-2). There is no lookup
 
 ## Shared with `@xtandard/links`
 
-`isBot`, `isPreviewBot`, `clientIp` (with `trustProxy: true`), `truncateIp`, `dailySalt` and
-`headerGeo(names)` keep `@xtandard/links`' signatures and semantics so both can move to a kit
-`request-meta` subpath. Differences: `isBot` takes options (ingest uses `strict: false`);
-`clientIp` ignores forwarding headers without `trustProxy`; the IP hash adds the project and is
-32 hex characters of `"{salt}:{day}|ip|{project}|{ip}"`; a `GeoLookup` may receive no request and
-may return `null`; `GeoInfo` has only country / region / city.
+The bot, IP and geo helpers are `@xtandard/kit/server/request-meta`'s
+([Request metadata](https://me.xantiagoma.com/xtandard-kit/request-meta/)), shared with
+`@xtandard/links`; `@xtandard/events` re-exports them. Events-specific: ingest calls
+`isBot(ua, { strict: false })`; `hashIp` / `protectIp` take the `project` (the kit's hash `scope`)
+and `protectIp` returns `null` for nothing kept; `lookupGeo` keeps only country / region / city, as
+`null` fields.

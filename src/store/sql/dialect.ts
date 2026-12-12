@@ -17,7 +17,7 @@ import type { Interval } from "../contract.ts";
 import { NONE_VALUE } from "../contract.ts";
 
 /** The SQL engines the shared Drizzle layer speaks. */
-export type SqlEngine = "pg" | "sqlite" | "mysql";
+export type SqlEngine = "pg" | "sqlite" | "duckdb" | "mysql";
 
 const SEGMENT = /^[A-Za-z0-9_$-]+$/;
 

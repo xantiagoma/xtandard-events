@@ -1,0 +1,13 @@
+{
+  "name": "example-duckdb",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "bun run src/demo.ts"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "^2.0.1-r.1",
+    "@xtandard/events": "file:../..",
+    "drizzle-orm": "^0.45.2"
+  }
+}

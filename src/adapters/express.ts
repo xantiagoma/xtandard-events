@@ -14,6 +14,7 @@
  * @module
  */
 
+import { expressConnectionInfo } from "@xtandard/kit/adapters/express";
 import { toWebRequest, writeWebResponse, type NodeRequest } from "@xtandard/kit/adapters/node";
 import type { NextFunction, Request as ExRequest, Response as ExResponse } from "express";
 import type { Catalog } from "../catalog.ts";
@@ -42,8 +43,7 @@ export function eventsPanel<C extends Catalog | undefined = Catalog | undefined>
   const middleware = (req: ExRequest, res: ExResponse, next: NextFunction): void => {
     void (async () => {
       const request = await toWebRequest(req as unknown as NodeRequest);
-      const ip = req.ip || req.socket?.remoteAddress;
-      const response = await handler.fetch(request, ip ? { ip } : undefined);
+      const response = await handler.fetch(request, expressConnectionInfo(req));
       await writeWebResponse(res, response, request);
     })().catch(next);
   };

@@ -1,6 +1,6 @@
 {
   "name": "@xtandard/events",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Embeddable event tracking and product analytics as a library: a Segment-compatible ingest API, identity resolution for users and accounts, trends, funnels, retention and timelines on your own Postgres or SQLite, an embeddable React dashboard and a per-tenant widget.",
   "keywords": [
     "amplitude-alternative",
@@ -119,6 +119,16 @@
       "require": {
         "types": "./dist/entry-store-timescale.d.cts",
         "default": "./dist/entry-store-timescale.cjs"
+      }
+    },
+    "./store/duckdb": {
+      "import": {
+        "types": "./dist/entry-store-duckdb.d.mts",
+        "default": "./dist/entry-store-duckdb.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-store-duckdb.d.cts",
+        "default": "./dist/entry-store-duckdb.cjs"
       }
     },
     "./storage/memory": {
@@ -470,16 +480,18 @@
     "examples:mysql": "bun scripts/example.ts mysql",
     "examples:timescale": "bun scripts/example.ts timescale",
     "examples:ecosystem": "bun scripts/example.ts ecosystem",
+    "examples:duckdb": "bun scripts/example.ts duckdb",
     "examples:demos": "bun scripts/example.ts all --demo"
   },
   "dependencies": {
-    "@xtandard/kit": "^0.1.2",
+    "@xtandard/kit": "^0.1.3",
     "@xtandard/lib": "^0.9.0",
     "valibot": "^1.0.0",
     "wouter": "^3.10.0"
   },
   "devDependencies": {
     "@base-ui-components/react": "1.0.0-rc.0",
+    "@duckdb/node-api": "^2.0.1-r.1",
     "@electric-sql/pglite": "^0.2.0",
     "@libsql/client": "0.15.15",
     "@playwright/test": "^1.49.0",
@@ -525,6 +537,7 @@
     "vite-plus": "^0.1.22"
   },
   "peerDependencies": {
+    "@duckdb/node-api": ">=1.4.0-r.1",
     "@libsql/client": "0.15.15",
     "drizzle-orm": ">=0.44.0 || >=1.0.0-0",
     "elysia": "^1.0.0 || ^2.0.0-0",
@@ -539,6 +552,9 @@
     "unstorage": "^1.0.0"
   },
   "peerDependenciesMeta": {
+    "@duckdb/node-api": {
+      "optional": true
+    },
     "@libsql/client": {
       "optional": true
     },

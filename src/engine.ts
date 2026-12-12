@@ -83,6 +83,10 @@ import type {
   FunnelResult,
   GroupListQuery,
   Page,
+  ParquetExportQuery,
+  ParquetExportResult,
+  ParquetImportOptions,
+  ParquetImportResult,
   PersonListQuery,
   RetentionQuery,
   RetentionResult,
@@ -301,6 +305,18 @@ export interface Events<C extends Catalog | undefined = undefined> {
   };
   /** Every event of a project in range (bots included), oldest first. */
   export(q: ExportQuery): AsyncIterable<StoredEvent>;
+  /**
+   * Write `export(q)` to a Parquet file (local, or `s3://` / `r2://` / `gs://`). Throws
+   * `UnsupportedError` when the store has no `parquet` capability (e.g. use `store/duckdb`, or
+   * the CLI's `export --format parquet`, which converts any store's export).
+   */
+  exportParquet(q: ParquetExportQuery): Promise<ParquetExportResult>;
+  /**
+   * Insert the events of a Parquet file written by `exportParquet` (raw events, idempotent by
+   * message id; not re-ingested, so no hooks or identity calls run). `UnsupportedError` without
+   * the `parquet` capability; `ReadonlyError` in readonly mode.
+   */
+  importParquet(path: string, options?: ParquetImportOptions): Promise<ParquetImportResult>;
   /** Flush queued calls; the engine refuses calls afterwards. The store is not closed. */
   close(): Promise<void>;
 }
@@ -871,6 +887,23 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
     export(q) {
       normalizeExport(q);
       return store.exportEvents(q);
+    },
+
+    async exportParquet(q) {
+      requireCapability("parquet", "Parquet export");
+      if (!store.exportParquet)
+        throw new UnsupportedError("This event store has no Parquet export");
+      normalizeExport(q);
+      return store.exportParquet(q);
+    },
+
+    async importParquet(path, options) {
+      assertWritable("importParquet");
+      requireCapability("parquet", "Parquet import");
+      if (!store.importParquet)
+        throw new UnsupportedError("This event store has no Parquet import");
+      eventNameCache.clear();
+      return store.importParquet(path, options);
     },
 
     async close() {

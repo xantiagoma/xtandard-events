@@ -145,6 +145,7 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
     rollups: sql.raw(tables.dailyRollups),
     ...(options.messageKeysTable ? { messageKeys: sql.raw(options.messageKeysTable) } : {}),
   };
+  // SQLite caps bound parameters per statement (999 on old builds): 40 rows × 20 columns.
   const chunkRows = d.engine === "sqlite" ? 40 : 500;
   const mat = materialized(d);
   const notBot = d.notBot("e");

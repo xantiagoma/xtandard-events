@@ -18,11 +18,13 @@ Two stores, as in the library (ADR 0002):
   | `memory`         | in-process, gone on exit (demos, tests)                                |
   | `sqlite:<file>`  | SQLite: `bun:sqlite` under Bun, `@libsql/client` under Node; WAL mode  |
   | `postgres:<url>` | Postgres through `pg` (the URL may also be given bare: `postgres://…`) |
+  | `duckdb:<file>`  | DuckDB through `@duckdb/node-api` (optional peer); `:memory:` works    |
 
   With neither, `DATABASE_URL` or `POSTGRES_URL` selects Postgres, else `sqlite:./.events/events.db`.
 
 - **The config storage** (projects, write keys): `--storage` or `STORAGE_DRIVER`. The default,
-  `store`, keeps them in the event store's own KV table (`store.kv()`; memory for `memory`). Any kit
+  `store`, keeps them in the event store's own KV table (`store.kv()`; memory for `memory`; the
+  `file` driver in `STORAGE_FILE_DIR`, default `./.events/config`, for `duckdb:`, which has none). Any kit
   driver works instead — `memory`, `file`, `sqlite`, `libsql`, `postgres`, `mongodb`, `redis` — with
   the siblings' env vars (`REDIS_URL`, `STORAGE_PREFIX`, `STORAGE_PG_TABLE`, `MONGO_URL`, `MONGO_DB`,
   `STORAGE_FILE_DIR`, `STORAGE_SQLITE_PATH`, `LIBSQL_URL`, `LIBSQL_AUTH_TOKEN`).
@@ -53,9 +55,9 @@ WRITE_KEY=wk_dev xtandard-events serve --port 3000 --store sqlite:./events.db
 | `AUTH_MODE`                                                          | `none`              | `basic` for HTTP Basic on the panel and API.                                                  |
 | `AUTH_USERNAME`, `AUTH_PASSWORD_HASH` / `AUTH_PASSWORD`, `AUTH_ROLE` | `admin`, —, `admin` | The basic-auth user (scrypt hash preferred) and its role ([roles](./AUTHORIZATION.md#roles)). |
 
-The banner prints the stores in use (connection strings redacted). Behind the CLI's server the
-socket IP is not available to the handler (a kit limitation): set `TRUST_PROXY` behind a proxy to
-record client IPs.
+The banner prints the stores in use (connection strings redacted). The server passes the handler
+the socket address, so events carry the client IP (hashed by default) out of the box; behind a
+proxy, set `TRUST_PROXY` so it comes from the forwarding headers instead of the proxy's address.
 
 ### `import`
 
@@ -91,6 +93,17 @@ xtandard-events export --project app --from 2026-11-01 --to 2026-12-01 --out nov
 
 Every stored event between `--from` and `--to` (ISO dates or epoch ms; both optional) as NDJSON, oldest first,
 bots included — to stdout, or `--out <file>`.
+
+```sh
+xtandard-events export --project app --format parquet --out app.parquet
+xtandard-events import --format parquet app.parquet --project app --store duckdb:./events.duckdb
+```
+
+`--format parquet` writes the same events as one Parquet file (`--out` required; columns in
+[Export → Parquet](./EXPORT.md#parquet)): natively on the DuckDB store, through a temporary
+in-memory DuckDB on any other store (install `@duckdb/node-api`). `import --format parquet` loads
+such a file back into `--project` as raw events (idempotent by `messageId`; not re-ingested, so
+persons are not rebuilt — use the NDJSON export and `--format segment` for that).
 
 ### `projects`, `keys`
 

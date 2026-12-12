@@ -221,6 +221,84 @@ describe("CLI on SQLite (persisted across runs)", () => {
   });
 });
 
+describe("CLI on DuckDB, Parquet export / import (any store)", () => {
+  const duck = `duckdb:${join(dir, "duck", "events.duckdb")}`;
+  const sqliteStore = `sqlite:${join(dir, "nested", "events.db")}`;
+  const env = { STORAGE_FILE_DIR: join(dir, "duck-config") };
+
+  test("duckdb store: projects persist in the file config storage; parquet round trips", async () => {
+    expect((await cli(["projects", "create", "app", "--store", duck], env)).code).toBe(0);
+    const list = await cli(["projects", "list", "--json", "--store", duck], env);
+    expect(list.stdout).toContain('"app"');
+    const imported = await cli(
+      [
+        "import",
+        "--format",
+        "segment",
+        "test/fixtures/segment-export.ndjson",
+        "--project",
+        "app",
+        "--store",
+        duck,
+      ],
+      env,
+    );
+    expect(imported.stdout).toContain('imported 3 events into "app"');
+    const native = join(dir, "duck.parquet");
+    const exported = await cli(
+      ["export", "--project", "app", "--format", "parquet", "--out", native, "--store", duck],
+      env,
+    );
+    expect(exported.code).toBe(0);
+    expect(exported.stderr).toContain(`exported 3 events to ${native} (parquet)`);
+
+    // A store without Parquet (SQLite, from the suite above) converts through DuckDB.
+    const converted = join(dir, "sqlite.parquet");
+    const fromSqlite = await cli([
+      "export",
+      "--project",
+      "app",
+      "--format",
+      "parquet",
+      "--out",
+      converted,
+      "--store",
+      sqliteStore,
+    ]);
+    expect(fromSqlite.stderr).toContain(`exported 9 events to ${converted} (parquet)`);
+    // Same Segment messageIds on both sides: 3 duplicates.
+    const intoDuck = await cli(
+      ["import", "--format", "parquet", converted, "--project", "app", "--store", duck],
+      env,
+    );
+    expect(intoDuck.stdout).toContain('imported 6 events into "app" (3 duplicates)');
+    const intoSqlite = await cli([
+      "import",
+      "--format",
+      "parquet",
+      native,
+      "--project",
+      "app",
+      "--store",
+      sqliteStore,
+    ]);
+    expect(intoSqlite.stdout).toContain('imported 0 events into "app" (3 duplicates)');
+    const ndjson = await cli(["export", "--project", "app", "--store", duck], env);
+    expect(ndjson.stdout.trim().split("\n")).toHaveLength(9);
+  });
+
+  test("usage errors", async () => {
+    const noOut = await cli(
+      ["export", "--project", "app", "--format", "parquet", "--store", duck],
+      env,
+    );
+    expect(noOut.stderr).toContain("--format parquet needs --out");
+    const bad = await cli(["export", "--project", "app", "--format", "xml", "--store", duck], env);
+    expect(bad.stderr).toContain('--format must be "ndjson" or "parquet"');
+    expect((await cli(["migrate", "--store", "duckdb:"])).stderr).toContain("needs a file");
+  });
+});
+
 describe("importers", () => {
   test("parseRecords: array, batch object, single object, NDJSON, bad line", () => {
     expect(parseRecords("")).toEqual([]);

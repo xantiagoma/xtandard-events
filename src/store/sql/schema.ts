@@ -43,6 +43,7 @@ export function tableNames(prefix: string = DEFAULT_TABLE_PREFIX): TableNames {
 
 /** The DDL statements for an engine (each idempotent). */
 export function ddl(engine: SqlEngine, t: TableNames): string[] {
+  if (engine === "duckdb") return duckdbDdl(t);
   const pg = engine === "pg";
   // Postgres: code-point ordering for ids and names (keyset paging, breakdown ties).
   const key = pg ? 'text COLLATE "C"' : "text";
@@ -127,6 +128,82 @@ export function ddl(engine: SqlEngine, t: TableNames): string[] {
     `CREATE TABLE IF NOT EXISTS ${t.kv} (
   key ${key} PRIMARY KEY,
   value ${json} NOT NULL
+)`,
+  ];
+}
+
+/**
+ * DuckDB: the same tables (`VARCHAR` sorts by byte, i.e. code point; `JSON`; `BOOLEAN`;
+ * `BIGINT` ms). Only the keys `ON CONFLICT` needs are indexed: a columnar engine scans with
+ * zone maps, and ART indexes slow bulk inserts. No `kv` table (the DuckDB store has no `kv()`).
+ */
+function duckdbDdl(t: TableNames): string[] {
+  const key = "VARCHAR";
+  const bool = "BOOLEAN NOT NULL DEFAULT false";
+  return [
+    `CREATE TABLE IF NOT EXISTS ${t.events} (
+  id ${key} NOT NULL,
+  project ${key} NOT NULL,
+  message_id ${key} NOT NULL,
+  "type" ${key} NOT NULL,
+  event ${key} NOT NULL,
+  distinct_id ${key} NOT NULL,
+  user_id ${key},
+  anonymous_id ${key},
+  group_id ${key},
+  "timestamp" BIGINT NOT NULL,
+  received_at BIGINT NOT NULL,
+  sent_at BIGINT,
+  properties JSON NOT NULL,
+  traits JSON,
+  context JSON NOT NULL,
+  ip ${key},
+  country ${key},
+  region ${key},
+  city ${key},
+  bot ${bool},
+  PRIMARY KEY (project, id)
+)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS ${t.events}_message_idx ON ${t.events} (project, message_id)`,
+    `CREATE TABLE IF NOT EXISTS ${t.identities} (
+  project ${key} NOT NULL,
+  distinct_id ${key} NOT NULL,
+  person_id ${key} NOT NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (project, distinct_id)
+)`,
+    `CREATE TABLE IF NOT EXISTS ${t.persons} (
+  project ${key} NOT NULL,
+  id ${key} NOT NULL,
+  traits JSON NOT NULL,
+  identified ${bool},
+  first_seen BIGINT NOT NULL,
+  last_seen BIGINT NOT NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (project, id)
+)`,
+    `CREATE TABLE IF NOT EXISTS ${t.groups} (
+  project ${key} NOT NULL,
+  id ${key} NOT NULL,
+  traits JSON NOT NULL,
+  first_seen BIGINT NOT NULL,
+  last_seen BIGINT NOT NULL,
+  PRIMARY KEY (project, id)
+)`,
+    `CREATE TABLE IF NOT EXISTS ${t.groupMembers} (
+  project ${key} NOT NULL,
+  group_id ${key} NOT NULL,
+  person_id ${key} NOT NULL,
+  first_seen BIGINT NOT NULL,
+  last_seen BIGINT NOT NULL,
+  PRIMARY KEY (project, group_id, person_id)
+)`,
+    `CREATE TABLE IF NOT EXISTS ${t.dailyRollups} (
+  project ${key} NOT NULL,
+  day BIGINT NOT NULL,
+  event ${key} NOT NULL,
+  count BIGINT NOT NULL,
+  PRIMARY KEY (project, day, event)
 )`,
   ];
 }

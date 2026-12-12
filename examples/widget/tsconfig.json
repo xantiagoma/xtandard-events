@@ -14,6 +14,7 @@
       "@xtandard/events/store/sqlite": ["../../src/entry-store-sqlite.ts"],
       "@xtandard/events/store/mysql": ["../../src/entry-store-mysql.ts"],
       "@xtandard/events/store/timescale": ["../../src/entry-store-timescale.ts"],
+      "@xtandard/events/store/duckdb": ["../../src/entry-store-duckdb.ts"],
       "@xtandard/events/storage/memory": ["../../src/entry-storage-memory.ts"],
       "@xtandard/events/storage/file": ["../../src/entry-storage-file.ts"],
       "@xtandard/events/storage/redis": ["../../src/entry-storage-redis.ts"],

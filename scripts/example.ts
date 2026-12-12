@@ -71,6 +71,10 @@ export const EXAMPLES: Record<string, ExampleConfig> = {
     "timescale",
     "the TimescaleDB store (events hypertable) on TIMESCALE_URL: reports, time_bucket SQL, a GDPR erase (skips without it)",
   ),
+  duckdb: script(
+    "duckdb",
+    "the DuckDB store: every report on a DuckDB file, plain SQL, a Parquet export queried directly and re-imported",
+  ),
   ecosystem: script(
     "ecosystem",
     "webhooks destinations, usage metering, audit of a GDPR erase, an A/B test from flag exposures (in-memory fakes)",
