@@ -1,8 +1,9 @@
 /**
  * The deterministic demo dataset, seeded through `events.ingest()` (the same path as `/v1/batch`):
  * project `default` "Acme App" (64 people over ~115 days: 46 identified in six accounts, 18
- * anonymous; page views, sign-ups, projects, reports, orders…) with three write keys (one
- * revoked), and an empty project `marketing` "Marketing site" with one key.
+ * anonymous; page views, sign-ups, projects, reports, orders…, and an A/B test: `new-onboarding`
+ * exposures with `Onboarding Completed` conversions, {@link DEMO_EXPERIMENT}) with three write keys
+ * (one revoked), and an empty project `marketing` "Marketing site" with one key.
  *
  * Fixed points the e2e specs and screenshots rely on: person `prs_rs` is "Margaret Lovelace",
  * `prs_sk` is "Ada Hopper" (`user_128`), accounts `acme` "Acme Corp" and `globex` "Globex". Person
@@ -300,6 +301,56 @@ export function demoPeople(now: number): DemoPerson[] {
   return people;
 }
 
+/** The demo A/B test: flag, variants, and the conversion event. */
+export const DEMO_EXPERIMENT = {
+  flag: "new-onboarding",
+  control: "control",
+  treatment: "checklist",
+  conversion: "Onboarding Completed",
+} as const;
+
+/**
+ * The demo experiment's messages for `people` (the identified ones): one `Experiment Viewed`
+ * exposure each within the last three weeks — even indices see `control`, odd ones `checklist` —
+ * and an `Onboarding Completed` an hour later for a third of control and two thirds of checklist.
+ * Deterministic and outside {@link demoPeople}'s random stream, so the rest of the demo is unchanged.
+ */
+export function demoExperimentMessages(people: DemoPerson[], now: number): Message[] {
+  const messages: Message[] = [];
+  for (const person of people) {
+    if (!person.userId) continue;
+    const treated = person.index % 2 === 1;
+    const at = now - (1 + (person.index % 20)) * DAY - 3_600_000;
+    const base = {
+      anonymousId: person.anonymousId,
+      userId: person.userId,
+      context: { ip: "203.0.113.1", library: { name: "analytics.js" } },
+    };
+    messages.push({
+      ...base,
+      type: "track",
+      messageId: `demo_exp_${person.index}`,
+      event: "Experiment Viewed",
+      properties: {
+        flag: DEMO_EXPERIMENT.flag,
+        variant: treated ? DEMO_EXPERIMENT.treatment : DEMO_EXPERIMENT.control,
+      },
+      timestamp: new Date(at).toISOString(),
+    });
+    if (treated ? person.index % 6 !== 5 : person.index % 6 === 0) {
+      messages.push({
+        ...base,
+        type: "track",
+        messageId: `demo_conv_${person.index}`,
+        event: DEMO_EXPERIMENT.conversion,
+        properties: { steps: 4 },
+        timestamp: new Date(at + 3_600_000).toISOString(),
+      });
+    }
+  }
+  return messages;
+}
+
 /**
  * A store `generateId` that hands out pinned ids first: call `pin(id)` before ingesting a person's
  * first message and the person the store creates for it gets `id`. Unpinned creations fall back to
@@ -371,6 +422,15 @@ export async function seedDemo(
       }
     }
     options.pin?.(null);
+  }
+  // The A/B test (the Experiments view): known people only, so no person is created.
+  const experiment = await events.ingest(demoExperimentMessages(people, now), {
+    project: "default",
+    writeKey: web.key,
+  });
+  accepted += experiment.accepted;
+  if (experiment.rejected.length) {
+    throw new Error(`seed-demo: rejected ${JSON.stringify(experiment.rejected[0])}`);
   }
   return { people, keys: { default: [web.key, api.key], marketing: [site.key] }, accepted };
 }

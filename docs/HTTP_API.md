@@ -103,6 +103,7 @@ Every `/api/*` route is authorized with an action and a resource `{ type, projec
 | `POST /api/projects/:p/trends`              | `events:read`         | `TrendsResult` ([STORE.md](./STORE.md))                                                      |
 | `POST /api/projects/:p/funnel`              | `events:read`         | `FunnelResult`; `501` when the store has no funnels                                          |
 | `POST /api/projects/:p/retention`           | `events:read`         | `RetentionResult`                                                                            |
+| `POST /api/projects/:p/experiments`         | `events:read`         | `ExperimentReport` of a flag ([ECOSYSTEM.md](./ECOSYSTEM.md#flags--bridgesflags))            |
 | `GET /api/projects/:p/events`               | `events:read`         | `{ items, next }` newest first, or the live stream (`after`)                                 |
 | `GET /api/projects/:p/event-names`          | `events:read`         | `{ events: [{ event, type, count, lastSeen }] }` (bounded, cached 10 s)                      |
 | `GET /api/projects/:p/property-keys?event=` | `events:read`         | `{ keys }`: `properties.<key>` paths (a group viewer: its account's)                         |
