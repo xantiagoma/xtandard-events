@@ -97,6 +97,9 @@ describe("format", () => {
     expect(bucketLabel("2026-12-07T00:00:00.000Z", "day")).toBe("Dec 7");
     expect(bucketLabel("2026-12-07T00:00:00.000Z", "week", "tooltip")).toBe("Week of Dec 7, 2026");
     expect(bucketLabel("2026-12-07T00:00:00.000Z", "day", "tooltip")).toBe("Mon, Dec 7, 2026");
+    // zoned labels read the local date, whatever the viewer's zone
+    expect(bucketLabel("2026-03-08T00:00:00.000-05:00", "day", "tooltip")).toBe("Sun, Mar 8, 2026");
+    expect(bucketLabel("2026-03-09T00:00:00.000+05:30", "day")).toBe("Mar 9");
     expect(formatPercent(0.4256)).toBe("42.6%");
     expect(formatPercent(0.05)).toBe("5%");
     expect(formatPercent(1)).toBe("100%");
@@ -127,6 +130,21 @@ describe("date ranges", () => {
     expect(normalizeRange({ preset: "custom", from: "nope" })).toEqual({ preset: "30d" });
     expect(normalizeRange({ preset: "90d" })).toEqual({ preset: "90d" });
     expect(normalizeRange("junk")).toEqual({ preset: "30d" });
+  });
+  test("ranges count local days of a time zone (DST-aware)", () => {
+    // NOW is 2026-12-11 in UTC; 7 local days ending today in Kolkata
+    expect(rangeBounds({ preset: "7d" }, NOW, "Asia/Kolkata")).toEqual({
+      from: "2026-12-04T18:30:00.000Z",
+      to: "2026-12-11T18:30:00.000Z",
+    });
+    // across New York's spring forward: from EST midnight to EDT midnight
+    expect(
+      rangeBounds(
+        { preset: "custom", from: "2026-03-07", to: "2026-03-09" },
+        NOW,
+        "America/New_York",
+      ),
+    ).toEqual({ from: "2026-03-07T05:00:00.000Z", to: "2026-03-10T04:00:00.000Z" });
   });
 });
 
@@ -193,6 +211,7 @@ describe("report state", () => {
       ],
       breakdown: { field: "country" },
       where: [{ field: "country", filter: { kind: "text", operator: "eq", value: "US" } }],
+      timeZone: "UTC",
     });
     expect(normalizeInsights(undefined).series).toEqual([{ event: "$any", math: "total" }]);
     expect(
@@ -219,6 +238,17 @@ describe("report state", () => {
     expect(retentionBody({ ...r, startEvent: "Signed Up" }, NOW)).toMatchObject({
       startEvent: "Signed Up",
       periods: 26,
+      timeZone: "UTC",
+    });
+    // the project's zone is the default; the state's zone overrides it
+    expect(retentionBody(r, NOW, "America/New_York").timeZone).toBe("America/New_York");
+    expect(retentionBody({ ...r, timeZone: "Asia/Kolkata" }, NOW, "UTC").timeZone).toBe(
+      "Asia/Kolkata",
+    );
+    expect(normalizeRetention({ timeZone: "Mars/Olympus" }).timeZone).toBe("");
+    expect(normalizeInsights({ timeZone: "Europe/Paris" }).timeZone).toBe("Europe/Paris");
+    expect(funnelBody({ ...f, steps: ["A", "B"] }, NOW, "Asia/Kolkata")).toMatchObject({
+      to: "2026-12-11T18:30:00.000Z",
     });
   });
 });

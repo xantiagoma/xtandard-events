@@ -96,7 +96,9 @@ export function determinedPartition(): Map<string, string[]> {
 }
 
 /** The steps of one writer (deterministic in `seed`; message ids unique across writers). */
-export function planSteps(spec: Pick<WriterSpec, "scenario" | "writer" | "writers" | "seed">): Step[] {
+export function planSteps(
+  spec: Pick<WriterSpec, "scenario" | "writer" | "writers" | "seed">,
+): Step[] {
   const random = rng(spec.seed);
   const all: (Record<string, unknown> | { erase: string })[] = [];
   if (spec.scenario === "determined") {
@@ -117,7 +119,8 @@ export function planSteps(spec: Pick<WriterSpec, "scenario" | "writer" | "writer
       const r = random();
       if (r < 0.35) all.push({ type: "track", event: "Clicked", anonymousId: pick(anon) });
       else if (r < 0.5) all.push({ type: "track", event: "Bought", userId: pick(users) });
-      else if (r < 0.75) all.push({ type: "identify", userId: pick(users), anonymousId: pick(anon) });
+      else if (r < 0.75)
+        all.push({ type: "identify", userId: pick(users), anonymousId: pick(anon) });
       else if (r < 0.85) {
         const [a, b] = [pick(users), pick(users)];
         if (a !== b) all.push({ type: "alias", previousId: a, userId: b });
@@ -279,7 +282,9 @@ export async function checkInvariants(
   }
   if (store.capabilities.rollups) {
     const range = { project, from: BASE - DAY, to: BASE + 4 * DAY, interval: "day" as const };
-    const scan = [{ field: "event", filter: { kind: "text" as const, operator: "isNotNull" as const } }];
+    const scan = [
+      { field: "event", filter: { kind: "text" as const, operator: "isNotNull" as const } },
+    ];
     const fast = await store.trends({ ...range, series: [{ event: "$any", math: "total" }] });
     const slow = await store.trends({
       ...range,

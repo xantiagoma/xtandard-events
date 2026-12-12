@@ -31,7 +31,7 @@ import { decodeCursor, encodeCursor } from "../reports/cursor.ts";
 import type { CompiledFilter } from "../reports/fields.ts";
 import { listLimit, normalizeEventList, normalizeExport } from "../reports/list.ts";
 import { byFirstCountThenValue, funnelSteps } from "../reports/reference.ts";
-import { bucketList, bucketMs, dayStart, iso, weekStart } from "../reports/time.ts";
+import { bucketMs, dayStart, weekStart } from "../reports/time.ts";
 import {
   ANY_EVENT,
   validateFunnel,
@@ -56,6 +56,7 @@ import {
 import {
   breakdownValue,
   bucketExpr,
+  bucketKeyExpr,
   cases,
   exprMatch,
   filterExpr,
@@ -335,6 +336,7 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
   const names = mongoCollectionNames(options.collectionPrefix);
   const capabilities: EventStoreCapabilities = {
     ...DEFAULT_CAPABILITIES,
+    timeZones: true,
     // Reachable through aggregation pipelines (docs/STORE.md), not SQL.
     sql: false,
     // A lease document per project (mutual exclusion across processes; no rollback).
@@ -541,7 +543,7 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
     stages.push({
       $project: {
         _id: 0,
-        b: bucketExpr("$timestamp", q.interval),
+        b: bucketKeyExpr("$timestamp", q.grid),
         ...(q.breakdown ? { bv: breakdownValue(q.breakdown.field) } : {}),
         v,
       },
@@ -604,16 +606,17 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
     total: number,
     breakdown?: string,
   ): TrendsLine {
-    const values = new Map<number, number>();
-    for (const r of bucketRows) values.set(r.b!, r.n);
+    const { grid } = q;
+    const values = Array.from({ length: grid.count }, () => 0);
+    for (const r of bucketRows) {
+      const i = grid.indexOfKey(r.b!);
+      if (i >= 0 && i < grid.count) values[i] = r.n;
+    }
     return {
       series: index,
       label: q.series[index]!.label,
       ...(breakdown === undefined ? {} : { breakdown }),
-      buckets: bucketList(q.from, q.to, q.interval).map((b) => ({
-        at: iso(b),
-        value: values.get(b) ?? 0,
-      })),
+      buckets: values.map((value, i) => ({ at: grid.labels[i]!, value })),
       total,
     };
   }
@@ -664,22 +667,23 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
         { $group: { _id: { day: "$day", event: "$event" }, n: { $sum: "$count" } } },
       ])
       .toArray();
-    const starts = bucketList(q.from, q.to, q.interval);
+    // rollups are UTC days: only a UTC grid reaches here (canUseRollups)
+    const { grid } = q;
     return q.series.map((s, index) => {
-      const values = new Map<number, number>(starts.map((b) => [b, 0]));
+      const values = Array.from({ length: grid.count }, () => 0);
       let total = 0;
       for (const r of rows) {
         if (s.event !== ANY_EVENT && String(r._id.event) !== s.event) continue;
         const day = num(r._id.day);
-        const b = q.interval === "day" ? day : weekStart(day);
+        const i = grid.indexOfKey(q.interval === "day" ? day : weekStart(day));
         const n = num(r.n);
-        values.set(b, (values.get(b) ?? 0) + n);
+        if (i >= 0) values[i]! += n;
         total += n;
       }
       return {
         series: index,
         label: s.label,
-        buckets: starts.map((b) => ({ at: iso(b), value: values.get(b) ?? 0 })),
+        buckets: values.map((value, i) => ({ at: grid.labels[i]!, value })),
         total,
       };
     });
@@ -1317,9 +1321,9 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
 
     async retention(query) {
       const q = validateRetention(query, capabilities);
+      // keys are local wall-clock ms floored to a day / week: period k = (key − cohort key) / P
       const P = bucketMs(q.interval);
-      const starts = bucketList(q.from, q.to, q.interval);
-      const lastEnd = starts.at(-1)! + q.periods * P;
+      const { grid } = q;
       // Entry rows {u, e}: the person's firstSeen, or its first startEvent over all history.
       const entry =
         q.startEvent === null
@@ -1345,12 +1349,12 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
         // Return rows {u, b, mt}: per person and bucket, the latest return time.
         {
           $match: stepMatch(q.project, q.returnEvent, q.where, {
-            timestamp: { $gte: starts[0]!, $lt: lastEnd },
+            timestamp: { $gte: grid.starts[0]!, $lt: grid.end },
           }),
         },
         {
           $group: {
-            _id: { d: "$distinctId", b: bucketExpr("$timestamp", q.interval) },
+            _id: { d: "$distinctId", b: bucketKeyExpr("$timestamp", grid) },
             mt: { $max: "$timestamp" },
           },
         },
@@ -1362,7 +1366,7 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
         { $unionWith: entry },
         { $group: { _id: "$u", e: { $min: "$e" }, r: { $push: "$r" } } },
         { $match: { e: { $ne: null } } },
-        { $set: { cs: bucketExpr("$e", q.interval) } },
+        { $set: { cs: bucketKeyExpr("$e", grid) } },
         {
           $facet: {
             sizes: [{ $group: { _id: "$cs", n: { $sum: 1 } } }],
@@ -1391,20 +1395,23 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
         },
       ];
       const [out] = await (await C.events()).aggregate(stages, AGG).toArray();
-      const index = new Map(starts.map((b, i) => [b, i]));
-      const cohorts = starts.map((b) => ({
-        at: iso(b),
+      const cohorts = grid.labels.slice(0, grid.count).map((at) => ({
+        at,
         size: 0,
         counts: Array.from({ length: q.periods }, () => 0),
       }));
+      const indexOf = (key: number): number => {
+        const i = grid.indexOfKey(key);
+        return i < grid.count ? i : -1;
+      };
       for (const r of (out?.sizes ?? []) as Document[]) {
-        const i = index.get(num(r._id));
-        if (i !== undefined) cohorts[i]!.size = num(r.n);
+        const i = indexOf(num(r._id));
+        if (i >= 0) cohorts[i]!.size = num(r.n);
       }
       for (const r of (out?.cells ?? []) as Document[]) {
-        const i = index.get(num(r._id.cs));
+        const i = indexOf(num(r._id.cs));
         const k = num(r._id.k);
-        if (i !== undefined && k >= 0 && k < q.periods) cohorts[i]!.counts[k] = num(r.n);
+        if (i >= 0 && k >= 0 && k < q.periods) cohorts[i]!.counts[k] = num(r.n);
       }
       return { interval: q.interval, periods: q.periods, cohorts };
     },

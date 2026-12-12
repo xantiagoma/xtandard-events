@@ -9,13 +9,17 @@ import type { Interval } from "../types.ts";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** A UTC bucket start as an axis label (`"Dec 3"`) or a tooltip title (`"Wed, Dec 3, 2026"`). */
+/**
+ * A bucket start as an axis label (`"Dec 3"`) or a tooltip title (`"Wed, Dec 3, 2026"`). Reads
+ * the local date `at` carries (its first ten characters: bucket labels are local ISO-8601 with
+ * an offset, ADR 0014), so the label is the bucket's day in the report's time zone.
+ */
 export function bucketLabel(
   at: string,
   interval: Interval,
   style: "axis" | "tooltip" = "axis",
 ): string {
-  const d = new Date(at);
+  const d = new Date(/^\d{4}-\d{2}-\d{2}/.test(at) ? `${at.slice(0, 10)}T00:00:00Z` : at);
   if (Number.isNaN(d.getTime())) return at;
   const md = `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
   if (style === "axis") return md;

@@ -13,12 +13,16 @@ Two stores, as in the library (ADR 0002):
 
 - **The event store** (events, identities, persons, accounts): `--store`, or `EVENTS_STORE`.
 
-  | Spec             | Store                                                                  |
-  | ---------------- | ---------------------------------------------------------------------- |
-  | `memory`         | in-process, gone on exit (demos, tests)                                |
-  | `sqlite:<file>`  | SQLite: `bun:sqlite` under Bun, `@libsql/client` under Node; WAL mode  |
-  | `postgres:<url>` | Postgres through `pg` (the URL may also be given bare: `postgres://…`) |
-  | `duckdb:<file>`  | DuckDB through `@duckdb/node-api` (optional peer); `:memory:` works    |
+  | Spec                            | Store                                                                                                   |
+  | ------------------------------- | ------------------------------------------------------------------------------------------------------- |
+  | `memory`                        | in-process, gone on exit (demos, tests)                                                                 |
+  | `sqlite:<file>`                 | SQLite: `bun:sqlite` under Bun, `@libsql/client` under Node; WAL mode                                   |
+  | `postgres:<url>`                | Postgres through `pg` (the URL may also be given bare: `postgres://…`)                                  |
+  | `duckdb:<file>`                 | DuckDB through `@duckdb/node-api` (optional peer); `:memory:` works                                     |
+  | `timescale:<url>`               | TimescaleDB through `pg` (`timescale:postgres://…`)                                                     |
+  | `mysql:<url>` / `mariadb:<url>` | MySQL 8 / MariaDB through `mysql2` (`mysql://…` works bare)                                             |
+  | `clickhouse:<url>`              | ClickHouse over HTTP (`clickhouse:http://user:pass@host:8123/db`); config falls back to the file driver |
+  | `mongodb:<url>`                 | MongoDB through `mongodb` (`mongodb://…/db`, the path names the database)                               |
 
   With neither, `DATABASE_URL` or `POSTGRES_URL` selects Postgres, else `sqlite:./.events/events.db`.
 

@@ -61,6 +61,12 @@ export function canPerform(
 
 export const ShellContext = React.createContext<Shell | null>(null);
 
+/** The active project's report time zone (`"UTC"` until `/config` says otherwise). */
+export function useProjectZone(): string {
+  const { config, project } = useShell();
+  return config.projects?.find((p) => p.id === project)?.timezone ?? "UTC";
+}
+
 /** The shell of the enclosing App. */
 export function useShell(): Shell {
   const ctx = React.useContext(ShellContext);

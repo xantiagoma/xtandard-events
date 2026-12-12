@@ -90,7 +90,10 @@ export const DEFAULT_CAPABILITIES: EventStoreCapabilities = {
 /** Epoch ms or an ISO-8601 string. */
 export type TimeInput = number | string;
 
-/** Report bucket size (UTC; `week` = ISO week starting Monday). */
+/**
+ * Report bucket size: a calendar day or an ISO week (starting Monday 00:00), in the report's time
+ * zone (UTC unless `timeZone` says otherwise, ADR 0014).
+ */
 export type Interval = "day" | "week";
 
 /**
@@ -259,9 +262,18 @@ export interface TrendsQuery {
   breakdown?: Breakdown;
   /** Applied to every series (AND). */
   where?: Where;
+  /**
+   * IANA time zone the buckets follow (local days / ISO weeks, DST-aware; ADR 0014). Default
+   * `"UTC"`; the engine fills in the project's `timezone`. `from` / `to` stay instants.
+   */
+  timeZone?: string;
 }
 
-/** One bucket. `at` is the UTC bucket start (ISO-8601). */
+/**
+ * One bucket. `at` is the bucket start in the report's time zone, ISO-8601 with its offset
+ * (`2026-03-08T00:00:00.000-05:00`; `Z` when the offset is 0, so UTC reads like
+ * `toISOString()`). Its first ten characters are the local date.
+ */
 export interface TrendsBucket {
   at: string;
   value: number;
@@ -354,11 +366,16 @@ export interface RetentionQuery {
   /** Periods per cohort, 1–26. Default 8. */
   periods?: number;
   where?: Where;
+  /**
+   * IANA time zone of the cohort and period buckets (local days / ISO weeks, DST-aware; ADR
+   * 0014). Default `"UTC"`; the engine fills in the project's `timezone`.
+   */
+  timeZone?: string;
 }
 
 /** One cohort row. `counts[k]` = members active in period k (k = 0 is the cohort period). */
 export interface RetentionCohort {
-  /** Cohort period start (UTC ISO-8601). */
+  /** Cohort period start in the report's time zone (ISO-8601 with offset, see `TrendsBucket.at`). */
   at: string;
   size: number;
   /** Length `periods`; periods after "now" are still computed (they are 0). */

@@ -280,6 +280,27 @@ describe("query + admin API", () => {
       req("/api/projects/web", { method: "PATCH", json: { name: "Website" } }),
     );
     expect(await body(patched)).toMatchObject({ name: "Website" });
+    const zoned = await handler.fetch(
+      req("/api/projects/web", { method: "PATCH", json: { timezone: "Asia/Kolkata" } }),
+    );
+    expect(await body(zoned)).toMatchObject({ timezone: "Asia/Kolkata" });
+    const badZone = await handler.fetch(
+      req("/api/projects/web", { method: "PATCH", json: { timezone: "Mars/Olympus" } }),
+    );
+    expect(badZone.status).toBe(400);
+    const zonedReport = await body<{ lines: { buckets: { at: string }[] }[] }>(
+      await handler.fetch(
+        req("/api/projects/web/trends", {
+          json: {
+            from: "2026-03-08T00:00:00+05:30",
+            to: "2026-03-09T00:00:00+05:30",
+            interval: "day",
+            series: [{ event: "$any", math: "total" }],
+          },
+        }),
+      ),
+    );
+    expect(zonedReport.lines[0]!.buckets[0]!.at).toBe("2026-03-08T00:00:00.000+05:30");
     expect(await body(await handler.fetch(req("/api/projects/web")))).toMatchObject({
       name: "Website",
     });

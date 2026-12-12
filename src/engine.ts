@@ -57,6 +57,7 @@ import {
 } from "./projects.ts";
 import { normalizeEventList, normalizeExport } from "./reports/list.ts";
 import { validateFunnel, validateRetention, validateTrends } from "./reports/validate.ts";
+import { normalizeTimeZone, UTC } from "./reports/zone.ts";
 import type {
   BotMode,
   EventType,
@@ -459,6 +460,27 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
     if (!store.capabilities[flag]) throw new UnsupportedError(`This event store has no ${what}`);
   };
 
+  /** A project `timezone` must be one the store can bucket by (ADR 0014). */
+  const assertProjectZone = (timezone: unknown, path = "timezone"): void => {
+    if (timezone === undefined) return;
+    if (normalizeTimeZone(timezone, path) !== UTC && !store.capabilities.timeZones) {
+      throw new ValidationError([
+        { path, message: "this event store buckets in UTC only (capabilities.timeZones)" },
+      ]);
+    }
+  };
+  for (const p of options.projects ?? []) assertProjectZone(p.timezone, "projects[].timezone");
+
+  /** A report query in the project's time zone unless it names one (ADR 0014). */
+  const inProjectZone = async <Q extends { project: string; timeZone?: string }>(
+    q: Q,
+  ): Promise<Q> => {
+    const project = await registry.require(q.project);
+    return q.timeZone === undefined && project.timezone !== UTC
+      ? { ...q, timeZone: project.timezone }
+      : q;
+  };
+
   // ── ingest ──
   async function ingest(
     messages: readonly unknown[],
@@ -745,8 +767,7 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
       async trends(q) {
         requireCapability("trends", "trends");
         validateTrends(q, store.capabilities);
-        await registry.require(q.project);
-        return store.trends(q);
+        return store.trends(await inProjectZone(q));
       },
       async funnel(q) {
         requireCapability("funnels", "funnels");
@@ -757,8 +778,7 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
       async retention(q) {
         requireCapability("retention", "retention");
         validateRetention(q, store.capabilities);
-        await registry.require(q.project);
-        return store.retention(q);
+        return store.retention(await inProjectZone(q));
       },
       async events(q) {
         const n = normalizeEventList(q);
@@ -844,6 +864,7 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
       async create(input, opts = {}) {
         assertWritable("projects.create");
         const actor = opts.actor ?? null;
+        assertProjectZone(input?.timezone);
         const project = await registry.draftCreate(input);
         await before({ type: "project.create", project, actor });
         warnMemory();
@@ -856,6 +877,7 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
       async update(id, patch, opts = {}) {
         assertWritable("projects.update");
         const actor = opts.actor ?? null;
+        assertProjectZone(patch?.timezone);
         const [project, previous] = await registry.draftUpdate(id, patch);
         await before({ type: "project.update", project, previous, actor });
         warnMemory();

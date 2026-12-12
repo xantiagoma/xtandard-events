@@ -18,3 +18,4 @@ Each record states one decision, its context and its consequences. A deviation f
 | [0011](./0011-tracking-plan.md)                  | Tracking plan (typed event catalog)                                                            |
 | [0012](./0012-non-goals.md)                      | Non-goals for 0.1                                                                              |
 | [0013](./0013-store-matrix.md)                   | The 0.2+ event-store matrix (built, partial, skipped)                                          |
+| [0014](./0014-time-zones.md)                     | Time-zone buckets: local days / ISO weeks, boundaries computed in TS, UTC-only rollups         |

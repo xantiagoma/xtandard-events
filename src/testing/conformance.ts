@@ -11,6 +11,7 @@
 import type { EventType, StoredEvent } from "../schema.ts";
 import type { EventStore, FunnelLine, Page, TrendsLine } from "../store/contract.ts";
 import { loadReportFixtures, reportFixtures } from "./fixtures.ts";
+import { loadZoneFixtures, zoneFixtures } from "./zone-fixtures.ts";
 
 /** The matchers the suite uses. vitest's and `bun:test`'s `expect` both satisfy it. */
 export interface ConformanceMatchers {
@@ -1202,6 +1203,66 @@ export function runEventStoreConformance(
             total: 0,
           },
         ]);
+      });
+    });
+
+    describe("time zones (capabilities.timeZones, ADR 0014)", () => {
+      for (const c of zoneFixtures.trends) {
+        test(`trends: ${c.name}`, async (s) => {
+          if (!s.capabilities.timeZones) return;
+          const p = freshProject("tz");
+          await loadZoneFixtures(s, p);
+          await loadZoneFixtures(s, freshProject("noise"));
+          const r = await s.trends({ ...c.query, project: p });
+          expect(r.lines).toEqual(c.expected);
+          expect(r.fromRollups ?? false).toBe(false);
+        });
+      }
+
+      for (const c of zoneFixtures.retention) {
+        test(`retention: ${c.name}`, async (s) => {
+          if (!s.capabilities.timeZones) return;
+          const p = freshProject("tzr");
+          await loadZoneFixtures(s, p);
+          await loadZoneFixtures(s, freshProject("noise"));
+          expect(await s.retention({ ...c.query, project: p })).toEqual(c.expected);
+        });
+      }
+
+      test('UTC is the default; an explicit "UTC" changes nothing (rollups included)', async (s) => {
+        const p = freshProject("tzu");
+        await loadReportFixtures(s, p);
+        const q = {
+          project: p,
+          from: "2026-03-02",
+          to: "2026-03-09",
+          interval: "day" as const,
+          series: [{ event: "$any", math: "total" as const }],
+        };
+        const implicit = await s.trends(q);
+        const explicit = await s.trends({ ...q, timeZone: "UTC" });
+        expect(explicit).toEqual(implicit);
+        expect(implicit.lines[0]!.buckets[0]!.at).toBe("2026-03-02T00:00:00.000Z");
+      });
+
+      test("an unknown zone is a ValidationError; a zone on a UTC-only store a ReportLimitError", async (s) => {
+        const p = freshProject("tzv");
+        const base = {
+          project: p,
+          from: "2026-03-02",
+          to: "2026-03-09",
+          interval: "day" as const,
+          series: [{ event: "$any", math: "total" as const }],
+        };
+        expect(await errorName(() => s.trends({ ...base, timeZone: "Mars/Olympus" }))).toBe(
+          "ValidationError",
+        );
+        expect(await errorName(() => s.trends({ ...base, timeZone: "+05:30" }))).toBe(
+          "ValidationError",
+        );
+        expect(
+          await errorName(() => s.retention({ ...base, timeZone: "Europe/Berlin", periods: 2 })),
+        ).toBe(s.capabilities.timeZones ? "none" : "ReportLimitError");
       });
     });
   });

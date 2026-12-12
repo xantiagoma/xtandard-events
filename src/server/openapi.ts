@@ -76,6 +76,23 @@ const eventType: Schema = {
   type: "string",
   enum: ["track", "page", "screen", "identify", "group", "alias"],
 };
+const timezone: Schema = {
+  type: "string",
+  description:
+    'IANA time zone the project\'s reports bucket by (local days / ISO weeks, DST-aware). Default "UTC".',
+  examples: ["UTC", "America/New_York"],
+};
+const timeZone: Schema = {
+  type: "string",
+  description:
+    'IANA time zone of the buckets (e.g. "America/New_York"). Default: the project\'s `timezone`.',
+};
+const bucketAt: Schema = {
+  type: "string",
+  format: "date-time",
+  description:
+    "Bucket start in the report's time zone, with its offset (`2026-03-08T00:00:00.000-05:00`; `Z` in UTC).",
+};
 
 const schemas: Record<string, Schema> = {
   Health: obj({ ok: bool }, ["ok"]),
@@ -160,7 +177,7 @@ const schemas: Record<string, Schema> = {
       ipMode,
       botMode,
       clientGroups,
-      timezone: { type: "string", enum: ["UTC"] },
+      timezone,
       static: { ...bool, description: "Declared in code (read-only)." },
       createdAt: time,
       updatedAt: time,
@@ -175,10 +192,11 @@ const schemas: Record<string, Schema> = {
       ipMode,
       botMode,
       clientGroups,
+      timezone,
     },
     ["id"],
   ),
-  UpdateProject: obj({ name: str, ipMode, botMode, clientGroups }),
+  UpdateProject: obj({ name: str, ipMode, botMode, clientGroups, timezone }),
   WriteKey: obj(
     { key: str, project: str, label: str, createdAt: time, revokedAt: { ...nullableStr } },
     ["key", "project", "label", "createdAt", "revokedAt"],
@@ -223,6 +241,7 @@ const schemas: Record<string, Schema> = {
       },
       breakdown,
       where,
+      timeZone,
     },
     ["from", "to", "interval", "series"],
   ),
@@ -235,7 +254,10 @@ const schemas: Record<string, Schema> = {
             series: int,
             label: str,
             breakdown: str,
-            buckets: { type: "array", items: obj({ at: time, value: num }, ["at", "value"]) },
+            buckets: {
+              type: "array",
+              items: obj({ at: bucketAt, value: num }, ["at", "value"]),
+            },
             total: num,
           },
           ["series", "label", "buckets", "total"],
@@ -291,6 +313,7 @@ const schemas: Record<string, Schema> = {
       returnEvent: str,
       periods: { ...int, minimum: 1, maximum: 26 },
       where,
+      timeZone,
     },
     ["from", "to", "interval"],
   ),
@@ -300,7 +323,7 @@ const schemas: Record<string, Schema> = {
       periods: int,
       cohorts: {
         type: "array",
-        items: obj({ at: time, size: int, counts: { type: "array", items: int } }, [
+        items: obj({ at: bucketAt, size: int, counts: { type: "array", items: int } }, [
           "at",
           "size",
           "counts",

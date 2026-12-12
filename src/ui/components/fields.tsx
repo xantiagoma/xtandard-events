@@ -1,6 +1,6 @@
 /**
  * Small form pieces for the report builders: a labelled field, the event picker, the field
- * (property path) input with suggestions, the date range picker.
+ * (property path) input with suggestions, the date range picker, the time-zone picker.
  *
  * @module
  */
@@ -11,7 +11,8 @@ import { FILTER_FIELDS } from "../../store/contract.ts";
 import type { EventNameStat } from "../types.ts";
 import { eventLabel } from "../lib/format.ts";
 import { usePropertyKeys } from "../lib/queries.ts";
-import { RANGE_PRESETS, type DateRange, isoDay, rangeBounds, DAY_MS } from "../lib/range.ts";
+import { timeZoneNames } from "../../reports/zone.ts";
+import { RANGE_PRESETS, type DateRange, isoDay, rangeDays } from "../lib/range.ts";
 
 /** A label above a control. */
 export function Field({
@@ -135,15 +136,18 @@ export function DateRangePicker({
   value,
   onChange,
   maxDays = 366,
+  timeZone = "UTC",
 }: {
   value: DateRange;
   onChange: (range: DateRange) => void;
   maxDays?: number;
+  /** The zone whose local days the range counts (presets end today there). */
+  timeZone?: string;
 }): React.ReactElement {
   const presets = RANGE_PRESETS.filter((p) => p.days <= maxDays);
-  const bounds = rangeBounds(value);
-  const fromDay = value.from ?? isoDay(Date.parse(bounds.from));
-  const toDay = value.to ?? isoDay(Date.parse(bounds.to) - DAY_MS);
+  const days = rangeDays(value, Date.now(), timeZone);
+  const fromDay = value.from ?? isoDay(days.from);
+  const toDay = value.to ?? isoDay(days.to);
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Dropdown
@@ -184,5 +188,51 @@ export function DateRangePicker({
         </>
       )}
     </div>
+  );
+}
+
+let zoneOptions: { value: string; label: string }[] | null = null;
+
+/** Every zone the runtime knows, as dropdown options (computed once). */
+function allZones(): { value: string; label: string }[] {
+  zoneOptions ??= timeZoneNames().map((z) => ({ value: z, label: z.replaceAll("_", " ") }));
+  return zoneOptions;
+}
+
+/**
+ * An IANA time-zone select (ADR 0014). With `projectZone`, the first option (`""`) follows the
+ * project's zone; without it, a zone must be picked.
+ */
+export function TimeZonePicker({
+  value,
+  onChange,
+  projectZone,
+  disabled,
+  label = "Time zone",
+  className,
+}: {
+  value: string;
+  onChange: (timeZone: string) => void;
+  projectZone?: string;
+  disabled?: boolean;
+  label?: string;
+  className?: string;
+}): React.ReactElement {
+  const options = [
+    ...(projectZone === undefined
+      ? []
+      : [{ value: "", label: `Project (${projectZone.replaceAll("_", " ")})` }]),
+    ...allZones(),
+  ];
+  if (value && !options.some((o) => o.value === value)) options.push({ value, label: value });
+  return (
+    <Dropdown
+      value={value}
+      onValueChange={onChange}
+      options={options}
+      disabled={disabled}
+      aria-label={label}
+      className={cn("min-w-[200px]", className)}
+    />
   );
 }

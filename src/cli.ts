@@ -1,8 +1,8 @@
 /**
  * `xtandard-events` CLI. Operates on the same event store and config storage your app uses:
  *
- * - the **event store** via `--store memory | sqlite:<file> | postgres:<url> | duckdb:<file> |
- *   mongodb:<url> | clickhouse:<http url>` (or `EVENTS_STORE`;
+ * - the **event store** via `--store memory | sqlite:<file> | postgres:<url> | …` (see
+ *   `openStore`; or `EVENTS_STORE`;
  *   with neither, `DATABASE_URL` / `POSTGRES_URL` selects Postgres, else
  *   `sqlite:./.events/events.db`). SQLite runs on `bun:sqlite` under Bun and on `@libsql/client`
  *   under Node;
@@ -102,7 +102,7 @@ const STORAGE_REGISTRY = storageRegistryFrom({
 /** An opened event store, with what it needs to close. */
 export interface OpenedStore {
   store: EventStore & { kv?: () => EventsStorage };
-  /** `memory`, `sqlite:<file>`, `postgres:<redacted url>` or `duckdb:<file>`. */
+  /** The store spec, with any password redacted. */
   description: string;
   /**
    * The config storage `--storage store` means when the store has no `kv()`: `memory` for the
@@ -124,7 +124,7 @@ export function resolveStoreSpec(flag: string | undefined, source: Env): string 
   return DEFAULT_STORE;
 }
 
-/** Open an event store from a spec: `memory`, `sqlite:<file>`, `postgres:<url>`, `duckdb:<file>`. */
+/** Open an event store from a `--store` spec (see the usage text for the schemes). */
 export async function openStore(spec: string): Promise<OpenedStore> {
   if (spec.startsWith("duckdb:")) {
     const file = spec.slice("duckdb:".length);
@@ -205,36 +205,54 @@ export async function openStore(spec: string): Promise<OpenedStore> {
       close: async () => pool.end(),
     };
   }
-  if (spec.startsWith("mongodb:")) {
-    // `mongodb:mongodb://…/db` (or `mongodb+srv://…`); the database is the URL's path.
-    const url = spec.slice("mongodb:".length);
-    if (!/^mongodb(\+srv)?:\/\//.test(url)) {
-      throw new UsageError(
-        '--store mongodb:<url> needs a URL (e.g. "mongodb:mongodb://localhost/app")',
-      );
-    }
-    const dbName = new URL(url.replace(/^mongodb(\+srv)?:/, "http:")).pathname.slice(1);
-    const { createMongoEventStore } =
-      await entry("store-mongodb")<typeof import("./entry-store-mongodb.ts")>();
-    const store = createMongoEventStore({ url, ...(dbName ? { dbName } : {}) });
-    return { store, description: `mongodb:${redact(url)}`, close: () => store.close() };
+  if (spec.startsWith("timescale:")) {
+    const url = afterScheme(spec, "timescale", ["postgres:", "postgresql:"]);
+    const { createTimescaleEventStore } =
+      await entry("store-timescale")<typeof import("./entry-store-timescale.ts")>();
+    const pg = (await import("pg" as string)) as {
+      default?: { Pool: new (o: object) => { end(): Promise<void> } };
+      Pool?: new (o: object) => { end(): Promise<void> };
+    };
+    const Pool = (pg.Pool ?? pg.default?.Pool)!;
+    const { drizzle } = await import("drizzle-orm/node-postgres" as string);
+    const pool = new Pool({ connectionString: url });
+    return {
+      store: createTimescaleEventStore({ db: drizzle(pool) }),
+      description: `timescale:${redact(url)}`,
+      close: async () => pool.end(),
+    };
+  }
+  if (spec.startsWith("mysql:") || spec.startsWith("mariadb:")) {
+    const scheme = spec.startsWith("mysql:") ? "mysql" : "mariadb";
+    const url = afterScheme(spec, scheme, ["mysql:", "mariadb:"]).replace(/^mariadb:/, "mysql:");
+    const { createMysqlEventStore } =
+      await entry("store-mysql")<typeof import("./entry-store-mysql.ts")>();
+    const mysql = (await import("mysql2/promise" as string)) as {
+      default?: { createPool(o: object): { end(): Promise<void> } };
+      createPool?: (o: object) => { end(): Promise<void> };
+    };
+    const createPool = (mysql.createPool ?? mysql.default?.createPool)!;
+    const { drizzle } = await import("drizzle-orm/mysql2" as string);
+    const pool = createPool({ uri: url });
+    return {
+      store: createMysqlEventStore({ db: drizzle({ client: pool }) }),
+      description: `${scheme}:${redact(url)}`,
+      close: async () => pool.end(),
+    };
   }
   if (spec.startsWith("clickhouse:")) {
-    // `clickhouse:http(s)://user:password@host:8123/database`.
-    const raw = spec.slice("clickhouse:".length);
-    if (!/^https?:\/\//.test(raw)) {
-      throw new UsageError(
-        '--store clickhouse:<url> needs an HTTP URL (e.g. "clickhouse:http://localhost:8123/default")',
-      );
-    }
-    const u = new URL(raw);
-    const database = u.pathname.slice(1);
-    const username = decodeURIComponent(u.username);
-    const password = decodeURIComponent(u.password);
+    const raw = afterScheme(spec, "clickhouse", ["http:", "https:"]);
+    const parsed = new URL(raw);
+    const username = decodeURIComponent(parsed.username) || undefined;
+    const password = decodeURIComponent(parsed.password) || undefined;
+    const database = parsed.pathname.replace(/^\/+/, "") || undefined;
+    parsed.username = "";
+    parsed.password = "";
+    parsed.pathname = "/";
     const { createClickhouseEventStore } =
       await entry("store-clickhouse")<typeof import("./entry-store-clickhouse.ts")>();
     const store = createClickhouseEventStore({
-      url: u.origin,
+      url: parsed.toString().replace(/\/$/, ""),
       ...(database ? { database } : {}),
       ...(username ? { username } : {}),
       ...(password ? { password } : {}),
@@ -246,9 +264,33 @@ export async function openStore(spec: string): Promise<OpenedStore> {
       close: async () => {},
     };
   }
+  if (spec.startsWith("mongodb:") || spec.startsWith("mongodb+srv:")) {
+    const url = spec.startsWith("mongodb:mongodb") ? spec.slice("mongodb:".length) : spec;
+    const dbName = new URL(url).pathname.replace(/^\/+/, "") || undefined;
+    const { createMongoEventStore } =
+      await entry("store-mongodb")<typeof import("./entry-store-mongodb.ts")>();
+    const store = createMongoEventStore({ url, ...(dbName ? { dbName } : {}) });
+    return {
+      store,
+      description: `mongodb:${redact(url)}`,
+      close: () => store.close(),
+    };
+  }
   throw new UsageError(
-    `Unknown --store "${spec}" (expected memory, sqlite:<file>, postgres:<url>, duckdb:<file>, mongodb:<url> or clickhouse:<url>)`,
+    `Unknown --store "${spec}" (expected memory, sqlite:<file>, postgres:<url>, timescale:<url>, mysql:<url>, mariadb:<url>, clickhouse:<url>, mongodb:<url> or duckdb:<file>)`,
   );
+}
+
+/**
+ * The URL in a `--store <scheme>:<url>` spec. `mysql:mysql://…` and `mysql://…` are the same;
+ * `protocols` are the URL schemes that may follow the store scheme.
+ */
+function afterScheme(spec: string, scheme: string, protocols: readonly string[]): string {
+  const rest = spec.slice(scheme.length + 1);
+  if (protocols.some((p) => rest.startsWith(p))) return rest;
+  if (protocols.some((p) => spec.startsWith(`${p}//`))) return spec;
+  if (!rest) throw new UsageError(`--store ${scheme}:<url> needs a URL`);
+  return `${protocols[0]}${rest.startsWith("//") ? "" : "//"}${rest}`;
 }
 
 /** `store/duckdb` (needs the optional `@duckdb/node-api` peer: a clear error without it). */
@@ -340,8 +382,9 @@ Commands:
   migrate                            Create the event-store tables (every command does it too).
 
 Global options:
-  --store <spec>                      memory | sqlite:<file> | postgres:<url> | duckdb:<file>
-                                      | mongodb:<url> | clickhouse:<http url>
+  --store <spec>                      memory | sqlite:<file> | postgres:<url> | timescale:<url> |
+                                      mysql:<url> | mariadb:<url> | clickhouse:<url> |
+                                      mongodb:<url> | duckdb:<file>
                                       Env: EVENTS_STORE; else DATABASE_URL / POSTGRES_URL → postgres;
                                       else ${DEFAULT_STORE}.
   --storage <driver>                  Projects + write keys: ${STORAGE_DRIVERS.join(" | ")}

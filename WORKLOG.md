@@ -71,3 +71,15 @@ parquet`). No `kv()` on DuckDB (no kit DuckDB KV driver): the CLI keeps config i
 - 0.2.0 released from CI: MySQL/MariaDB, TimescaleDB, DuckDB (+ Parquet), ClickHouse stores — full
   conformance on each, live in CI. ADR 0013 (store matrix) + Timescale amendment.
 - In progress: MongoDB store (t12m), time zones (t12n, ADR 0014).
+
+## 2026-12-11 — time-zone buckets (worker events-tz, ADR 0014)
+
+- Trends and retention bucket by local days / ISO weeks of an IANA zone: the query's `timeZone`,
+  else `Project.timezone` (now any IANA name, default UTC; editable in the panel).
+  `src/reports/zone.ts` builds the grid from `Intl` (boundaries, `at` labels with offsets, offset
+  spans); the reference uses the boundaries, SQL stores group by `bucketExpr(t + CASE offset)` — no tz
+  database anywhere. Rollups answer UTC grids only. `capabilities.timeZones: true` on memory,
+  Postgres, SQLite/libsql, DuckDB, MySQL, Timescale, ClickHouse, MongoDB.
+- Hand-computed `zoneFixtures` (New York spring/fall DST days and weeks, Kolkata +05:30, retention
+  day + week) in the conformance suite; a property test checks key == boundary bucket for every
+  `Intl` zone.

@@ -50,7 +50,7 @@ import type {
 } from "../types.ts";
 import { errorMessage } from "../types.ts";
 import { CodeBlock } from "../components/CodeBlock.tsx";
-import { DateRangePicker, Field } from "../components/fields.tsx";
+import { DateRangePicker, Field, TimeZonePicker } from "../components/fields.tsx";
 import { InstallSnippets } from "../components/Snippets.tsx";
 import { keys, useWrite } from "../lib/queries.ts";
 import { rangeBounds, type DateRange } from "../lib/range.ts";
@@ -274,7 +274,7 @@ function ProjectDetail({ project }: { project: Project }) {
 }
 
 function SettingsCard({ project }: { project: Project }) {
-  const { can, go } = useShell();
+  const { can, go, capabilities } = useShell();
   const editable = can("projects:write") && !project.static;
   const deletable = can("projects:delete") && !project.static;
   const [name, setName] = React.useState(project.name);
@@ -282,15 +282,24 @@ function SettingsCard({ project }: { project: Project }) {
   const [botMode, setBotMode] = React.useState(project.botMode);
   const savedGroups = project.clientGroups ?? "trust";
   const [clientGroups, setClientGroups] = React.useState<ClientGroupsMode>(savedGroups);
+  const [timezone, setTimezone] = React.useState(project.timezone);
   const [deleting, setDeleting] = React.useState(false);
   const [typed, setTyped] = React.useState("");
   const dirty =
     name !== project.name ||
     ipMode !== project.ipMode ||
     botMode !== project.botMode ||
-    clientGroups !== savedGroups;
+    clientGroups !== savedGroups ||
+    timezone !== project.timezone;
   const save = useWrite(
-    () => updateProject(project.id, { name: name.trim(), ipMode, botMode, clientGroups }),
+    () =>
+      updateProject(project.id, {
+        name: name.trim(),
+        ipMode,
+        botMode,
+        clientGroups,
+        ...(timezone !== project.timezone ? { timezone } : {}),
+      }),
     {
       success: "Saved the project",
       error: "Could not save the project",
@@ -365,9 +374,19 @@ function SettingsCard({ project }: { project: Project }) {
               aria-label="Accounts from write keys"
             />
           </Field>
+          <Field label="Report time zone">
+            <TimeZonePicker
+              value={timezone}
+              disabled={!editable || !capabilities.timeZones}
+              onChange={setTimezone}
+              label="Report time zone"
+            />
+          </Field>
         </div>
         <p className="text-[12px] text-muted-foreground">
-          Timezone: UTC · Created {formatDate(project.createdAt)}
+          Reports bucket by local days and weeks of the report time zone
+          {capabilities.timeZones ? "" : " (this event store reports in UTC only)"}. Created{" "}
+          {formatDate(project.createdAt)}
         </p>
         {editable && (
           <div>

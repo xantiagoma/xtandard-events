@@ -18,7 +18,7 @@ import { escapeLike } from "@xtandard/lib/filters";
 import { ACTIVITY_TYPES, type EventType, type JsonObject, type StoredEvent } from "../../schema.ts";
 import { decodeCursor, encodeCursor } from "../../reports/cursor.ts";
 import { listLimit, normalizeEventList, normalizeExport } from "../../reports/list.ts";
-import { bucketList, dayStart, iso, weekStart } from "../../reports/time.ts";
+import { dayStart, weekStart } from "../../reports/time.ts";
 import {
   ANY_EVENT,
   validateFunnel,
@@ -174,7 +174,11 @@ export function createClickhouseEventStore(
 ): ClickhouseEventStore {
   const http = createClickhouseHttp(options);
   const tables = clickhouseTableNames(options.tablePrefix);
-  const capabilities: EventStoreCapabilities = { ...DEFAULT_CAPABILITIES, ...options.capabilities };
+  const capabilities: EventStoreCapabilities = {
+    ...DEFAULT_CAPABILITIES,
+    timeZones: true,
+    ...options.capabilities,
+  };
   const newId = options.generateId ?? newPersonId;
   const now = options.now ?? Date.now;
   const lock = keyedMutex();
@@ -376,22 +380,23 @@ export function createClickhouseEventStore(
       `SELECT day, event, sum(count) AS n FROM ${T.rollups} WHERE project = ${p.str(q.project)} AND day >= ${p.int(q.from)} AND day < ${p.int(q.to)} GROUP BY day, event`,
       p,
     );
-    const starts = bucketList(q.from, q.to, q.interval);
+    // rollups are UTC days: only a UTC grid reaches here (canUseRollups)
+    const { grid } = q;
     return q.series.map((s, index) => {
-      const values = new Map<number, number>(starts.map((b) => [b, 0]));
+      const values = Array.from({ length: grid.count }, () => 0);
       let total = 0;
       for (const r of rows) {
         if (s.event !== ANY_EVENT && String(r.event) !== s.event) continue;
         const day = num(r.day);
-        const b = q.interval === "day" ? day : weekStart(day);
+        const i = grid.indexOfKey(q.interval === "day" ? day : weekStart(day));
         const n = num(r.n);
-        values.set(b, (values.get(b) ?? 0) + n);
+        if (i >= 0) values[i]! += n;
         total += n;
       }
       return {
         series: index,
         label: s.label,
-        buckets: starts.map((b) => ({ at: iso(b), value: values.get(b) ?? 0 })),
+        buckets: values.map((value, i) => ({ at: grid.labels[i]!, value })),
         total,
       };
     });
