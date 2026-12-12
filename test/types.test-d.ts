@@ -127,3 +127,19 @@ import { auditHooks as auditHooksForTypes } from "../src/bridges/audit.ts";
   const typedCore = { record: async (_input: TypedInput) => ({ id: "aud_1" }) };
   expectTypeOf(auditHooksForTypes(typedCore)).toHaveProperty("after");
 }
+
+// The bridge's catalog fits @xtandard/audit's shared bridge-catalog type, and a typed core built
+// from a catalog that includes it is accepted by auditHooks (test-only dependency on audit 0.3).
+import type { AuditActionSpecs, AuditCore } from "@xtandard/audit";
+import { defineActions } from "@xtandard/audit";
+import { EVENTS_AUDIT_ACTIONS } from "../src/bridges/audit.ts";
+{
+  const specs: AuditActionSpecs = EVENTS_AUDIT_ACTIONS;
+  void specs;
+  const actions = defineActions({
+    "invoice.paid": { targets: ["invoice"] },
+    ...EVENTS_AUDIT_ACTIONS,
+  });
+  const core = {} as AuditCore<typeof actions>;
+  expectTypeOf(auditHooksForTypes(core)).toHaveProperty("after");
+}
