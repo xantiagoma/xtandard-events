@@ -80,10 +80,3 @@ The `Docker` workflow builds the image, smoke-tests it and pushes it to GHCR on 
 - **Bots**: the default `botMode: "drop"` discards crawlers, monitors and headless browsers at
   ingest (they still get `200`). Use `keep` to store them flagged (`bot: true`): reports never count
   them, and the event list shows them with `includeBots`.
-
-## Kit limitation: the socket IP under `serve`
-
-The kit's `startServer` (behind `xtandard-events serve` and the Docker image) and its framework
-adapters pass the handler the `Request` only, so the socket address is unknown there: events get an
-IP only through `TRUST_PROXY` headers. The adapters in this package pass the socket IP themselves;
-embedded deployments are not affected.

@@ -340,6 +340,34 @@ describe("bots", () => {
 });
 
 describe("ip", () => {
+  test("stored hashes are byte-identical to 0.1.0 (pinned; now computed by the kit)", async () => {
+    // Values computed with the pre-kit implementation (events 0.1.0, src/ingest/ip.ts).
+    const at = Date.UTC(2026, 0, 2, 12);
+    expect(
+      await hashIp("203.0.113.42", { project: "proj_pinned", salt: "pinned-secret" }, at),
+    ).toBe("745609e200b81b519bb265ecfd347c0f");
+    expect(await hashIp("2001:db8::1", { project: "p", salt: "s" }, at)).toBe(
+      "860d24fd55dcba3ab0e40df06b078136",
+    );
+    expect(
+      await protectIp(
+        "198.51.100.7",
+        "hash",
+        { project: "default", salt: "s" },
+        Date.UTC(2026, 11, 31, 23, 59, 59),
+      ),
+    ).toBe("3732555d28018d71af6639bc5a5d308c");
+  });
+
+  test("clientIp: the socket address (socketIp) without trustProxy, and as the fallback", () => {
+    const r = new Request("http://x/", { headers: { "x-forwarded-for": "1.1.1.1" } });
+    expect(clientIp(r, { socketIp: "9.9.9.9" })).toBe("9.9.9.9");
+    expect(clientIp(r, { trustProxy: true, socketIp: "9.9.9.9" })).toBe("1.1.1.1");
+    expect(clientIp(new Request("http://x/"), { trustProxy: true, socketIp: "9.9.9.9" })).toBe(
+      "9.9.9.9",
+    );
+  });
+
   const req = (headers: Record<string, string>) => new Request("http://x/", { headers });
   test("clientIp: forwarding headers only with trustProxy", () => {
     const r = req({ "x-forwarded-for": "1.1.1.1, 10.0.0.1", "x-real-ip": "2.2.2.2" });

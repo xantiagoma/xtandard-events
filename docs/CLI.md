@@ -53,9 +53,9 @@ WRITE_KEY=wk_dev xtandard-events serve --port 3000 --store sqlite:./events.db
 | `AUTH_MODE`                                                          | `none`              | `basic` for HTTP Basic on the panel and API.                                                  |
 | `AUTH_USERNAME`, `AUTH_PASSWORD_HASH` / `AUTH_PASSWORD`, `AUTH_ROLE` | `admin`, —, `admin` | The basic-auth user (scrypt hash preferred) and its role ([roles](./AUTHORIZATION.md#roles)). |
 
-The banner prints the stores in use (connection strings redacted). Behind the CLI's server the
-socket IP is not available to the handler (a kit limitation): set `TRUST_PROXY` behind a proxy to
-record client IPs.
+The banner prints the stores in use (connection strings redacted). The server passes the handler
+the socket address, so events carry the client IP (hashed by default) out of the box; behind a
+proxy, set `TRUST_PROXY` so it comes from the forwarding headers instead of the proxy's address.
 
 ### `import`
 

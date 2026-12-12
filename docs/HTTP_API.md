@@ -41,8 +41,9 @@ wraps it ([ADAPTERS.md](./ADAPTERS.md)); the CLI's `serve` and the Docker image 
 | `title`, `logoUrl`, `uiDir`               | —                  | The SPA's title and logo; where the built UI is served from.                                                                                                |
 
 **The client IP.** The handler takes it from its second argument: Bun's server (`requestIP`) or
-`{ ip }` from an adapter. With `trustProxy`, the first `X-Forwarded-For` hop wins. Without either,
-events carry no IP (and no IP-based geo).
+`{ ip }` from an adapter (every `@xtandard/events` and `@xtandard/kit` adapter, and the CLI's
+server, pass it). With `trustProxy`, the forwarding headers win. Without either (Next.js route
+handlers without `trustProxy`), events carry no IP (and no IP-based geo).
 
 ### Ingest only
 

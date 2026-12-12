@@ -3,6 +3,27 @@
 All notable changes to `@xtandard/events`. Versions follow ZeroVer (`0.x`); entries are generated
 from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)).
 
+## Unreleased
+
+### 🩹 Fixes
+
+- **ingest:** the socket IP now reaches events under `xtandard-events serve`, the Docker image and
+  the standalone app. `@xtandard/kit` 0.1.3's `startServer` passes it to the handler as `info.ip`,
+  so events carry the client IP (hashed by default) without `TRUST_PROXY`. Behind a proxy, still
+  set `TRUST_PROXY`.
+- **ingest:** `truncateIp` truncates compressed IPv6 correctly (`2001:db8::1` → `2001:db8:0::`, not
+  `2001:db8:1::`), and IPv4-mapped addresses as IPv4. `clientIp` no longer stops at an empty
+  forwarding header. Both come from the kit.
+
+### 🏡 Chore
+
+- **deps:** `@xtandard/kit` `^0.1.3`. The bot, client-IP, IP-hash and geo helpers are now
+  `@xtandard/kit/server/request-meta`'s, and `@xtandard/events` re-exports them under the same
+  names. Stored IP hashes are byte-identical, and a test pins them. `clientIp` gains `socketIp`;
+  `fallback` keeps working. `GeoInfo` / `HeaderGeoOptions` gain optional `continent`, `latitude`
+  and `longitude`, which events doesn't store. The Hono adapter also reads Deno's socket address,
+  and `honoConnection` is deprecated in favour of the kit's `honoConnectionInfo`.
+
 ## v0.1.0
 
 The first release: embeddable event tracking and product analytics as a library, built on

@@ -10,8 +10,8 @@
  * reach its authorization.
  *
  * `handler.fetch(request, info?)` takes an optional second argument with the socket IP: Bun's
- * `Server` as `Bun.serve` passes it, or `{ ip }` (the adapters do this). Forwarding headers are
- * read only with `trustProxy`.
+ * `Server` as `Bun.serve` passes it, or `{ ip }` (the adapters and the kit's `startServer` behind
+ * `serve` do this). Forwarding headers are read only with `trustProxy`.
  *
  * @module
  */
@@ -29,7 +29,12 @@ import type { AuthProvider } from "../auth/contract.ts";
 import type { AuthorizationProvider } from "../authorization/contract.ts";
 import type { Catalog } from "../catalog.ts";
 import { createEvents, type Events, type EventsOptions } from "../engine.ts";
-import { createIngestHandler, type ConnectionInfo, type IngestHandler } from "./ingest.ts";
+import {
+  connectionIp,
+  createIngestHandler,
+  type ConnectionInfo,
+  type IngestHandler,
+} from "./ingest.ts";
 import { buildOpenApiDocument } from "./openapi.ts";
 import { createApiRouter, type ApiContext, type ViewerOptions } from "./routes.ts";
 
@@ -208,7 +213,8 @@ export function createFetchHandler<C extends Catalog | undefined = Catalog | und
         const answered = await ingest.handle(request, path, info);
         if (answered) return answered;
       }
-      return panel.fetch(request);
+      const ip = connectionIp(request, info);
+      return panel.fetch(request, ip ? { ip } : {});
     },
     events,
     openapi,
