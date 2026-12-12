@@ -82,6 +82,17 @@ await events.query.retention({
   startEvent: "Signed Up",
 });
 
+// Time zones (ADR 0014)
+await events.projects.update("default", { timezone: "America/New_York" });
+await events.query.trends({
+  project: "default",
+  from: "2026-03-07T00:00:00-05:00",
+  to: "2026-03-10T00:00:00-04:00",
+  interval: "day",
+  timeZone: "America/New_York",
+  series: [{ event: "$any", math: "total" }],
+});
+
 // README "Identity"
 await events.page({ anonymousId: "a1", name: "Pricing" }); // an anonymous visitor
 await events.identify({ anonymousId: "a1", userId: "u1", traits: { email: "ana@example.com" } });
