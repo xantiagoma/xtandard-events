@@ -8,8 +8,8 @@
  * window functions, so the store is partial (see `capabilities`):
  *
  * - **trends** (`exactUniques: false`, `sampled: true`): plain series (no `where`, no
- *   breakdown, `total` / `uniques`) aggregate in SQL — `SUM(_sample_interval)` per 15-minute (or
- *   UTC day) slot, folded into the report's buckets in TS; uniques group by distinct id and map
+ *   breakdown, `total` / `uniques`) aggregate in SQL — `SUM(_sample_interval)` per local day (the
+ *   zone's offset picked per row with `if()`), folded into the report's buckets in TS; uniques group by distinct id and map
  *   ids to persons through the companion. Anything that reads `properties` / `traits` /
  *   `context` (a `where`, a breakdown, `sum`) fetches the matching rows (at most `maxRows`, else
  *   `ReportLimitError`) and runs the reference implementation over them, each row counted
@@ -54,6 +54,7 @@ import { filterPredicate } from "../reports/fields.ts";
 import type { NormalizedEventList, NormalizedExport } from "../reports/list.ts";
 import { referenceTrends } from "../reports/reference.ts";
 import { DAY_MS } from "../reports/time.ts";
+import type { BucketGrid } from "../reports/zone.ts";
 import { ANY_EVENT, type NormalizedSeries, type NormalizedTrends } from "../reports/validate.ts";
 import { ACTIVITY_TYPES } from "../schema.ts";
 import { identifier, num, type ChRow } from "./clickhouse/sql.ts";
@@ -242,8 +243,30 @@ export interface AnalyticsEngineEventStore extends EventStore {
   sql(statement: string): Promise<ChRow[]>;
 }
 
-/** The slot reports aggregate in when the buckets aren't UTC days: zone offsets are multiples of 15 minutes. */
-const SLOT_MS = 15 * 60_000;
+/**
+ * The local day number of a row (`floor((double1 + offset) / day)`), the offset picked from the
+ * grid's spans with nested `if()` (ADR 0014; every constant a server-computed integer). Grouping by
+ * it keeps uniques at days × units rows in any zone.
+ */
+function localDaySql(grid: BucketGrid): string {
+  const int = (n: number) => {
+    if (!Number.isSafeInteger(n)) throw new Error(`expected a safe integer, got ${n}`);
+    return n;
+  };
+  const spans = grid.spans;
+  if (spans.length === 1 && spans[0]!.offsetMs === 0) return `floor(double1 / ${DAY_MS})`;
+  const offset = spans
+    .slice(0, -1)
+    .reduceRight(
+      (rest, s) => `if(double1 < ${int(s.until)}, ${int(s.offsetMs)}, ${rest})`,
+      String(int(spans.at(-1)!.offsetMs)),
+    );
+  return `floor((double1 + ${offset}) / ${DAY_MS})`;
+}
+
+/** The grid's bucket key of local day number `k` (the day, or the Monday of its ISO week). */
+const dayKey = (grid: BucketGrid, k: number): number =>
+  grid.interval === "day" ? k * DAY_MS : (k - ((((k + 3) % 7) + 7) % 7)) * DAY_MS;
 /** How many sampled events (`Σ _sample_interval`) a row-reading report may stand for, per `maxRows`. */
 const WEIGHT_FACTOR = 10;
 const ACTIVITY_SQL = `(${ACTIVITY_TYPES.map((t) => `'${t}'`).join(", ")})`;
@@ -416,7 +439,7 @@ export function createAnalyticsEngineEventStore(
     return out;
   }
 
-  /** A plain series in SQL: per slot, `SUM(_sample_interval)` or the distinct units. */
+  /** A plain series in SQL: per local day, `SUM(_sample_interval)` or the distinct units. */
   async function plainLine(
     q: NormalizedTrends,
     index: number,
@@ -424,16 +447,17 @@ export function createAnalyticsEngineEventStore(
     identity: CompanionIdentity,
   ): Promise<TrendsLine> {
     const { grid } = q;
-    const slot = grid.utc ? DAY_MS : SLOT_MS;
+    const day = localDaySql(grid);
+    const indexOf = (k: unknown) => grid.indexOfKey(dayKey(grid, num(k)));
     const where = `${base(q.project)} AND double4 = 0 AND double1 >= ${q.from} AND double1 < ${q.to} AND ${matchSql(s.event)}`;
     const values = Array.from({ length: grid.count }, () => 0);
     let total = 0;
     if (s.math === "total") {
       const rows = await sql(
-        `SELECT floor(double1 / ${slot}) AS k, SUM(_sample_interval) AS n FROM ${table} WHERE ${where} GROUP BY k`,
+        `SELECT ${day} AS k, SUM(_sample_interval) AS n FROM ${table} WHERE ${where} GROUP BY k`,
       );
       for (const r of rows) {
-        const i = grid.indexOf(num(r.k) * slot);
+        const i = indexOf(r.k);
         const n = num(r.n);
         if (i >= 0) values[i]! += n;
         total += n;
@@ -441,7 +465,7 @@ export function createAnalyticsEngineEventStore(
     } else {
       const col = s.unit === "group" ? "blob8" : "blob5";
       const rows = await sql(
-        `SELECT floor(double1 / ${slot}) AS k, ${col} AS u FROM ${table} WHERE ${where}${s.unit === "group" ? " AND blob8 != ''" : ""} GROUP BY k, u LIMIT ${maxRows + 1}`,
+        `SELECT ${day} AS k, ${col} AS u FROM ${table} WHERE ${where}${s.unit === "group" ? " AND blob8 != ''" : ""} GROUP BY k, u LIMIT ${maxRows + 1}`,
       );
       if (rows.length > maxRows) throw tooMany("report");
       const units =
@@ -452,7 +476,7 @@ export function createAnalyticsEngineEventStore(
       const all = new Set<string>();
       for (const r of rows) {
         const u = units ? units.unitOf(String(r.u)) : String(r.u);
-        const i = grid.indexOf(num(r.k) * slot);
+        const i = indexOf(r.k);
         if (i >= 0) sets[i]!.add(u);
         all.add(u);
       }

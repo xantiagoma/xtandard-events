@@ -170,7 +170,7 @@ describe("analytics engine layout and SQL (mocked)", () => {
     expect(calls[0]!.body).toContain("FROM ds WHERE index1 = 'it''s' AND double4 = 0");
     expect(calls[0]!.body).toContain("floor(double1 / 86400000) AS k");
     expect(calls[0]!.body.endsWith("\nFORMAT JSON")).toBe(true);
-    // a non-UTC zone aggregates 15-minute slots
+    // a non-UTC zone groups by local day in SQL (the offset inlined), not by 15-minute slots
     await store.trends({
       project: "p",
       from: "2026-01-05",
@@ -179,7 +179,19 @@ describe("analytics engine layout and SQL (mocked)", () => {
       timeZone: "Asia/Kolkata",
       series: [{ event: "$any", math: "total" }],
     });
-    expect(calls[1]!.body).toContain("floor(double1 / 900000) AS k");
+    expect(calls[1]!.body).toContain("floor((double1 + 19800000) / 86400000) AS k");
+    // a DST transition in range: the offset is picked per row with if()
+    await store.trends({
+      project: "p",
+      from: "2026-03-07",
+      to: "2026-03-10",
+      interval: "week",
+      timeZone: "America/New_York",
+      series: [{ event: "$any", math: "uniques" }],
+    });
+    expect(calls[2]!.body).toContain(
+      `floor((double1 + if(double1 < ${Date.UTC(2026, 2, 8, 7)}, -18000000, -14400000)) / 86400000) AS k`,
+    );
   });
 
   /** Hostile values a filter, a route id or a cursor can carry. */

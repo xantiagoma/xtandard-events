@@ -37,6 +37,9 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
   byte-wise, so `"pro"` and `"pro "` no longer match each other or share a breakdown line under the
   default PAD SPACE collation (new conformance case: trailing spaces are significant). The SQL
   dialect gains an optional `compareText`.
+- **store/analytics-engine:** plain trend series in a non-UTC zone group by local day in SQL (the
+  offset per row with `if()`) instead of by 15-minute slot, so uniques read days × units rows as in
+  UTC instead of hitting `maxRows` about 4× sooner.
 
 ## v0.4.0
 

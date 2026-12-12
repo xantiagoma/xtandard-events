@@ -802,8 +802,9 @@ event over it is written with `context` emptied, and refused (an error) if still
 so:
 
 - Plain trend series (no `where`, no breakdown, `total` / `uniques`) aggregate in SQL:
-  `SUM(_sample_interval)` (or distinct ids) per UTC day — per 15 minutes when the report has a time
-  zone — folded into the report's buckets; uniques map ids to persons through the companion.
+  `SUM(_sample_interval)` (or distinct ids) per local day — the report zone's offset picked per row
+  with `if(double1 < transition, offset, …)` — folded into the report's buckets; uniques map ids to
+  persons through the companion. A zone costs no more rows than UTC (days × units).
 - Anything that reads JSON (a `where`, a breakdown, a `sum`) fetches the matching rows and runs the
   reference implementation over them, each row counted `_sample_interval` times — at most
   `maxRows` (default 100 000) rows standing for at most `10 × maxRows` sampled events, else
