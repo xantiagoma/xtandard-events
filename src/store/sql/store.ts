@@ -12,13 +12,28 @@ import { ACTIVITY_TYPES, type EventType, type JsonObject, type StoredEvent } fro
 import { decodeCursor, encodeCursor } from "../../reports/cursor.ts";
 import type { CompiledFilter } from "../../reports/fields.ts";
 import { listLimit, normalizeEventList, normalizeExport } from "../../reports/list.ts";
-import { byFirstCountThenValue, funnelSteps } from "../../reports/reference.ts";
+import {
+  buildPaths,
+  byFirstCountThenValue,
+  funnelSteps,
+  type RawPathLink,
+} from "../../reports/reference.ts";
+import {
+  memberCursor,
+  normalizeCohortFilter,
+  normalizeCohortMembers,
+  type CohortScope,
+  type NormalizedCohort,
+  type NormalizedCohortMembers,
+} from "../../reports/cohorts.ts";
 import { bucketMs, dayStart, weekStart } from "../../reports/time.ts";
 import {
   ANY_EVENT,
   validateFunnel,
+  validatePaths,
   validateRetention,
   validateTrends,
+  type NormalizedPaths,
   type NormalizedSeries,
   type NormalizedTrends,
 } from "../../reports/validate.ts";
@@ -31,6 +46,7 @@ import {
   type FunnelLine,
   type Group,
   type Page,
+  type PathsResult,
   type Person,
   type TrendsLine,
 } from "../contract.ts";
@@ -42,7 +58,15 @@ import {
   newPersonId,
   NON_ACTIVITY_EVENTS,
   PROPERTY_KEY_SAMPLE,
+  REPORTS_0_2,
 } from "../shared.ts";
+import {
+  cohortEventCond,
+  cohortPredicate,
+  pathsSql,
+  unorderedFunnelSql,
+  type SqlReportContext,
+} from "./reports2.ts";
 import {
   breakdownExpr,
   bucketExpr,
@@ -137,6 +161,7 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
   const capabilities: EventStoreCapabilities = {
     ...DEFAULT_CAPABILITIES,
     timeZones: true,
+    ...REPORTS_0_2,
     ...options.capabilities,
   };
   const newId = options.generateId ?? newPersonId;
@@ -155,6 +180,10 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
   const mat = materialized(d);
   const notBot = d.notBot("e");
   const identityJoin = sql`LEFT JOIN ${T.identities} i ON i.project = e.project AND i.distinct_id = e.distinct_id`;
+  const rc: SqlReportContext = { d, T, mat, notBot, identityJoin };
+  /** The cohort restriction of a report on events row `e` (`TRUE` without one). */
+  const inCohort = (project: string, scope: CohortScope | null): SQL =>
+    cohortEventCond(rc, project, scope);
 
   // ── persons / groups helpers ──────────────────────────────────────────────────────────────
 
@@ -238,7 +267,7 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
             : PERSON_EXPR;
     const bv =
       withBreakdown && q.breakdown ? sql`, ${breakdownExpr(d, q.breakdown.field)} AS bv` : sql``;
-    return sql`SELECT ${bucketKeyExpr(sql`e.timestamp`, q.grid, d)} AS b${bv}, ${value} AS v FROM ${T.events} e ${needPerson ? identityJoin : sql``} WHERE e.project = ${q.project} AND ${notBot} AND e.timestamp >= ${q.from} AND e.timestamp < ${q.to} AND ${matchExpr(s.event)} AND ${filterExpr(d, s.where)}`;
+    return sql`SELECT ${bucketKeyExpr(sql`e.timestamp`, q.grid, d)} AS b${bv}, ${value} AS v FROM ${T.events} e ${needPerson ? identityJoin : sql``} WHERE e.project = ${q.project} AND ${notBot} AND e.timestamp >= ${q.from} AND e.timestamp < ${q.to} AND ${matchExpr(s.event)} AND ${filterExpr(d, s.where)} AND ${inCohort(q.project, q.cohort)}`;
   }
 
   const aggOf = (s: NormalizedSeries): SQL =>
@@ -375,6 +404,36 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
 
   const rowValues = (e: StoredEvent): SQL =>
     sql`(${e.id}, ${e.project}, ${e.messageId}, ${e.type}, ${e.event}, ${e.distinctId}, ${e.userId}, ${e.anonymousId}, ${e.groupId}, ${e.timestamp}, ${e.receivedAt}, ${e.sentAt}, ${d.json(e.properties ?? {})}, ${e.traits === null || e.traits === undefined ? null : d.json(e.traits)}, ${d.json(e.context ?? {})}, ${e.ip}, ${e.country}, ${e.region}, ${e.city}, ${d.bool(e.bot === true)})`;
+
+  // ── ADR 0016 helpers ─────────────────────────────────────────────────────────────────────
+
+  function membersConds(project: string, f: NormalizedCohort, q: NormalizedCohortMembers): SQL[] {
+    const conds = [sql`p.project = ${project}`, cohortPredicate(rc, project, f, q.asOf)];
+    if (q.groupId !== null) {
+      conds.push(
+        sql`p.id IN (SELECT gm.person_id FROM ${T.members} gm WHERE gm.project = ${project} AND gm.group_id = ${q.groupId})`,
+      );
+    }
+    return conds;
+  }
+
+  function pathsFromRows(q: NormalizedPaths, rows: Row[]): PathsResult {
+    const step0 = new Map<string, number>();
+    const links: RawPathLink[] = [];
+    for (const r of rows) {
+      if (num(r.kind) === 0) step0.set(String(r.a), num(r.n));
+      else {
+        links.push({
+          step: num(r.step),
+          from: String(r.a),
+          to: String(r.b),
+          count: num(r.n),
+          sumMs: num(r.s ?? 0),
+        });
+      }
+    }
+    return buildPaths(q, step0, links);
+  }
 
   const store: EventStore = {
     capabilities,
@@ -757,13 +816,14 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
       const q = validateFunnel(query, capabilities);
       const n = q.steps.length;
       const W = q.windowMs;
+      const cc = inCohort(q.project, q.cohort);
       const bv = q.breakdown ? breakdownExpr(d, q.breakdown.field) : sql`''`;
       const ctes: SQL[] = [];
       q.steps.forEach((step, k) => {
         const range =
           k === 0
-            ? sql`e.timestamp >= ${q.from} AND e.timestamp < ${q.to}`
-            : sql`e.timestamp > ${q.from} AND e.timestamp < ${q.to + W}`;
+            ? sql`e.timestamp >= ${q.from} AND e.timestamp < ${q.to} AND ${cc}`
+            : sql`e.timestamp > ${q.from} AND e.timestamp < ${q.to + W} AND ${cc}`;
         const extra = k === 0 ? sql`, e.id AS id, ${bv} AS bv` : sql``;
         ctes.push(
           sql`${sql.raw(`s${k}`)} AS ${mat}(${stepSource(q.project, q.unit, step.event, step.where, range, extra)})`,
@@ -802,7 +862,9 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
         cols.push(`SUM(CASE WHEN depth >= ${k + 1} THEN t${k} - t${k - 1} ELSE 0 END) AS d${k}`);
       }
       const rows = await exec.all(
-        sql`WITH ${sql.join(ctes, sql`, `)} SELECT bv, ${sql.raw(cols.join(", "))} FROM r WHERE rn = 1 GROUP BY bv`,
+        q.order === "unordered"
+          ? unorderedFunnelSql(rc, q, cc)
+          : sql`WITH ${sql.join(ctes, sql`, `)} SELECT bv, ${sql.raw(cols.join(", "))} FROM r WHERE rn = 1 GROUP BY bv`,
       );
       const parsed = rows.map((r) => ({
         bv: String(r.bv),
@@ -830,16 +892,44 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
       return result;
     },
 
+    async paths(query) {
+      const q = validatePaths(query, capabilities);
+      const rows = await exec.all(pathsSql(rc, q, inCohort(q.project, q.cohort)));
+      return pathsFromRows(q, rows);
+    },
+
+    async cohortMembers(project, filter, options) {
+      const f = normalizeCohortFilter(filter, capabilities.maxRangeDays);
+      const q = normalizeCohortMembers(options, now());
+      const conds = membersConds(project, f, q);
+      if (q.after !== null) conds.push(sql`p.id > ${q.after}`);
+      const rows = await exec.all(
+        sql`SELECT p.id FROM ${T.persons} p WHERE ${sql.join(conds, sql` AND `)} ORDER BY p.id ASC LIMIT ${q.limit + 1}`,
+      );
+      const items = rows.slice(0, q.limit).map((r) => String(r.id));
+      return { items, next: rows.length > q.limit ? memberCursor(items.at(-1)!) : null };
+    },
+
+    async cohortCount(project, filter, options) {
+      const f = normalizeCohortFilter(filter, capabilities.maxRangeDays);
+      const q = normalizeCohortMembers(options, now());
+      const [row] = await exec.all(
+        sql`SELECT COUNT(*) AS n FROM ${T.persons} p WHERE ${sql.join(membersConds(project, f, q), sql` AND `)}`,
+      );
+      return num(row?.n ?? 0);
+    },
+
     async retention(query) {
       const q = validateRetention(query, capabilities);
       const { grid } = q;
+      const cc = inCohort(q.project, q.cohort);
       // keys are local wall-clock ms floored to a day / week, so period k is (key − cohort key) / P
       const P = bucketMs(q.interval);
       const entry =
         q.startEvent === null
-          ? sql`SELECT p.id AS u, p.first_seen AS t FROM ${T.persons} p WHERE p.project = ${q.project} AND p.first_seen >= ${q.from} AND p.first_seen < ${q.to}`
-          : sql`SELECT y.u, y.t FROM (SELECT z.u, MIN(z.t) AS t FROM (SELECT ${PERSON_EXPR} AS u, e.timestamp AS t FROM ${T.events} e ${identityJoin} WHERE e.project = ${q.project} AND ${notBot} AND ${matchExpr(q.startEvent)} AND ${filterExpr(d, q.where)}) z GROUP BY z.u) y WHERE y.t >= ${q.from} AND y.t < ${q.to}`;
-      const ret = sql`SELECT ${PERSON_EXPR} AS u, e.timestamp AS t, ${bucketKeyExpr(sql`e.timestamp`, grid, d)} AS rk FROM ${T.events} e ${identityJoin} WHERE e.project = ${q.project} AND ${notBot} AND ${matchExpr(q.returnEvent)} AND ${filterExpr(d, q.where)} AND e.timestamp >= ${grid.starts[0]!} AND e.timestamp < ${grid.end}`;
+          ? sql`SELECT p.id AS u, p.first_seen AS t FROM ${T.persons} p WHERE p.project = ${q.project} AND p.first_seen >= ${q.from} AND p.first_seen < ${q.to}${q.cohort ? sql` AND ${cohortPredicate(rc, q.project, q.cohort.filter, q.cohort.asOf)}` : sql``}`
+          : sql`SELECT y.u, y.t FROM (SELECT z.u, MIN(z.t) AS t FROM (SELECT ${PERSON_EXPR} AS u, e.timestamp AS t FROM ${T.events} e ${identityJoin} WHERE e.project = ${q.project} AND ${notBot} AND ${matchExpr(q.startEvent)} AND ${filterExpr(d, q.where)} AND ${cc}) z GROUP BY z.u) y WHERE y.t >= ${q.from} AND y.t < ${q.to}`;
+      const ret = sql`SELECT ${PERSON_EXPR} AS u, e.timestamp AS t, ${bucketKeyExpr(sql`e.timestamp`, grid, d)} AS rk FROM ${T.events} e ${identityJoin} WHERE e.project = ${q.project} AND ${notBot} AND ${matchExpr(q.returnEvent)} AND ${filterExpr(d, q.where)} AND ${cc} AND e.timestamp >= ${grid.starts[0]!} AND e.timestamp < ${grid.end}`;
       const Psql = sql.raw(String(P));
       const rows = await exec.all(
         sql`WITH en AS ${mat}(${entry}), c AS ${mat}(SELECT en.u, en.t, ${bucketKeyExpr(sql`en.t`, grid, d)} AS cs FROM en), rt AS ${mat}(${ret})
