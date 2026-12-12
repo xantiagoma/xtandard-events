@@ -5,7 +5,7 @@
 | Bridge                 | Shape                                                                                                                                                                      | Ships |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
 | `bridges/audit`        | `after` hooks: `person.delete`, `person.merge`, `person.export`, `project.*`, `key.*` → `audit.record(...)`                                                                | 0.1   |
-| `bridges/webhooks`     | destinations fan-out: `after("ingest")` → `webhooks.send("events.tracked", …)` per stored event, filterable by event name                                                  | 0.1   |
+| `bridges/webhooks`     | destinations fan-out: `after("ingest")` → `webhooks.publish("events.tracked", …)` per stored event, filterable by event name                                               | 0.1   |
 | ↳ destinations         | per destination: names / call types / `where` / deterministic sampling, `transform`, Segment-format payloads, `events.batch` batching                                      | 0.4   |
 | `bridges/flags`        | `flagsExposureTracker(events)`: flags' evaluation hook → `Experiment Viewed { flag, variant }`; `experimentFunnel()` = a 2-step funnel broken down by `properties.variant` | 0.1   |
 | ↳ significance         | `experimentReport()`: Wilson intervals, lift vs control, two-proportion z-test, sample size; `POST …/experiments`; the panel's Experiments tab                             | 0.4   |

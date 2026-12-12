@@ -23,10 +23,10 @@ composes). They run once the write is committed, and their errors are isolated a
 with a compatible `record(input)`):
 
 ```ts
-import { createAudit } from "@xtandard/audit";
+import { createAuditCore } from "@xtandard/audit";
 import { auditHooks, projectOf } from "@xtandard/events/bridges/audit";
 
-const audit = createAudit({ storage });
+const audit = createAuditCore({ storage });
 const events = createEvents({
   store,
   hooks: auditHooks(audit, { tenant: (e) => projectOf(e) }), // one audit tenant per project
@@ -53,10 +53,29 @@ await events.persons.delete("default", personId, { actor: { id: "admin_1" } });
 | `cohort.delete`        | `events.cohort_deleted`       | the same                         | the same                                            |
 
 `ingest` is never audited — it is the data, not an admin action. The actor comes from the
-operation's `{ actor }` option (the panel passes the signed-in operator); merges have none (they
-happen during ingest). Options: `tenant` (fixed, or per event; default: the audit log's ambient
+operation's `{ actor }` option (the panel passes the signed-in operator); changes without one
+(merges during ingest, calls without `{ actor }`) get the system actor `{ id: "system:events",
+type: "system" }`, since `@xtandard/audit` rejects actor-less events — `systemActor` sets another,
+`false` leaves it out. Options: `tenant` (fixed, or per event; default: the audit log's ambient
 tenant), `actionPrefix` (default `"events."`), `events` (the hook types to record; default
-`AUDITED_EVENT_TYPES`, all of the above).
+`AUDITED_EVENT_TYPES`, all of the above), `systemActor`.
+
+### A typed audit catalog
+
+An audit log with a `defineActions` catalog rejects actions it doesn't know. Merge the bridge's
+catalog into yours — `EVENTS_AUDIT_ACTIONS` lists every action above (description, group
+`"Analytics"`, target types), shaped like `@xtandard/audit`'s action specs:
+
+```ts
+import { createAuditCore, defineActions } from "@xtandard/audit";
+import { auditHooks, EVENTS_AUDIT_ACTIONS } from "@xtandard/events/bridges/audit";
+
+const actions = defineActions({ ...mine, ...EVENTS_AUDIT_ACTIONS });
+const audit = createAuditCore({ storage, actions });
+const events = createEvents({ store, hooks: auditHooks(audit) });
+```
+
+With a custom `actionPrefix`, use `eventsAuditActions(prefix)` instead (same specs, your prefix).
 
 ## Webhooks — `bridges/webhooks`
 
@@ -179,7 +198,7 @@ evaluation that resolved to a variant becomes an `Experiment Viewed` track (Segm
 spec name) for the evaluated user:
 
 ```ts
-import { createOpenFeatureProvider } from "@xtandard/flags";
+import { createOpenFeatureProvider } from "@xtandard/flags/openfeature";
 import { flagsExposureTracker } from "@xtandard/events/bridges/flags";
 
 const provider = createOpenFeatureProvider({
@@ -345,10 +364,13 @@ events — _clicked the campaign link → signed up → paid_ is one funnel — 
 them back.
 
 ```ts
-import { createLinks } from "@xtandard/links";
+import { createLinksCore } from "@xtandard/links";
 import { linksAnalyticsSink } from "@xtandard/events/bridges/links";
 
-const links = createLinks({ storage, analytics: linksAnalyticsSink(events, { project: "links" }) });
+const links = createLinksCore({
+  storage,
+  analytics: linksAnalyticsSink(events, { project: "links" }),
+});
 ```
 
 **Writes.** Each links event is a `track` in `project` (default `"default"`), named `Link Clicked`,

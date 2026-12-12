@@ -5,6 +5,18 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
 
 ## Unreleased
 
+### 🚀 Enhancements
+
+- **bridges/audit:** `EVENTS_AUDIT_ACTIONS` (and `eventsAuditActions(prefix)`) — the bridge's
+  action catalog, shaped like `@xtandard/audit`'s action specs, for
+  `defineActions({ ...mine, ...EVENTS_AUDIT_ACTIONS })`; a test checks every emitted action is in
+  it. Cohort changes are now audited by default.
+- **bridges/audit:** changes without an operator (identity merges during ingest, calls without
+  `{ actor }`) are recorded with `SYSTEM_ACTOR` (`{ id: "system:events", type: "system" }`) —
+  `@xtandard/audit` rejects actor-less events; `systemActor` overrides it, `false` omits it.
+- **bridges/audit:** `AuditRecorderLike.record` takes `never`, so a typed `AuditCore<typeof actions>`
+  is assignable.
+
 ### 🩹 Fixes
 
 - **store/analytics-engine:** string literals are safe whether the SQL API parses them the
@@ -59,6 +71,12 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
 - **bridges/flags:** `experimentReport` no longer compares `"$other"` (the variants past
   `maxVariants`) with the control, never picks it as the control, and leaves it out of
   `sampleSize.sufficient`.
+
+### 📖 Documentation
+
+- Sibling API names in the README, ECOSYSTEM.md and snippets match their current exports:
+  `createAuditCore`, `createLinksCore`, `createOpenFeatureProvider` from `@xtandard/flags/openfeature`,
+  `webhooks.publish`.
 
 ## v0.4.0
 
