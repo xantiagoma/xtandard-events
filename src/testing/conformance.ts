@@ -596,6 +596,51 @@ export function runEventStoreConformance(
             }),
           ),
         ).toBe("ValidationError");
+        // Text filter values: at most 256 characters, no NUL (a long LIKE pattern is a regex on
+        // Mongo; a NUL breaks it), on every store and every filter position.
+        const text = (operator: string, value: unknown) =>
+          errorName(() =>
+            s.events({
+              project: p,
+              where: [
+                {
+                  field: "properties.plan",
+                  filter: {
+                    kind: "text",
+                    operator,
+                    ...(Array.isArray(value) ? { values: value } : { value }),
+                  } as never,
+                },
+              ],
+            }),
+          );
+        expect(await text("eq", "x".repeat(257))).toBe("ValidationError");
+        expect(await text("like", `${"%a".repeat(128)}%`)).toBe("ValidationError");
+        expect(await text("inArray", ["ok", "y".repeat(257)])).toBe("ValidationError");
+        expect(await text("contains", "a\0b")).toBe("ValidationError");
+        expect(await text("eq", "x".repeat(256))).toBe("none");
+        expect(
+          await errorName(() =>
+            s.trends({
+              project: p,
+              from: 0,
+              to: 86_400_000,
+              interval: "day",
+              series: [
+                {
+                  event: "$any",
+                  math: "total",
+                  where: [
+                    {
+                      field: "properties.plan",
+                      filter: { kind: "text", operator: "ne", value: "z".repeat(300) },
+                    },
+                  ],
+                },
+              ],
+            }),
+          ),
+        ).toBe("ValidationError");
         // Out-of-range or fractional times / cursor positions never reach the database.
         const cursor = (key: unknown) =>
           btoa(JSON.stringify(key)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
@@ -1100,6 +1145,63 @@ export function runEventStoreConformance(
           ["3", 1],
           ["true", 1],
           ["x", 1],
+        ]);
+      });
+
+      test("trailing spaces are significant: text filters and breakdowns keep 'pro' and 'pro ' apart", async (s) => {
+        const p = freshProject("pad");
+        await s.insertEvents(
+          ["pro", "pro ", "pro ", "pro  ", " pro"].map((plan) =>
+            makeEvent(p, { event: "P", timestamp: BASE, properties: { plan } }),
+          ),
+        );
+        const range = { project: p, from: BASE, to: BASE + 86_400_000, interval: "day" as const };
+        const t = await s.trends({
+          ...range,
+          series: [
+            {
+              event: "P",
+              math: "total",
+              where: [
+                {
+                  field: "properties.plan",
+                  filter: { kind: "text", operator: "eq", value: "pro" },
+                },
+              ],
+            },
+            {
+              event: "P",
+              math: "total",
+              where: [
+                {
+                  field: "properties.plan",
+                  filter: { kind: "text", operator: "ne", value: "pro " },
+                },
+              ],
+            },
+            {
+              event: "P",
+              math: "total",
+              where: [
+                {
+                  field: "properties.plan",
+                  filter: { kind: "text", operator: "inArray", values: ["pro", "pro  "] },
+                },
+              ],
+            },
+          ],
+        });
+        expect(t.lines.map((l) => l.total)).toEqual([1, 3, 2]);
+        const b = await s.trends({
+          ...range,
+          series: [{ event: "P", math: "total" }],
+          breakdown: { field: "properties.plan" },
+        });
+        expect(b.lines.map((l) => [l.breakdown, l.total])).toEqual([
+          ["pro ", 2],
+          [" pro", 1],
+          ["pro", 1],
+          ["pro  ", 1],
         ]);
       });
 

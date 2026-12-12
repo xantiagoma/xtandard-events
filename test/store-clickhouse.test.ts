@@ -242,6 +242,36 @@ describe("clickhouse schema and HTTP client (mocked fetch)", () => {
     expect(ins!.body).toBe('{"a":1,"b":"x"}\n{"a":2,"b":null}');
   });
 
+  test('consistency: "sequential" sends select_sequential_consistency=1; the default sends none', async () => {
+    const { fetch, calls } = mockFetch(() => ({ data: [] }));
+    await createClickhouseHttp({ url: "http://ch.test", fetch }).select("SELECT 1");
+    await createClickhouseHttp({ url: "http://ch.test", fetch, consistency: "sequential" }).select(
+      "SELECT 1",
+    );
+    await createClickhouseHttp({
+      url: "http://ch.test",
+      fetch,
+      consistency: "sequential",
+      settings: { insert_quorum: "auto" },
+    }).insert("`t`", ["a"], [{ a: 1 }]);
+    expect(calls.map((c) => c.url.searchParams.get("select_sequential_consistency"))).toEqual([
+      null,
+      "1",
+      "1",
+    ]);
+    expect(calls[2]!.url.searchParams.get("insert_quorum")).toBe("auto");
+    const store = createClickhouseEventStore({
+      url: "http://ch.test",
+      fetch,
+      consistency: "sequential",
+    });
+    await store.getPerson("p", "x");
+    expect(calls.at(-1)!.url.searchParams.get("select_sequential_consistency")).toBe("1");
+    expect(() =>
+      createClickhouseHttp({ url: "http://ch.test", consistency: "strong" as never }),
+    ).toThrow(/consistency/);
+  });
+
   test("a failed request is a ClickhouseError with the status and message", async () => {
     const { fetch } = mockFetch(() => new Response("Code: 60. Unknown table", { status: 404 }));
     const store = createClickhouseEventStore({ url: "http://ch.test:8123", fetch });

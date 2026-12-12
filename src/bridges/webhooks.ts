@@ -191,8 +191,18 @@ export interface WebhooksHooksOptions {
   eventPrefix?: string;
 }
 
-/** `@xtandard/webhooks` idempotency keys allow `a-z A-Z 0-9 . _ -`, up to 256 chars. */
-const safeKey = (key: string): string => key.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 256);
+const SAFE_KEY = /^[a-zA-Z0-9._-]{1,256}$/;
+
+/**
+ * An `@xtandard/webhooks` idempotency key (`a-z A-Z 0-9 . _ -`, up to 256 chars) for `key`. A
+ * safe key is used as is; any other gets a 16-hex hash of the raw key after its sanitized prefix,
+ * so `"a b"` and `"a_b"`, non-ASCII ids, or long keys sharing a prefix never collide (a collision
+ * would drop the second delivery as a duplicate).
+ */
+const safeKey = (key: string): string =>
+  SAFE_KEY.test(key)
+    ? key
+    : `${key.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 256 - 17)}.${idsHash([key])}`;
 
 /** The payload and the idempotency suffix of a non-ingest event. */
 function describe(event: Exclude<AfterEvent, { type: "ingest" }>): {

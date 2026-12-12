@@ -4,10 +4,18 @@
  * and consumes them per subject (the customer: usually the account) — so the event stream and the
  * meter can never disagree.
  *
- * **Idempotent.** Every `consume` carries `idempotencyKey: "events.<project>.<messageId>.<meter>"`:
+ * **Idempotent.** Every `consume` carries an `idempotencyKey` per event × meter
+ * ({@link meterIdempotencyKey}, length-prefixed so it is unambiguous):
  * a re-ingested event (a client retry the store already dedupes never reaches the hook; a hook
  * re-run, a replayed import) is applied once, within entitlements' `idempotencyTtl` (24 h by
  * default). Past it, a replay meters again — delivery is at-least-once beyond the TTL.
+ *
+ * **Server events only (default).** Write keys are public — they ship in browser snippets and
+ * apps — so a batch sent with one (every HTTP ingest route) can carry any `userId` and
+ * `context.groupId`: metering it would let anyone bill, or exhaust the quota of, any account. By
+ * default only `"server"` batches are metered (in-process `track` / `identify` / `ingest` without a
+ * write key). Trust a key only your backend holds with `serverWriteKeys`, or meter everything with
+ * `source: "any"`. Pair it with the project's `clientGroups: "ignore"`.
  *
  * **Post-hoc.** The event already happened: a refused `consume` (over quota without overage)
  * records nothing and is reported to `onDenied`. To refuse the action itself, call
@@ -100,15 +108,33 @@ export interface EntitlementsMeterOptions {
   /** Meter kept bot events. Default `false`. */
   includeBots?: boolean;
   /**
+   * Which batches are metered. `"server"` (default): only batches ingested without a write key —
+   * in-process calls (`track`, `identify`, `ingest(messages, { project })`), imports, the CLI —
+   * plus batches sent with one of {@link serverWriteKeys}. `"any"`: every stored event, including
+   * those sent over HTTP with a public write key (any client can then consume any subject's
+   * meter: only for trusted clients).
+   */
+  source?: "server" | "any";
+  /**
+   * Write keys only your servers hold (a server-side Segment SDK posting to `/v1/batch`): their
+   * batches count as server batches. Default none.
+   */
+  serverWriteKeys?: readonly string[];
+  /**
    * Called when entitlements refuses a consume: the usage was **not** recorded (the action had
    * already happened). Default: nothing.
    */
   onDenied?: (denial: EntitlementsDenial) => void | Promise<void>;
 }
 
-/** The idempotency key of one event × meter. */
+/**
+ * The idempotency key of one event × meter:
+ * `events:<project length>:<project>:<messageId length>:<messageId>:<meter>`. The lengths make it
+ * unambiguous: meter names contain dots and `:`, and messageIds are chosen by the client, so a
+ * plain join would let `(m.api, calls)` and `(m, api.calls)` share a key.
+ */
 export const meterIdempotencyKey = (event: StoredEvent, meter: string): string =>
-  `events.${event.project}.${event.messageId}.${meter}`;
+  `events:${event.project.length}:${event.project}:${event.messageId.length}:${event.messageId}:${meter}`;
 
 interface CompiledMeter {
   feature: string;
@@ -142,11 +168,23 @@ export function entitlementsMeter(
     };
   });
   const projects = options.projects ? new Set(options.projects) : undefined;
+  const source = options.source ?? "server";
+  if (source !== "server" && source !== "any") {
+    throw new TypeError(`entitlementsMeter: source must be "server" or "any"`);
+  }
+  const serverKeys = new Set(options.serverWriteKeys ?? []);
 
   return {
     async after(hook) {
       if (hook.type !== "ingest") return;
       if (projects && !projects.has(hook.project)) return;
+      if (
+        source === "server" &&
+        hook.source !== "server" &&
+        !(hook.writeKey !== null && serverKeys.has(hook.writeKey))
+      ) {
+        return;
+      }
       const errors: unknown[] = [];
       for (const event of hook.events) {
         if (event.bot && !options.includeBots) continue;

@@ -1,7 +1,7 @@
 /**
  * Two-proportion statistics for experiment readouts (ADR 0010): the normal distribution, the
- * Wilson score interval, the two-proportion z-test, the Wald interval of a difference and the
- * classic per-variant sample size. Pure TypeScript, no dependency; accuracy is ~1e-7 absolute on
+ * Wilson score interval, the two-proportion z-test (with a small-sample guard), Newcombe's score
+ * interval of a difference and the classic per-variant sample size. Pure TypeScript, no dependency; accuracy is ~1e-7 absolute on
  * probabilities (more than any readout needs) — the test vectors are pinned against Python's
  * `math.erfc` / `statistics.NormalDist`.
  *
@@ -109,24 +109,42 @@ export function wilsonInterval(
   return { low: Math.max(0, center - half), high: Math.min(1, center + half) };
 }
 
+/**
+ * The smallest expected count per cell (`trials × pooled rate` converters and
+ * `trials × (1 − pooled rate)` non-converters, in each group) at which the z-test's normal
+ * approximation is trusted. Below it {@link twoProportionTest} makes no p-value claim.
+ */
+export const MIN_EXPECTED_CELL = 5;
+
 /** Result of {@link twoProportionTest}. */
 export interface TwoProportionTest {
   /** `rateB − rateA`. */
   difference: number;
-  /** The z statistic (pooled standard error); `null` when undefined (no variance). */
+  /**
+   * Which test produced `z` / `pValue`: `"z"` (the pooled two-proportion z-test), or
+   * `"insufficient"` when a group has no trials or an expected cell count is below
+   * {@link MIN_EXPECTED_CELL} — the normal approximation is invalid there, so `z` and `pValue` are
+   * `null` and nothing should be called significant.
+   */
+  test: "z" | "insufficient";
+  /** The z statistic (pooled standard error); `null` when the test is insufficient. */
   z: number | null;
-  /** Two-sided p-value; `null` when undefined (a group without trials, or no variance). */
+  /** Two-sided p-value; `null` when the test is insufficient. */
   pValue: number | null;
   /**
-   * Confidence interval of the difference (unpooled normal approximation, the Wald interval);
-   * `null` without trials in either group.
+   * Confidence interval of the difference: Newcombe's hybrid score interval (method 10), built
+   * from the two groups' Wilson intervals. It stays inside [-1, 1] and is never zero-width, also
+   * at 0 % and 100 % (where the Wald interval collapses to a point). `null` without trials in
+   * either group.
    */
   interval: Interval | null;
 }
 
 /**
- * The two-proportion z-test of `B` against `A`: pooled standard error for the test, unpooled for
- * the interval of the difference (the textbook pairing). Two-sided.
+ * The two-proportion z-test of `B` against `A` (pooled standard error, two-sided), with
+ * Newcombe's score interval of the difference. Small samples get no p-value: when any expected
+ * cell count is below {@link MIN_EXPECTED_CELL}, `test` is `"insufficient"` and `pValue` `null`
+ * (the z-test would call 0/2 vs 2/2 significant at p = 0.046; Fisher's exact test gives 0.33).
  */
 export function twoProportionTest(
   a: { successes: number; trials: number },
@@ -136,23 +154,27 @@ export function twoProportionTest(
   if (a.trials <= 0 || b.trials <= 0) {
     const difference =
       (b.trials > 0 ? b.successes / b.trials : 0) - (a.trials > 0 ? a.successes / a.trials : 0);
-    return { difference, z: null, pValue: null, interval: null };
+    return { difference, test: "insufficient", z: null, pValue: null, interval: null };
   }
   const pa = a.successes / a.trials;
   const pb = b.successes / b.trials;
   const difference = pb - pa;
   const pooled = (a.successes + b.successes) / (a.trials + b.trials);
-  const se = Math.sqrt(pooled * (1 - pooled) * (1 / a.trials + 1 / b.trials));
-  const z = se > 0 ? difference / se : null;
-  const pValue = z === null ? null : Math.min(1, 2 * normalCdf(-Math.abs(z)));
-  const crit = normalQuantile(1 - (1 - confidence) / 2);
-  const seDiff = Math.sqrt((pa * (1 - pa)) / a.trials + (pb * (1 - pb)) / b.trials);
-  return {
-    difference,
-    z,
-    pValue,
-    interval: { low: difference - crit * seDiff, high: difference + crit * seDiff },
+  const smallest = Math.min(a.trials, b.trials) * Math.min(pooled, 1 - pooled);
+  // Newcombe (1998), method 10: the difference's interval from each rate's Wilson interval.
+  const wa = wilsonInterval(a.successes, a.trials, confidence)!;
+  const wb = wilsonInterval(b.successes, b.trials, confidence)!;
+  const interval = {
+    low: Math.max(-1, difference - Math.hypot(pb - wb.low, wa.high - pa)),
+    high: Math.min(1, difference + Math.hypot(wb.high - pb, pa - wa.low)),
   };
+  if (smallest < MIN_EXPECTED_CELL) {
+    return { difference, test: "insufficient", z: null, pValue: null, interval };
+  }
+  const se = Math.sqrt(pooled * (1 - pooled) * (1 / a.trials + 1 / b.trials));
+  const z = difference / se;
+  const pValue = Math.min(1, 2 * normalCdf(-Math.abs(z)));
+  return { difference, test: "z", z, pValue, interval };
 }
 
 /** Options for {@link minSampleSize}. */

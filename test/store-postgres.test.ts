@@ -6,6 +6,7 @@ import { afterAll, describe, expect, test, vi } from "vitest";
 import { createPostgresEventStore } from "../src/entry-store-postgres.ts";
 import type { DrizzleEventStore } from "../src/store/drizzle-types.ts";
 import { runEventStoreConformance } from "../src/testing.ts";
+import { mergeHookWritingElsewhere } from "./merge-hook.ts";
 
 // PGlite boots and runs single-threaded WASM; give loaded CI machines room.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -23,6 +24,23 @@ const makePglite = () =>
 runEventStoreConformance({ describe, test, expect }, makePglite, { name: "postgres (PGlite)" });
 
 describe("postgres store extras (PGlite)", () => {
+  test("a before(person.merge) hook writing to another project doesn't deadlock (I5)", async () => {
+    const store = await makePglite();
+    expect(store.capabilities.identityLocks).toBe(true);
+    expect(await mergeHookWritingElsewhere(store, { tag: "pgl_ok" })).toEqual({
+      finished: true,
+      hookCalls: 1,
+      merged: true,
+      audit: ["Merge Requested"],
+    });
+    // A denying hook's own write stands (it ran outside the lock); the merge is skipped.
+    expect(await mergeHookWritingElsewhere(store, { tag: "pgl_deny", deny: true })).toEqual({
+      finished: true,
+      hookCalls: 1,
+      merged: false,
+      audit: ["Merge Requested"],
+    });
+  });
   test("kv() is a kit KV storage on the same database", async () => {
     const store = await makePglite();
     const kv = store.kv();

@@ -329,7 +329,12 @@ function buildGrid(
     keys.push(key);
   }
   const end = wallStart(raw, key);
-  const labels = starts.map((s) => isoInZone(s, spanOffset(raw, s)));
+  // A zero-length bucket (a skipped calendar day: Samoa, 2011-12-30) starts where the next one
+  // does; label it with its own date at that instant (offset `key − start`), or two buckets would
+  // share the next day's label.
+  const labels = starts.map((s, i) =>
+    (starts[i + 1] ?? end) === s ? isoInZone(s, keys[i]! - s) : isoInZone(s, spanOffset(raw, s)),
+  );
   const byKey = new Map(keys.map((k, i) => [k, i]));
   return {
     timeZone,

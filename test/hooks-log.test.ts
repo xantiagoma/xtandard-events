@@ -38,4 +38,21 @@ describe("log hook", () => {
       expect(text).not.toContain(secret);
     }
   });
+
+  test("write keys are masked in before and after summaries", async () => {
+    const lines: string[] = [];
+    const events = createEvents({
+      store: createMemoryEventStore(),
+      storage: createMemoryStorage(),
+      projects: [{ id: "default", writeKeys: ["wk_secretsecretsecret"] }],
+      hooks: createLogHook({ includeBefore: true, json: true, log: (l) => lines.push(String(l)) }),
+    });
+    await events.ingest([{ type: "track", userId: "u1", event: "Clicked" }], {
+      writeKey: "wk_secretsecretsecret",
+    });
+    const text = lines.join("\n");
+    expect(text).toContain("wk_secr…");
+    expect(text).toContain("write-key");
+    expect(text).not.toContain("wk_secretsecretsecret");
+  });
 });

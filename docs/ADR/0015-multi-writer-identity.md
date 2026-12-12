@@ -43,7 +43,7 @@ The parallel-writer test (below) reproduces all three on SQLite with the locks s
    rules on it). Each ingest batch's identity steps + `insertEvents`, `persons.delete`,
    `projects.delete` and the `maintenance.*` calls run in it. `afterMerge` / `mergeRefused` hooks
    of a locked scope run after it returns (a rolled-back transaction, including a MySQL deadlock
-   retry, drops them); `beforeMerge` still runs inside, so it can veto.
+   retry, drops them). `beforeMerge` runs **outside** the lock (see the amendment below).
 4. **Repair where there is no lock.** `reconcilePersons(project, { graceMs })` (ClickHouse,
    MongoDB): re-points identities whose person is missing to the person it was merged into
    (ClickHouse merge tombstones carry a `$merged_into` breadcrumb) or re-creates the person;
@@ -79,5 +79,23 @@ The parallel-writer test (below) reproduces all three on SQLite with the locks s
   than `lockLeaseMs` loses the lease (a warning is logged).
 - ClickHouse stays last-writer-wins across processes; run `maintenance reconcile` on a schedule
   if several processes write one project.
-- `beforeMerge` hooks run while the lock (and, on SQL stores, a transaction) is held: keep them
-  short, and don't write to the same project from inside one.
+- ~~`beforeMerge` hooks run while the lock (and, on SQL stores, a transaction) is held: keep them
+  short, and don't write to the same project from inside one.~~ Superseded by the amendment.
+
+## Amendment: `beforeMerge` outside the lock
+
+On SQLite, PGlite and a single MySQL connection the project lock is the connection's one
+transaction, so a `before("person.merge")` hook that wrote anything — even to another project —
+waited forever for the lock its own caller held. And a MySQL deadlock retry re-ran the hook.
+
+Now a locked scope that reaches a merge `beforeMerge` hasn't decided **commits the identity steps
+done so far** (no events: the insert comes last; identity steps are idempotent), releases the lock,
+asks the hook (the persons it names exist and are committed), and runs the scope again with the
+decision cached, until it completes. A transaction retry reuses the decisions: the hook runs once
+per merge. Notifications of committed rounds (`afterMerge`, `mergeRefused`) fire once.
+
+Costs and limits: each decided merge is one more commit plus a re-run of the batch's identity steps
+(only when a `beforeMerge` hook exists); between rounds another process may change the persons, and
+the re-run then sees (and asks about) the merge as it is now. The in-process project mutex is still
+held while the hook runs, so a hook must not write to the **same** project (it would wait for
+itself); writing anywhere else is fine.

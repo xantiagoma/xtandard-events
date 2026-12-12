@@ -4,6 +4,7 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import { createSqliteEventStore } from "../src/entry-store-sqlite.ts";
 import type { DrizzleEventStore } from "../src/store/drizzle-types.ts";
 import { runEventStoreConformance } from "../src/testing.ts";
+import { mergeHookWritingElsewhere } from "./merge-hook.ts";
 
 const sqlite = new Database(":memory:");
 let shared: Promise<DrizzleEventStore> | undefined;
@@ -18,6 +19,23 @@ const makeStore = () =>
 runEventStoreConformance({ describe, test, expect }, makeStore, { name: "sqlite (bun:sqlite)" });
 
 describe("sqlite store extras (bun:sqlite)", () => {
+  test("a before(person.merge) hook writing to another project doesn't deadlock (I5)", async () => {
+    const store = await makeStore();
+    expect(store.capabilities.identityLocks).toBe(true);
+    expect(await mergeHookWritingElsewhere(store, { tag: "sq_ok" })).toEqual({
+      finished: true,
+      hookCalls: 1,
+      merged: true,
+      audit: ["Merge Requested"],
+    });
+    // A denying hook's own write stands (it ran outside the lock); the merge is skipped.
+    expect(await mergeHookWritingElsewhere(store, { tag: "sq_deny", deny: true })).toEqual({
+      finished: true,
+      hookCalls: 1,
+      merged: false,
+      audit: ["Merge Requested"],
+    });
+  });
   test("kv() is a kit KV storage on the same database", async () => {
     const store = await makeStore();
     await store.kv().setItem("evt/keys/wk_1", { key: "wk_1" });

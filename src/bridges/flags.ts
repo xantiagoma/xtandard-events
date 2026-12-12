@@ -35,14 +35,15 @@
  */
 
 import type { JsonObject } from "../schema.ts";
-import type {
-  FunnelLine,
-  FunnelQuery,
-  FunnelResult,
-  FunnelStep,
-  TimeInput,
-  Unit,
-  Where,
+import {
+  OTHER_VALUE,
+  type FunnelLine,
+  type FunnelQuery,
+  type FunnelResult,
+  type FunnelStep,
+  type TimeInput,
+  type Unit,
+  type Where,
 } from "../store/contract.ts";
 import { minSampleSize, twoProportionTest, wilsonInterval, type Interval } from "./stats.ts";
 
@@ -345,13 +346,21 @@ export interface ExperimentComparison {
   absoluteLift: number;
   /** `absoluteLift / control.rate`; `null` when the control's rate is 0. */
   relativeLift: number | null;
-  /** Confidence interval of `absoluteLift` at `1 − alpha` (normal approximation). */
+  /**
+   * Confidence interval of `absoluteLift` at `1 − alpha`: Newcombe's score interval (never
+   * zero-width, inside [-1, 1]).
+   */
   interval: Interval | null;
-  /** The two-proportion z statistic; `null` when undefined (no variance). */
+  /**
+   * `"z"`: the two-proportion z-test ran. `"insufficient"`: an expected cell count is below 5
+   * (`MIN_EXPECTED_CELL`) — too few units for the normal approximation, so no p-value.
+   */
+  test: "z" | "insufficient";
+  /** The two-proportion z statistic; `null` when the test is insufficient. */
   z: number | null;
-  /** Two-sided p-value of the two-proportion z-test; `null` when undefined. */
+  /** Two-sided p-value of the two-proportion z-test; `null` when the test is insufficient. */
   pValue: number | null;
-  /** `pValue < alpha`. */
+  /** `pValue < alpha`; always `false` when the test is insufficient. */
   significant: boolean;
 }
 
@@ -370,7 +379,7 @@ export interface ExperimentReportVariant {
   avgSecondsToConvert: number | null;
   /** Whether this is the control. */
   control: boolean;
-  /** Against the control; `null` for the control itself. */
+  /** Against the control; `null` for the control itself and for `"$other"`. */
   comparison: ExperimentComparison | null;
 }
 
@@ -384,7 +393,7 @@ export interface ExperimentSampleGuidance {
   power: number;
   /** Units needed per variant; `null` when it can't be estimated (a 0 % or 100 % control). */
   perVariant: number | null;
-  /** Every variant has at least `perVariant` exposures. */
+  /** Every variant (`"$other"` aside) has at least `perVariant` exposures. */
   sufficient: boolean;
 }
 
@@ -407,14 +416,15 @@ function pickControl(variants: ExperimentVariant[], control: string | undefined)
   if (control !== undefined) return control;
   const names = new Set(variants.filter((v) => v.exposed > 0).map((v) => v.variant));
   for (const candidate of CONTROL_CANDIDATES) if (names.has(candidate)) return candidate;
-  return variants.find((v) => v.exposed > 0)?.variant ?? null;
+  return variants.find((v) => v.exposed > 0 && v.variant !== OTHER_VALUE)?.variant ?? null;
 }
 
 /**
  * The experiment readout with significance: per variant the exposed and converted units, the
  * conversion rate with its Wilson interval, and against the control the absolute and relative
- * lift, the confidence interval of the difference (normal approximation), the two-sided
- * two-proportion z-test p-value and `significant` at `alpha` (default 0.05) — plus how many units
+ * lift, the confidence interval of the difference (Newcombe's score interval), the two-sided
+ * two-proportion z-test p-value and `significant` at `alpha` (default 0.05) — no p-value, and never
+ * significant, while an expected cell count is below 5 (`test: "insufficient"`) — plus how many units
  * per variant the experiment needs to detect a `minDetectableEffect` lift.
  *
  * The counts are {@link experimentFunnel}'s (a unit exposed to several variants counts once).
@@ -461,7 +471,8 @@ export async function experimentReport(
   const variants = funnel.variants.map((v): ExperimentReportVariant => {
     const isControl = v.variant === control;
     let comparison: ExperimentComparison | null = null;
-    if (!isControl && base) {
+    // `$other` lumps the variants past `maxVariants` together: not a variant to compare.
+    if (!isControl && base && v.variant !== OTHER_VALUE) {
       const test = twoProportionTest(
         { successes: base.converted, trials: base.exposed },
         { successes: v.converted, trials: v.exposed },
@@ -471,6 +482,7 @@ export async function experimentReport(
         absoluteLift: test.difference,
         relativeLift: base.conversion > 0 ? test.difference / base.conversion : null,
         interval: test.interval,
+        test: test.test,
         z: test.z,
         pValue: test.pValue,
         significant: test.pValue !== null && test.pValue < alpha,
@@ -504,7 +516,9 @@ export async function experimentReport(
       alpha,
       power,
       perVariant,
-      sufficient: perVariant !== null && variants.every((v) => v.exposed >= perVariant),
+      sufficient:
+        perVariant !== null &&
+        variants.every((v) => v.variant === OTHER_VALUE || v.exposed >= perVariant),
     };
   }
 

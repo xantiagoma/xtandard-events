@@ -260,13 +260,16 @@ export function bucketExpr(expr: Expr, interval: Interval): Expr {
 export function likeToRegex(pattern: string): string {
   const esc = (c: string) => c.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   let out = "^";
+  let star = false; // the last token was `.*`: a run of `%` is one `.*` (more only backtracks)
   const chars = [...pattern];
   for (let i = 0; i < chars.length; i++) {
     const c = chars[i]!;
+    const wild = c === "%";
     if (c === "\\" && i + 1 < chars.length) out += esc(chars[++i]!);
-    else if (c === "%") out += ".*";
+    else if (wild) out += star ? "" : ".*";
     else if (c === "_") out += ".";
     else out += esc(c);
+    star = wild;
   }
   return `${out}$`;
 }

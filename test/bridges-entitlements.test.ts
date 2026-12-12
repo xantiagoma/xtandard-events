@@ -118,7 +118,7 @@ describe("entitlementsMeter", () => {
       amount: 1,
       metadata: { project: "default", event: "API Called" },
     });
-    expect(ent.calls[0]!.key).toMatch(/^events\.default\..+\.api\.calls$/);
+    expect(ent.calls[0]!.key).toMatch(/^events:7:default:\d+:.+:api\.calls$/);
   });
 
   test("idempotent per event × meter: a replayed event consumes once", async () => {
@@ -135,8 +135,14 @@ describe("entitlementsMeter", () => {
     expect(ent.calls[1]!.key).toBe(ent.calls[0]!.key);
     expect(ent.usage.get("acme:api.calls")).toBe(1);
     expect(meterIdempotencyKey({ project: "p", messageId: "m" } as never, "x")).toBe(
-      "events.p.m.x",
+      "events:1:p:1:m:x",
     );
+    // Meter names contain dots and messageIds are client-chosen: no two tuples share a key.
+    const key = (project: string, messageId: string, meter: string) =>
+      meterIdempotencyKey({ project, messageId } as never, meter);
+    expect(key("p", "m.api", "calls")).not.toBe(key("p", "m", "api.calls"));
+    expect(key("p", "m:1", "x")).not.toBe(key("p", "m", "1:x"));
+    expect(key("a:1", "b", "c")).not.toBe(key("a", "1:b", "c"));
   });
 
   test("denied consumes reach onDenied; errors are isolated and reported", async () => {
@@ -166,6 +172,60 @@ describe("entitlementsMeter", () => {
     ]);
   });
 
+  test("server events only by default: a write-key batch (browser, HTTP) can't bill an account", async () => {
+    const keys = { projects: [{ id: "default", writeKeys: ["wk_public", "wk_backend"] }] };
+    const msg = (messageId: string) => ({
+      type: "track",
+      userId: "attacker",
+      event: "API Called",
+      messageId,
+      ...inAcme,
+    });
+    const ent = fakeEntitlements();
+    const { events } = setup(ent, {}, keys);
+    await events.ingest([msg("w1")], { writeKey: "wk_public" });
+    await events.ingest([msg("w2")], { writeKey: "wk_backend" });
+    expect(ent.calls).toHaveLength(0);
+    await events.track({ userId: "u1", event: "API Called", messageId: "s1", ...inAcme });
+    await events.ingest([msg("s2")], { project: "default" });
+    expect(ent.calls.map((c) => c.metadata)).toMatchObject([
+      { messageId: "s1" },
+      { messageId: "s2" },
+    ]);
+
+    // A key only your backend holds (a server-side Segment SDK) can be trusted by name…
+    const trusted = fakeEntitlements();
+    const one = setup(trusted, { serverWriteKeys: ["wk_backend"] }, keys);
+    await one.events.ingest([msg("w1")], { writeKey: "wk_public" });
+    await one.events.ingest([msg("w2")], { writeKey: "wk_backend" });
+    expect(trusted.calls.map((c) => c.metadata)).toMatchObject([{ messageId: "w2" }]);
+    // …or every source metered (`source: "any"`: client-sent events bill too).
+    const any = fakeEntitlements();
+    const all = setup(any, { source: "any" }, keys);
+    await all.events.ingest([msg("w1")], { writeKey: "wk_public" });
+    expect(any.calls).toHaveLength(1);
+  });
+
+  test("the after(ingest) event says where the batch came from", async () => {
+    const seen: unknown[] = [];
+    const events = createEvents({
+      store: createMemoryEventStore(),
+      storage: createMemoryStorage(),
+      projects: [{ id: "default", writeKeys: ["wk_k"] }],
+      hooks: {
+        after: (e) => {
+          if (e.type === "ingest") seen.push([e.source, e.writeKey]);
+        },
+      },
+    });
+    await events.track({ userId: "u", event: "A" });
+    await events.ingest([{ type: "track", userId: "u", event: "B" }], { writeKey: "wk_k" });
+    expect(seen).toEqual([
+      ["server", null],
+      ["write-key", "wk_k"],
+    ]);
+  });
+
   test("projects filter, bots skipped unless included, bad meters fail fast", async () => {
     const ent = fakeEntitlements();
     const { events } = setup(
@@ -175,7 +235,7 @@ describe("entitlementsMeter", () => {
     );
     await events.track({ project: "ios", userId: "u", event: "API Called", ...inAcme });
     await events.track({ project: "web", userId: "u", event: "API Called", ...inAcme });
-    expect(ent.calls.map((c) => c.key?.split(".")[1])).toEqual(["web"]);
+    expect(ent.calls.map((c) => c.key?.split(":")[2])).toEqual(["web"]);
 
     const bots = fakeEntitlements();
     for (const includeBots of [false, true]) {
