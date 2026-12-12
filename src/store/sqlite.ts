@@ -182,9 +182,10 @@ export interface SqliteEventStoreOptions {
 export function createSqliteEventStore(options: SqliteEventStoreOptions): DrizzleEventStore {
   const tables = tableNames(options.tablePrefix);
   const store = createSqlEventStore({
-    exec: sqliteExecutor(options.db as SqliteLikeDatabase, {
-      ...(options.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: options.busyTimeoutMs }),
-    }),
+    exec: sqliteExecutor(
+      options.db as SqliteLikeDatabase,
+      options.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: options.busyTimeoutMs },
+    ),
     dialect: sqliteDialect,
     tables,
     // The transaction's `BEGIN IMMEDIATE` already holds the database's single write lock.
