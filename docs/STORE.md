@@ -4,12 +4,13 @@ Events, identities, persons, accounts and daily rollups live behind one port, th
 (`src/store/contract.ts`, ADR 0003). Project config and write keys don't: they are on kit KV storage
 (ADR 0002, [STORAGE.md](./STORAGE.md)). The stores (ADR 0003, ADR 0013):
 
-| Subpath                           | Factory                            | Runs on                                                                  |
-| --------------------------------- | ---------------------------------- | ------------------------------------------------------------------------ |
-| `@xtandard/events/store/memory`   | `createMemoryEventStore()`         | plain arrays and maps (tests, demos, one small process)                  |
-| `@xtandard/events/store/postgres` | `createPostgresEventStore({ db })` | any Drizzle `pg-core` db: node-postgres, postgres.js, PGlite, Bun SQL    |
-| `@xtandard/events/store/sqlite`   | `createSqliteEventStore({ db })`   | any Drizzle `sqlite-core` db: bun:sqlite, better-sqlite3, libsql / Turso |
-| `@xtandard/events/store/duckdb`   | `createDuckdbEventStore({ path })` | in-process DuckDB (`@duckdb/node-api`, Node and Bun) + Parquet (0.2)     |
+| Subpath                             | Factory                               | Runs on                                                                      |
+| ----------------------------------- | ------------------------------------- | ---------------------------------------------------------------------------- |
+| `@xtandard/events/store/memory`     | `createMemoryEventStore()`            | plain arrays and maps (tests, demos, one small process)                      |
+| `@xtandard/events/store/postgres`   | `createPostgresEventStore({ db })`    | any Drizzle `pg-core` db: node-postgres, postgres.js, PGlite, Bun SQL        |
+| `@xtandard/events/store/sqlite`     | `createSqliteEventStore({ db })`      | any Drizzle `sqlite-core` db: bun:sqlite, better-sqlite3, libsql / Turso     |
+| `@xtandard/events/store/duckdb`     | `createDuckdbEventStore({ path })`    | in-process DuckDB (`@duckdb/node-api`, Node and Bun) + Parquet (0.2)         |
+| `@xtandard/events/store/clickhouse` | `createClickhouseEventStore({ url })` | ClickHouse over its HTTP interface (`fetch`, no driver), 23.3+ / Cloud (0.2) |
 
 All of them pass the same conformance suite, including report fixtures whose expected numbers were
 computed by hand.
@@ -185,6 +186,124 @@ urlStyle?, useSsl?, sessionToken? }`) and the store creates a temporary DuckDB s
   on SQLite; Postgres would index an array). A Parquet file holds events, not persons or
   identities: after an import, events count by distinct id until their ids are linked again
   (identify / alias calls), and retention "by first seen" needs persons.
+
+## ClickHouse
+
+```ts
+import { createClickhouseEventStore } from "@xtandard/events/store/clickhouse";
+import { createEvents } from "@xtandard/events";
+
+const store = createClickhouseEventStore({
+  url: process.env.CLICKHOUSE_URL!, // http://localhost:8123, https://xyz.clickhouse.cloud:8443
+  database: "default", // default
+  username: process.env.CLICKHOUSE_USER, // default "default"
+  password: process.env.CLICKHOUSE_PASSWORD,
+});
+await store.migrate(); // CREATE TABLE IF NOT EXISTS — idempotent
+
+const events = createEvents({ store, storage }); // config on any kit KV storage
+```
+
+- **No driver.** The store talks to the HTTP interface with `fetch` (pass `fetch` to inject one),
+  so it runs on Node, Bun, Deno and edge runtimes and adds no peer dependency. Every value is a
+  server-side query parameter (`{p0:String}` + `param_p0=…`), never spliced into SQL; inserts are
+  `JSONEachRow`. `settings` adds ClickHouse settings to every request.
+- **Versions.** Tested on `clickhouse/clickhouse-server:24` (CI and locally); needs 23.3+
+  (lightweight `DELETE`, `ReplacingMergeTree(version, is_deleted)`, window functions). ClickHouse
+  Cloud works as is (its `MergeTree`s are replicated; the store disables insert block dedupe so
+  repeated rollup deltas aren't dropped). `clickhouseSchema({ enginePrefix: "Replicated" })` emits
+  `Replicated*` engines for a self-managed cluster with default replica macros.
+- **Capabilities.** Everything: rollups, trends, funnels, retention, timelines, `exactUniques`
+  (`uniqExact`), `sql`.
+- `tablePrefix` (default `xtandard_events_`) names the tables; `clickhouseSchema()` returns the DDL
+  if you manage it yourself. `store.http` is the raw client (`select`, `command`, `insert`) for
+  your own SQL against the same database. There is no `store.kv()`: keep project config on any
+  kit KV storage ([STORAGE.md](./STORAGE.md)).
+
+### ClickHouse tables
+
+| Table (default prefix)          | Engine, order key                                                           | Notes                                                                                                                                                                 |
+| ------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `xtandard_events_events`        | `MergeTree`, `(project, event, timestamp, id)`                              | the same columns as the SQL stores; JSON as `String` (ZSTD), `bot Bool`, times `Int64` epoch ms; bloom-filter skip indexes on `message_id`, `distinct_id`, `group_id` |
+| `xtandard_events_identities`    | `ReplacingMergeTree(version, is_deleted)`, `(project, distinct_id)`         | the merge table: a re-point inserts a new version; read with `FINAL`                                                                                                  |
+| `xtandard_events_persons`       | `ReplacingMergeTree(version, is_deleted)`, `(project, id)`                  | `traits`, `identified`, `first_seen`, `last_seen`, `created_at`; a deleted / merged-away person is a tombstone (`is_deleted = 1`)                                     |
+| `xtandard_events_groups`        | `ReplacingMergeTree(version, is_deleted)`, `(project, id)`                  | `traits`, `first_seen`, `last_seen`                                                                                                                                   |
+| `xtandard_events_group_members` | `ReplacingMergeTree(version, is_deleted)`, `(project, group_id, person_id)` | `first_seen`, `last_seen`                                                                                                                                             |
+| `xtandard_events_daily_rollups` | `SummingMergeTree(count)`, `(project, day, event)`                          | written by the store (`+n` per inserted batch, `−n` on `deletePerson`); always read as `sum(count)`                                                                   |
+
+`version` is a microsecond clock, strictly increasing within one process.
+
+### ClickHouse writes, dedupe and concurrency
+
+ClickHouse has neither transactions nor unique constraints, so:
+
+- **Idempotent inserts** are a read-before-insert: per batch, the store looks the message ids up
+  (`message_id` bloom filter) and inserts only the new ones, then the rollup deltas. The
+  conformance suite's duplicate cases hold.
+- **Identity primitives** read the latest row version, then insert the next one (or a tombstone).
+- Both are serialized **per project inside one process** (an async mutex), which is what makes
+  concurrent `ensurePerson` calls agree on one person and a retried batch a no-op.
+- **Multi-writer caveat.** Two processes writing the same project can race: both may insert the
+  same `messageId` (a duplicate event), or create two persons for one new distinct id. Run one
+  writer per project (one ingest worker, or route by project), or accept rare duplicates. Reads
+  don't dedupe events.
+- **GDPR erase and `deleteProject`** are lightweight `DELETE`s (`mutations_sync = 2`, so they
+  finish before the call returns) of every row version; `deletePerson` also writes negative rollup
+  deltas. Deleted rows disappear from queries at once and from disk on the next merge.
+
+### ClickHouse SQL access
+
+Same rules as the SQL stores — resolve people through `identities` (with `FINAL`), skip bots,
+bucket epoch ms with integer arithmetic — in ClickHouse SQL. JSON lives in `String` columns:
+read it by type with `JSONType` + `JSONExtract*`, as the store does.
+
+```sql
+-- Daily unique persons doing anything, March 2026
+SELECT e.timestamp - e.timestamp % 86400000 AS day_ms,
+       uniqExact(coalesce(i.person_id, e.distinct_id)) AS persons
+FROM xtandard_events_events AS e
+LEFT JOIN (SELECT distinct_id, person_id FROM xtandard_events_identities FINAL
+           WHERE project = 'default') AS i ON i.distinct_id = e.distinct_id
+WHERE e.project = 'default' AND e.bot = 0
+  AND e.type IN ('track', 'page', 'screen')
+  AND e.timestamp >= 1772323200000 AND e.timestamp < 1775001600000
+GROUP BY day_ms ORDER BY day_ms
+SETTINGS join_use_nulls = 1;
+
+-- Sign-ups by plan
+SELECT if(JSONType(properties, 'plan') = 'String', JSONExtractString(properties, 'plan'), '(none)') AS plan,
+       count() AS n
+FROM xtandard_events_events
+WHERE project = 'default' AND event = 'Signed Up' AND bot = 0
+GROUP BY plan ORDER BY n DESC;
+
+-- Event volume per day from the rollups (cheap at any size)
+SELECT day, event, sum(count) AS n
+FROM xtandard_events_daily_rollups
+WHERE project = 'default'
+GROUP BY day, event HAVING n > 0 ORDER BY day, n DESC;
+```
+
+### How the ClickHouse reports run
+
+- Trends: `count()`, `sum()` and `uniqExact()` per bucket and over the range; the rollup fast path
+  reads `daily_rollups`.
+- Funnels reproduce the reference chain rule with window functions (a running `min` per unit over
+  chain rows and step events, newest first). `windowFunnel` is not used: it returns no step times
+  (`avgSecondsFromPrevious`), no chosen first event (breakdowns) and has its own same-millisecond
+  rules.
+- The ClickHouse-SQL builder (`src/store/clickhouse/sql.ts`) is shared with the ClickHouse-dialect
+  stores to come (Tinybird, Analytics Engine): it renders with bound parameters or escaped
+  literals, and both give identical reports (tested live).
+
+### ClickHouse limits
+
+- No `store.kv()`; config goes on another KV storage.
+- Single-writer-per-project dedupe (above).
+- `FINAL` reads merge the identity tables at query time; on very large identity tables, schedule
+  `OPTIMIZE TABLE … FINAL` off-peak.
+- Event lists sort by `(timestamp, id)` across the project's rows; the order key favours
+  per-event-name reports, not the newest-first timeline.
 
 ## Table layout
 
