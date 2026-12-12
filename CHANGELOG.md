@@ -35,6 +35,8 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
   `PostgresEventsStorage`, `RedisEventsStorage`, `MongoEventsStorage`, `LibsqlEventsStorage`,
   `SqliteEventsStorage`, `DrizzleEventsStorage` and `CloudflareKvEventsStorage` are interfaces
   extending the kit's, and `createUnstorageStorage` returns the new `UnstorageEventsStorage`.
+- **deps:** `@xtandard/kit` `^0.1.5` (its `fix-elysia2-types` re-exports the pack's declarations;
+  `scripts/link-declarations.ts` composes with it).
 - **ci:** `bun run test:consumer` (a job after `build`) type-checks a consumer of the packed tarball
   in an isolated install: root-created engines into every adapter's `eventsPanel({ events })` and
   `/elysia2`, the React embed beside root types, and declaration emit per entry.
