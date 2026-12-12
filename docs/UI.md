@@ -23,15 +23,23 @@ Served under the panel's `basePath`. It talks to the HTTP API (`/config`, `/api/
 Report state (series, steps, filters, range, breakdown) lives in the URL (`?q=`), so every report
 is a link you can share; the project is `?project=`.
 
-| View      | What it shows / does                                                                                                                                                                                                                      |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Insights  | up to five series (an event from the project's event names, or **Any event**, × total / unique people / unique accounts / sum of a property), day or week, one breakdown field, property filters, a date range; line or bar chart + table |
-| Funnels   | ordered steps, a conversion window, people or accounts, breakdown, filters; bars with conversion % and the median-free average time between steps, and a step table                                                                       |
-| Retention | a start event (or first seen) and a return event, day or week, number of periods; the cohort heatmap with an average row                                                                                                                  |
-| People    | search by trait or distinct id; a person: traits, distinct ids, accounts, the timeline (infinite scroll), **Export data** (GDPR, JSON) and **Delete** (confirmed by typing the person id)                                                 |
-| Accounts  | search; an account: traits, members and the account's timeline                                                                                                                                                                            |
-| Live      | new events as they arrive (polls `events?after=` every 2 s), pause / resume, filter by event, expand an event to see every field                                                                                                          |
-| Projects  | create a project; its settings (name, IP handling, bots), write keys (create, copy, revoke), install snippets (analytics.js, analytics-node, HTTP), widget tokens and an NDJSON export                                                    |
+| View      | What it shows / does                                                                                                                                                                                                                                   |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Insights  | up to five series (an event from the project's event names, or **Any event**, × total / unique people / unique accounts / sum of a property), day or week, one breakdown field, property filters, a date range, a time zone; line or bar chart + table |
+| Funnels   | ordered steps, a conversion window, people or accounts, breakdown, filters; bars with conversion % and the median-free average time between steps, and a step table                                                                                    |
+| Retention | a start event (or first seen) and a return event, day or week, number of periods, a time zone; the cohort heatmap with an average row                                                                                                                  |
+| People    | search by trait or distinct id; a person: traits, distinct ids, accounts, the timeline (infinite scroll), **Export data** (GDPR, JSON) and **Delete** (confirmed by typing the person id)                                                              |
+| Accounts  | search; an account: traits, members and the account's timeline                                                                                                                                                                                         |
+| Live      | new events as they arrive (polls `events?after=` every 2 s), pause / resume, filter by event, expand an event to see every field                                                                                                                       |
+| Projects  | create a project; its settings (name, IP handling, bots, accounts from write keys, report time zone), write keys (create, copy, revoke), install snippets (analytics.js, analytics-node, HTTP), widget tokens and an NDJSON export                     |
+
+**Time zones** (ADR 0014). Reports bucket by the project's **report time zone**, set in the project
+settings card (default UTC). Insights and Retention have a **Time zone** select. Its first option,
+_Project (…)_, follows the project's zone; any other choice overrides it for that view and is kept
+in the URL. Date ranges count local days of the zone in use: "Last 7 days" ends at the next local
+midnight, and custom ranges are local dates. Funnels use the project's zone for their range. Axis
+and tooltip labels show each bucket's local date. A store without `capabilities.timeZones` hides
+the select and locks the setting to UTC.
 
 ![Funnels](./assets/screenshots/ui-funnels-light.png)
 ![Retention](./assets/screenshots/ui-retention-dark.png)

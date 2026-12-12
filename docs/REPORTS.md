@@ -14,8 +14,9 @@ computed by hand ([Event stores](./STORE.md)).
 
 - **One project** per query.
 - **Time.** `from` inclusive, `to` exclusive; epoch ms or ISO-8601 (`"2026-03-02"` is UTC
-  midnight). Buckets are UTC days or ISO weeks (starting Monday, UTC). A range is at most 366 days
-  (`capabilities.maxRangeDays`); more is a `ReportLimitError`.
+  midnight). Buckets are days or ISO weeks (starting Monday) in the report's
+  [time zone](#time-zones): UTC unless the query or the project names another. A range is at most
+  366 days (`capabilities.maxRangeDays`); more is a `ReportLimitError`.
 - **People, not ids.** An event's person is the person its `distinctId` maps to **now**
   (ADR 0004): after `identify` ties an anonymous visitor to a user, every past report counts their
   anonymous events for that user. Unmapped ids count as themselves.
@@ -71,7 +72,8 @@ const result = await events.query.trends({
   - `math: "total"` counts events; `"uniques"` counts distinct persons (or accounts with
     `unit: "group"`); `"sum"` adds a numeric `properties.` path (non-numbers are ignored).
   - `event: "$any"` is any activity.
-- **Buckets** are contiguous and zero-filled, oldest first; `at` is the bucket's UTC start.
+- **Buckets** are contiguous and zero-filled, oldest first; `at` is the bucket's start in the
+  report's time zone, ISO-8601 with its offset (`Z` in UTC, so `"2026-03-02T00:00:00.000Z"`).
 - **`total`** is over the whole range. For `uniques` it is distinct over the range, **not** the sum
   of the buckets — a person active in three weeks counts once:
 
@@ -103,9 +105,10 @@ const result = await events.query.trends({
   ```
 
 - **`where`** on the query applies to every series (AND with each series' own `where`).
-- **Rollups.** When every series is a plain `total` without `where`, there is no breakdown and
-  `from` / `to` are UTC midnights, the answer comes from the daily rollup table written at ingest
-  (`fromRollups: true`) — the default "events per day" charts never scan raw events.
+- **Rollups.** When every series is a plain `total` without `where`, there is no breakdown, the
+  time zone is UTC and `from` / `to` are UTC midnights, the answer comes from the daily rollup
+  table written at ingest (`fromRollups: true`) — the default "events per day" charts never scan
+  raw events. Rollups are UTC days, so reports in other zones read the events.
 
 ## Funnels
 
@@ -170,6 +173,42 @@ week after.
   their entry, inside period k of the cohort (k = 0 is the cohort period itself).
 - **`periods`** — default 8, at most 26. Periods in the future are 0.
 - **`where`** filters the start event (with `startEvent`) and the return events.
+- **`timeZone`** — cohorts and periods are local days / weeks of the zone; period k is the k-th
+  local day or week after the cohort's (not k × 24 h), see [Time zones](#time-zones).
+
+## Time zones
+
+Trends and retention bucket by **local** calendar days and ISO weeks (Monday 00:00 local) of an
+IANA time zone (ADR 0014). The zone is the query's `timeZone`, else the project's `timezone`
+(`events.projects.update(id, { timezone: "America/New_York" })`; default `"UTC"`). Days follow
+DST: in New York, Sunday 2026-03-08 lasts 23 hours and Sunday 2026-11-01 lasts 25.
+
+```ts
+await events.query.trends({
+  project: "default",
+  // `from` / `to` are instants: send local midnights for whole local days
+  from: "2026-03-07T00:00:00-05:00",
+  to: "2026-03-10T00:00:00-04:00",
+  interval: "day",
+  timeZone: "America/New_York",
+  series: [{ event: "$any", math: "total" }],
+});
+// buckets: { at: "2026-03-07T00:00:00.000-05:00" }, { at: "2026-03-08T00:00:00.000-05:00" },
+//          { at: "2026-03-09T00:00:00.000-04:00" }
+```
+
+- An event belongs to the bucket of the last local midnight (or Monday midnight) at or before it.
+  In a DST gap at midnight, the day starts at the transition. After a fall-back, it starts at the
+  first midnight.
+- `at` is the bucket start in local time with its offset. Its first ten characters are the local
+  date, so a chart can label buckets without knowing the zone.
+- Funnels have no buckets and take no `timeZone`: their `from` / `to` are instants (the panel sends
+  local midnights of the project's zone).
+- Zone names are IANA names (`"Asia/Kolkata"`, `"Etc/GMT-5"`). Offsets such as `"+05:30"` and
+  unknown names are a `ValidationError`. A store without `capabilities.timeZones` answers
+  `ReportLimitError` for any zone but UTC. Every bundled store has the capability.
+- Zone rules come from the runtime's `Intl` data, never from the database server: the stores add
+  precomputed offsets with plain arithmetic, so no tz tables are needed anywhere.
 
 ## Timelines and event lists
 

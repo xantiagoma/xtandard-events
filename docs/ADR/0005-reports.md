@@ -21,8 +21,9 @@ The exact semantics are in PLAN.md ("Report semantics") and in `src/reports/refe
   up to 26 periods.
 - **Timelines:** keyset `(timestamp, id)` newest first, by person (all its ids), account or id.
 - **Limits** (`ReportLimitError`, 400): range ≤ 366 days, ≤ 6 steps, ≤ 26 periods, ≤ 5 series.
-- **UTC only in 0.1.** A project `timezone` field exists (always `"UTC"`); time-zone buckets are 0.2
-  (Postgres `AT TIME ZONE`; SQLite via a precomputed offset table).
+- **UTC only in 0.1.** A project `timezone` field exists (always `"UTC"`). Time-zone buckets came
+  in 0.2: see ADR 0014, which replaced the per-engine `AT TIME ZONE` plan here with boundaries
+  computed in TypeScript and plain offset arithmetic in every store.
 - **Rollups:** `daily_rollups(project, day, event, count)` maintained in the same transaction as
   the insert; trends use it for `math: "total"` without `where` or breakdown. The conformance suite
   checks both paths agree, including after `deletePerson`.

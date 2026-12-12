@@ -92,9 +92,9 @@ Every `/api/*` route is authorized with an action and a resource `{ type, projec
 | ------------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------- |
 | `GET /config`, `GET /api/config`            | —                     | The panel bootstrap (below)                                                                  |
 | `GET /api/projects`                         | `projects:read`       | `{ projects }` (stored + declared in code, filtered by `events:read`)                        |
-| `POST /api/projects`                        | `projects:write`      | `201` the project. Body `{ id, name?, ipMode?, botMode?, clientGroups? }`                    |
+| `POST /api/projects`                        | `projects:write`      | `201` the project. Body `{ id, name?, ipMode?, botMode?, clientGroups?, timezone? }`         |
 | `GET /api/projects/:p`                      | `projects:read`       | The project                                                                                  |
-| `PATCH /api/projects/:p`                    | `projects:write`      | The project. Body `{ name?, ipMode?, botMode?, clientGroups? }`; declared ones → `423`       |
+| `PATCH /api/projects/:p`                    | `projects:write`      | The project. Body `{ name?, ipMode?, botMode?, clientGroups?, timezone? }`; declared → `423` |
 | `DELETE /api/projects/:p`                   | `projects:delete`     | `204`; its keys, events and persons are gone                                                 |
 | `GET /api/projects/:p/keys`                 | `keys:read`           | `{ keys }` (revoked ones included, `revokedAt` set)                                          |
 | `POST /api/projects/:p/keys`                | `keys:write`          | `201` the `WriteKey` (with `key`). Body `{ label? }`                                         |
@@ -128,6 +128,22 @@ curl -X POST localhost:3000/events/api/projects/app/trends -H 'content-type: app
 }'
 ```
 
+**Time zones** (ADR 0014). Trends and retention bucket by local days and ISO weeks of an IANA zone:
+the body's `timeZone`, else the project's `timezone` (default `"UTC"`; set it with
+`PATCH /api/projects/:p { "timezone": "America/New_York" }`). `from` / `to` are instants, so send
+local midnights for whole local days. Bucket `at` values carry the zone's offset:
+
+```sh
+curl -X POST localhost:3000/events/api/projects/app/trends -H 'content-type: application/json' -d '{
+  "from": "2026-03-07T00:00:00-05:00", "to": "2026-03-10T00:00:00-04:00", "interval": "day",
+  "timeZone": "America/New_York", "series": [{ "event": "$any", "math": "total" }]
+}'
+# buckets: 2026-03-07T00:00:00.000-05:00, 2026-03-08T00:00:00.000-05:00 (23 h), 2026-03-09T00:00:00.000-04:00
+```
+
+An unknown zone is a `400` (`VALIDATION`); a zone on a store without `capabilities.timeZones` is a
+`400` (`REPORT_LIMIT`).
+
 **The event list** (`GET …/events`) takes `limit`, `cursor`, `event` (repeatable), `type`,
 `personId`, `groupId`, `distinctId`, `from` / `to` (ISO or epoch ms), `where` (JSON filters) and
 `includeBots`. **Live**: `after=` (empty) answers `{ items: [], next }` positioned at "now"; poll
@@ -144,7 +160,7 @@ with `after=<next>` for the events received since, **oldest first**.
   "principal": { "id": "ops", "roles": ["admin"] },
   "allowed": ["events:read", "persons:read", "…"],
   "viewer": null,
-  "projects": [{ "id": "app", "name": "App" }],
+  "projects": [{ "id": "app", "name": "App", "timezone": "UTC" }],
   "capabilities": { "funnels": true, "maxFunnelSteps": 6, "…": "…" },
   "viewerTokens": true
 }

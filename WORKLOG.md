@@ -55,3 +55,15 @@
   (optional methods, gated conformance cases), the engine (`exportParquet` / `importParquet`) and
   the CLI (`--store duckdb:<file>`, `export --format parquet` for any store, `import --format
 parquet`). No `kv()` on DuckDB (no kit DuckDB KV driver): the CLI keeps config in the file driver.
+
+## 2026-12-11 — time-zone buckets (worker events-tz, ADR 0014)
+
+- Trends and retention bucket by local days / ISO weeks of an IANA zone: the query's `timeZone`,
+  else `Project.timezone` (now any IANA name, default UTC; editable in the panel). `src/reports/
+zone.ts` builds the grid from `Intl` (boundaries, `at` labels with offsets, offset spans); the
+  reference uses the boundaries, SQL stores group by `bucketExpr(t + CASE offset)` — no tz
+  database anywhere. Rollups answer UTC grids only. `capabilities.timeZones: true` on memory,
+  Postgres, SQLite/libsql, DuckDB, MySQL, Timescale, ClickHouse.
+- Hand-computed `zoneFixtures` (New York spring/fall DST days and weeks, Kolkata +05:30, retention
+  day + week) in the conformance suite; a property test checks key == boundary bucket for every
+  `Intl` zone.
