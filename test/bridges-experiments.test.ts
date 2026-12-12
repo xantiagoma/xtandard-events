@@ -290,6 +290,26 @@ describe("experimentReport", () => {
     ).rejects.toThrow(RangeError);
   });
 
+  test("$other (the variants past maxVariants) is reported but never compared or required", async () => {
+    const { runner } = fixedFunnel([
+      ["control", 1000, 100],
+      ["on", 1000, 130],
+      ["$other", 10, 9],
+    ]);
+    const report = await experimentReport(runner, {
+      flag: "f",
+      conversion: "Paid",
+      from: 0,
+      to: 1,
+      minDetectableEffect: 1, // 10 % → 20 %: ~200 per variant
+    });
+    const other = report.variants.find((v) => v.variant === "$other")!;
+    expect(other).toMatchObject({ exposed: 10, converted: 9, control: false, comparison: null });
+    expect(report.variants.find((v) => v.variant === "on")!.comparison).not.toBeNull();
+    expect(report.sampleSize!.perVariant).toBeLessThan(1000);
+    expect(report.sampleSize!.sufficient).toBe(true); // $other's 10 don't count
+  });
+
   test("a handful of units is never significant (test: insufficient)", async () => {
     const { runner } = fixedFunnel([
       ["control", 3, 0],

@@ -265,7 +265,9 @@ const report = await experimentReport(events, {
 | `sampleSize`          | Per variant, equal groups: `n = (z₁₋α/₂·√(2p̄(1−p̄)) + z₁₋β·√(p₁(1−p₁)+p₂(1−p₂)))² / (p₂−p₁)²` with `p₂ = p₁·(1 + minDetectableEffect)`. `sufficient`: every variant has `n`.                                                                                                        |
 
 The control is `control` when given, else the first of `control`, `off`, `false`, `baseline` that
-was exposed, else the most exposed variant. Each variant is compared with the control on its own —
+was exposed, else the most exposed variant. The `"$other"` line (the variants past `maxVariants`
+lumped together) is reported but never compared (`comparison: null`), never the control, and not
+required by `sampleSize.sufficient`. Each variant is compared with the control on its own —
 with many variants divide `alpha` by the number of comparisons (Bonferroni). Decide the sample
 size first and read the result once it's reached: stopping at the first significant day inflates
 false positives. The math is pure TypeScript (`normalCdf`, `normalQuantile`, `wilsonInterval`,

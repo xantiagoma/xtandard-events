@@ -56,6 +56,9 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
 - **reports:** a skipped calendar day (Pacific/Apia and Pacific/Fakaofo, 2011-12-30) keeps its own
   date in its (empty) bucket's label (`2011-12-30T00:00:00.000-10:00`) instead of repeating the
   next day's.
+- **bridges/flags:** `experimentReport` no longer compares `"$other"` (the variants past
+  `maxVariants`) with the control, never picks it as the control, and leaves it out of
+  `sampleSize.sufficient`.
 
 ## v0.4.0
 

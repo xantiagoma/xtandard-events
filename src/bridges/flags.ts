@@ -35,14 +35,15 @@
  */
 
 import type { JsonObject } from "../schema.ts";
-import type {
-  FunnelLine,
-  FunnelQuery,
-  FunnelResult,
-  FunnelStep,
-  TimeInput,
-  Unit,
-  Where,
+import {
+  OTHER_VALUE,
+  type FunnelLine,
+  type FunnelQuery,
+  type FunnelResult,
+  type FunnelStep,
+  type TimeInput,
+  type Unit,
+  type Where,
 } from "../store/contract.ts";
 import { minSampleSize, twoProportionTest, wilsonInterval, type Interval } from "./stats.ts";
 
@@ -378,7 +379,7 @@ export interface ExperimentReportVariant {
   avgSecondsToConvert: number | null;
   /** Whether this is the control. */
   control: boolean;
-  /** Against the control; `null` for the control itself. */
+  /** Against the control; `null` for the control itself and for `"$other"`. */
   comparison: ExperimentComparison | null;
 }
 
@@ -392,7 +393,7 @@ export interface ExperimentSampleGuidance {
   power: number;
   /** Units needed per variant; `null` when it can't be estimated (a 0 % or 100 % control). */
   perVariant: number | null;
-  /** Every variant has at least `perVariant` exposures. */
+  /** Every variant (`"$other"` aside) has at least `perVariant` exposures. */
   sufficient: boolean;
 }
 
@@ -415,7 +416,7 @@ function pickControl(variants: ExperimentVariant[], control: string | undefined)
   if (control !== undefined) return control;
   const names = new Set(variants.filter((v) => v.exposed > 0).map((v) => v.variant));
   for (const candidate of CONTROL_CANDIDATES) if (names.has(candidate)) return candidate;
-  return variants.find((v) => v.exposed > 0)?.variant ?? null;
+  return variants.find((v) => v.exposed > 0 && v.variant !== OTHER_VALUE)?.variant ?? null;
 }
 
 /**
@@ -470,7 +471,8 @@ export async function experimentReport(
   const variants = funnel.variants.map((v): ExperimentReportVariant => {
     const isControl = v.variant === control;
     let comparison: ExperimentComparison | null = null;
-    if (!isControl && base) {
+    // `$other` lumps the variants past `maxVariants` together: not a variant to compare.
+    if (!isControl && base && v.variant !== OTHER_VALUE) {
       const test = twoProportionTest(
         { successes: base.converted, trials: base.exposed },
         { successes: v.converted, trials: v.exposed },
@@ -514,7 +516,9 @@ export async function experimentReport(
       alpha,
       power,
       perVariant,
-      sufficient: perVariant !== null && variants.every((v) => v.exposed >= perVariant),
+      sufficient:
+        perVariant !== null &&
+        variants.every((v) => v.variant === OTHER_VALUE || v.exposed >= perVariant),
     };
   }
 
