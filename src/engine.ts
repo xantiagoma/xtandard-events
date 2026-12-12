@@ -56,7 +56,18 @@ import {
   type UpdateProjectInput,
 } from "./projects.ts";
 import { normalizeEventList, normalizeExport } from "./reports/list.ts";
-import { validateFunnel, validateRetention, validateTrends } from "./reports/validate.ts";
+import {
+  validateFunnel,
+  validatePaths,
+  validateRetention,
+  validateTrends,
+} from "./reports/validate.ts";
+import {
+  createCohortRegistry,
+  type Cohort,
+  type CreateCohortInput,
+  type UpdateCohortInput,
+} from "./cohorts.ts";
 import { normalizeTimeZone, UTC } from "./reports/zone.ts";
 import type {
   BotMode,
@@ -76,6 +87,9 @@ import type { EventsStorage } from "./storage/contract.ts";
 import { createMemoryStorage } from "./storage/memory.ts";
 import { projectKey } from "./keys.ts";
 import type {
+  CohortFilter,
+  CohortMembersOptions,
+  CohortRef,
   DeletePersonResult,
   EventListQuery,
   EventNameStat,
@@ -90,6 +104,8 @@ import type {
   ParquetExportResult,
   ParquetImportOptions,
   ParquetImportResult,
+  PathsQuery,
+  PathsResult,
   PersonListQuery,
   RebuildRollupsResult,
   ReconcileOptions,
@@ -271,6 +287,11 @@ export interface Events<C extends Catalog | undefined = undefined> {
     trends(q: TrendsQuery): Promise<TrendsResult>;
     funnel(q: FunnelQuery): Promise<FunnelResult>;
     retention(q: RetentionQuery): Promise<RetentionResult>;
+    /**
+     * Paths / flows (ADR 0016): the top events after a start event, before an end event, or
+     * from each unit's first event. `UnsupportedError` without `capabilities.paths`.
+     */
+    paths(q: PathsQuery): Promise<PathsResult>;
     /** Event list / live stream / timelines. */
     events(q: EventListQuery): Promise<Page<StoredEvent>>;
     /** Event names by volume (see `EventStore.eventNames`); cached per project for 10 s. */
@@ -301,6 +322,35 @@ export interface Events<C extends Catalog | undefined = undefined> {
     update(id: string, patch: UpdateProjectInput, options?: ActorOptions): Promise<Project>;
     /** Removes the project, its write keys and **all its events and persons**. */
     delete(id: string, options?: ActorOptions): Promise<void>;
+  };
+  /**
+   * Saved cohorts (ADR 0016) on kit KV storage. A report's `cohort: "<id>"` names one. Members
+   * and counts need `capabilities.cohorts` (`UnsupportedError` otherwise).
+   */
+  cohorts: {
+    create(project: string, input: CreateCohortInput, options?: ActorOptions): Promise<Cohort>;
+    get(project: string, id: string): Promise<Cohort | null>;
+    /** By name, then id. */
+    list(project: string): Promise<Cohort[]>;
+    update(
+      project: string,
+      id: string,
+      patch: UpdateCohortInput,
+      options?: ActorOptions,
+    ): Promise<Cohort>;
+    delete(project: string, id: string, options?: ActorOptions): Promise<void>;
+    /** Member person ids by id, keyset-paged; `cohort` is a saved id or an inline filter. */
+    members(
+      project: string,
+      cohort: CohortRef,
+      options?: CohortMembersOptions,
+    ): Promise<Page<string>>;
+    /** How many persons match. */
+    count(
+      project: string,
+      cohort: CohortRef,
+      options?: Omit<CohortMembersOptions, "cursor" | "limit">,
+    ): Promise<number>;
   };
   keys: {
     create(project: string, input?: CreateWriteKeyInput, options?: ActorOptions): Promise<WriteKey>;
@@ -458,6 +508,34 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
 
   const requireCapability = (flag: keyof EventStoreCapabilities, what: string) => {
     if (!store.capabilities[flag]) throw new UnsupportedError(`This event store has no ${what}`);
+  };
+
+  const cohortRegistry = createCohortRegistry({
+    storage,
+    now,
+    newId: () => ids.newId("coh"),
+    maxWithinDays: store.capabilities.maxRangeDays,
+  });
+
+  /** A saved cohort id → its filter (`NotFoundError` when the project has no such cohort). */
+  const cohortFilterOf = async (project: string, cohort: CohortRef): Promise<CohortFilter> =>
+    typeof cohort === "string" ? (await cohortRegistry.require(project, cohort)).filter : cohort;
+
+  /** A report query with a saved cohort id replaced by its filter (ADR 0016). */
+  const withCohortFilter = async <Q extends { project: string; cohort?: CohortRef }>(
+    q: Q,
+  ): Promise<Q> =>
+    q && typeof q.cohort === "string"
+      ? { ...q, cohort: await cohortFilterOf(q.project, q.cohort) }
+      : q;
+
+  /** The store's cohort method, or `UnsupportedError`. */
+  const cohortStore = () => {
+    requireCapability("cohorts", "cohorts");
+    if (!store.cohortMembers || !store.cohortCount) {
+      throw new UnsupportedError("This event store has no cohorts");
+    }
+    return { members: store.cohortMembers.bind(store), count: store.cohortCount.bind(store) };
   };
 
   /** A project `timezone` must be one the store can bucket by (ADR 0014). */
@@ -764,21 +842,32 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
     flush,
 
     query: {
-      async trends(q) {
+      async trends(query) {
         requireCapability("trends", "trends");
+        const q = await withCohortFilter(query);
         validateTrends(q, store.capabilities);
         return store.trends(await inProjectZone(q));
       },
-      async funnel(q) {
+      async funnel(query) {
         requireCapability("funnels", "funnels");
+        const q = await withCohortFilter(query);
         validateFunnel(q, store.capabilities);
         await registry.require(q.project);
         return store.funnel(q);
       },
-      async retention(q) {
+      async retention(query) {
         requireCapability("retention", "retention");
+        const q = await withCohortFilter(query);
         validateRetention(q, store.capabilities);
         return store.retention(await inProjectZone(q));
+      },
+      async paths(query) {
+        requireCapability("paths", "paths");
+        if (!store.paths) throw new UnsupportedError("This event store has no paths");
+        const q = await withCohortFilter(query);
+        validatePaths(q, store.capabilities);
+        await registry.require(q.project);
+        return store.paths(q);
       },
       async events(q) {
         const n = normalizeEventList(q);
@@ -895,8 +984,54 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         await before({ type: "project.delete", project, actor });
         await identity.serialize(id, (scope) => scope.store.deleteProject(id));
         eventNameCache.delete(id);
+        await cohortRegistry.deleteAll(id);
         if (project.createdAt !== new Date(0).toISOString()) await registry.delete(id);
         await after({ type: "project.delete", project, actor, at: at() });
+      },
+    },
+
+    cohorts: {
+      async create(project, input, opts = {}) {
+        assertWritable("cohorts.create");
+        requireCapability("cohorts", "cohorts");
+        await registry.require(project);
+        const actor = opts.actor ?? null;
+        const cohort = await cohortRegistry.draftCreate(project, input);
+        await before({ type: "cohort.create", project, cohort, actor });
+        warnMemory();
+        await cohortRegistry.save(cohort);
+        await after({ type: "cohort.create", project, cohort, actor, at: at() });
+        return cohort;
+      },
+      get: (project, id) => cohortRegistry.get(project, id),
+      list: (project) => cohortRegistry.list(project),
+      async update(project, id, patch, opts = {}) {
+        assertWritable("cohorts.update");
+        requireCapability("cohorts", "cohorts");
+        const actor = opts.actor ?? null;
+        const [cohort, previous] = await cohortRegistry.draftUpdate(project, id, patch);
+        await before({ type: "cohort.update", project, cohort, previous, actor });
+        await cohortRegistry.save(cohort);
+        await after({ type: "cohort.update", project, cohort, previous, actor, at: at() });
+        return cohort;
+      },
+      async delete(project, id, opts = {}) {
+        assertWritable("cohorts.delete");
+        const actor = opts.actor ?? null;
+        const cohort = await cohortRegistry.require(project, id);
+        await before({ type: "cohort.delete", project, cohort, actor });
+        await cohortRegistry.delete(project, id);
+        await after({ type: "cohort.delete", project, cohort, actor, at: at() });
+      },
+      async members(project, cohort, options) {
+        const s = cohortStore();
+        await registry.require(project);
+        return s.members(project, await cohortFilterOf(project, cohort), options);
+      },
+      async count(project, cohort, options) {
+        const s = cohortStore();
+        await registry.require(project);
+        return s.count(project, await cohortFilterOf(project, cohort), options);
       },
     },
 

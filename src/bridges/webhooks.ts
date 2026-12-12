@@ -168,6 +168,13 @@ function describe(event: Exclude<AfterEvent, { type: "ingest" }>): {
         what: key,
       };
     }
+    case "cohort.create":
+    case "cohort.update":
+    case "cohort.delete":
+      return {
+        payload: toJson({ cohort: event.cohort, actor: event.actor?.id ?? null }),
+        what: `${event.project}.${event.cohort.id}.${event.cohort.updatedAt}`,
+      };
   }
 }
 
