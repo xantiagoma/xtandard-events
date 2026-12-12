@@ -187,6 +187,20 @@ function describe(event: AuditedEvent): {
         description: `${event.type === "key.create" ? "Created" : "Revoked"} write key ${masked}${k.label ? ` (${k.label})` : ""}`,
       };
     }
+    case "cohort.create":
+    case "cohort.update":
+    case "cohort.delete": {
+      const c = event.cohort;
+      const verb = { create: "Created", update: "Updated", delete: "Deleted" } as const;
+      return {
+        targets: [
+          { type: "project", id: event.project },
+          { type: "cohort", id: c.id, name: c.name },
+        ],
+        metadata: toJson({ project: event.project, cohort: c.id, name: c.name }),
+        description: `${verb[event.type.slice(7) as keyof typeof verb]} cohort ${c.name}`,
+      };
+    }
   }
 }
 

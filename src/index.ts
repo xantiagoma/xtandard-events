@@ -39,6 +39,28 @@ export {
   type StaticProjectInput,
   type UpdateProjectInput,
 } from "./projects.ts";
+// Saved cohorts (ADR 0016): `cohort.did(...)`, `cohort.and(...)`, …
+export {
+  COHORT_ID_REGEX,
+  MAX_COHORTS_PER_PROJECT,
+  type Cohort,
+  type CreateCohortInput,
+  type UpdateCohortInput,
+} from "./cohorts.ts";
+export * as cohort from "./reports/cohort-builders.ts";
+export {
+  DEFAULT_COHORT_PAGE,
+  MAX_COHORT_AT_LEAST,
+  MAX_COHORT_DEPTH,
+  MAX_COHORT_NODES,
+  MAX_COHORT_PAGE,
+} from "./reports/cohorts.ts";
+export {
+  DEFAULT_PATH_STEPS,
+  DEFAULT_PATH_WINDOW_MS,
+  MAX_PATH_STEPS,
+  MAX_PATH_WINDOW_MS,
+} from "./reports/validate.ts";
 export {
   defaultHookErrorReporter,
   HookDeniedError,

@@ -1,4 +1,5 @@
 // REPORTS: every example, and README "Reports" / "Identity".
+import { cohort } from "@xtandard/events";
 import { events } from "./store.ts";
 
 // Trends
@@ -49,6 +50,51 @@ await events.query.retention({
   interval: "week",
   periods: 3,
 });
+
+// Funnels in any order (ADR 0016)
+await events.query.funnel({
+  project: "default",
+  from: "2026-03-01",
+  to: "2026-04-01",
+  steps: [{ event: "Purchased" }, { event: "Signed Up" }],
+  order: "unordered",
+});
+
+// Saved cohorts (ADR 0016)
+const buyers = await events.cohorts.create("default", {
+  name: "Repeat buyers",
+  filter: cohort.did("Purchased", { atLeast: 2 }),
+});
+await events.cohorts.count("default", buyers.id);
+await events.cohorts.members("default", buyers.id);
+await events.query.trends({
+  project: "default",
+  from: "2026-03-01",
+  to: "2026-04-01",
+  interval: "week",
+  series: [{ event: "Purchased", math: "total" }],
+  cohort: buyers.id,
+});
+await events.cohorts.create("default", {
+  name: "Pro, quiet this month",
+  filter: cohort.and(
+    cohort.traits([
+      { field: "traits.plan", filter: { kind: "text", operator: "eq", value: "pro" } },
+    ]),
+    cohort.didNot("$any", { within: 30 }),
+  ),
+});
+
+// Paths (ADR 0016)
+const flow = await events.query.paths({
+  project: "default",
+  from: "2026-03-01",
+  to: "2026-04-01",
+  end: "Purchased",
+  steps: 3,
+  windowMs: 30 * 86_400_000,
+});
+flow.links.map((l) => [l.step, l.from, l.to, l.count, l.avgSeconds]);
 
 // Timelines
 const ana = await events.persons.byDistinctId("default", "ana");

@@ -22,6 +22,7 @@ import type { Interval } from "../types.ts";
 import { errorMessage } from "../types.ts";
 import { RetentionHeatmap } from "../charts/RetentionHeatmap.tsx";
 import { DateRangePicker, EventPicker, Field, TimeZonePicker } from "../components/fields.tsx";
+import { CohortPicker } from "../components/CohortPicker.tsx";
 import { FilterEditor } from "../components/FilterEditor.tsx";
 import { NoEventsYet } from "../components/Snippets.tsx";
 import { eventLabel } from "../lib/format.ts";
@@ -129,6 +130,11 @@ export function RetentionView(): React.ReactElement {
                   className="min-w-[80px]"
                 />
               </Field>
+              <CohortPicker
+                label="Saved cohort"
+                value={state.cohort}
+                onChange={(cohort) => set({ cohort })}
+              />
               <Field label="Cohorts from">
                 <DateRangePicker
                   value={state.range}

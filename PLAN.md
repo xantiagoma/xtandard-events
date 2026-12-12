@@ -297,6 +297,7 @@ At most 3 workers at a time. Heavy jobs go through `/Users/santi/Projects/xtanda
 | 0013 | The 0.2+ event-store matrix (built, partial, skipped)                                          |
 | 0014 | Time-zone buckets: local days / ISO weeks, boundaries computed in TS, UTC-only rollups         |
 | 0015 | Multi-writer identity: per-store project locks, `reconcilePersons` / `rebuildRollups` repairs  |
+| 0016 | Saved cohorts, paths and unordered funnels                                                     |
 
 ## 0.2+ scope (owner, via t1r — `.briefs/0.2-scope.md`)
 

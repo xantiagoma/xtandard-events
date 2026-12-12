@@ -5,6 +5,7 @@
  * ```txt
  * evt/projects/{id}       -> Project    one key per project
  * evt/keys/{writeKey}     -> WriteKey   one key per write key: ingest looks a key up with one get
+ * evt/cohorts/{project}/{id} -> Cohort  one key per saved cohort (ADR 0016)
  * ```
  *
  * Events, persons and groups never live here: they are in the event store (ADR 0003).
@@ -27,6 +28,12 @@ export const projectKey = (id: string): string => `${projectsPrefix()}${e(id)}`;
 export const writeKeysPrefix = (): string => `${ROOT}/keys/`;
 /** One write key. */
 export const writeKeyKey = (key: string): string => `${writeKeysPrefix()}${e(key)}`;
+
+/** Prefix of every saved cohort of a project (ADR 0016). */
+export const cohortsPrefix = (project: string): string => `${ROOT}/cohorts/${e(project)}/`;
+/** One saved cohort: `evt/cohorts/{project}/{id}`. */
+export const cohortKey = (project: string, id: string): string =>
+  `${cohortsPrefix(project)}${e(id)}`;
 
 /** The area and decoded id of a config key; `null` when it is not one. */
 export function parseKey(key: string): { area: "projects" | "keys"; id: string } | null {

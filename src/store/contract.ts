@@ -53,6 +53,15 @@ export interface EventStoreCapabilities {
   timeZones?: boolean;
   /** The store samples events (counts are estimates). Default `false`. */
   sampled?: boolean;
+  /** `funnel({ order: "unordered" })` (ADR 0016). Default `false`. */
+  unorderedFunnels?: boolean;
+  /**
+   * Cohort filters on reports and `cohortMembers()` / `cohortCount()` (ADR 0016). Default
+   * `false`.
+   */
+  cohorts?: boolean;
+  /** `paths()` (ADR 0016). Default `false`. */
+  paths?: boolean;
   /**
    * `insertEvents()` skips a `(project, messageId)` already stored (idempotent ingest). `false`
    * for append-only stores that can't look rows up before writing (Workers Analytics Engine):
@@ -94,6 +103,9 @@ export const DEFAULT_CAPABILITIES: EventStoreCapabilities = {
   identity: "native",
   timeZones: false,
   sampled: false,
+  unorderedFunnels: false,
+  cohorts: false,
+  paths: false,
   dedupe: true,
   deletes: true,
   identityLocks: false,
@@ -155,6 +167,67 @@ export interface Page<T> {
   items: T[];
   next: string | null;
 }
+
+// ─── Cohorts (ADR 0016) ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Persons with at least `atLeast` (default 1) non-bot `event` events (`"$any"`: any activity)
+ * matching `where`, in the `within` days before `asOf` (all history without `within`).
+ */
+export interface CohortDid {
+  type: "did";
+  event: string;
+  /** Default 1, max 10 000. */
+  atLeast?: number;
+  /** Whole days before `asOf` (1 – `maxRangeDays`). Default: all history. */
+  within?: number;
+  /** Event filters (the report field grammar). */
+  where?: Where;
+}
+
+/** Persons with no such event (see {@link CohortDid}). */
+export interface CohortDidNot {
+  type: "didNot";
+  event: string;
+  within?: number;
+  where?: Where;
+}
+
+/** Persons whose **person** traits match `where` (fields `traits.<path>` only). */
+export interface CohortTraits {
+  type: "traits";
+  where: Where;
+}
+
+/** All (`and`) or any (`or`) of `filters`. */
+export interface CohortGroup {
+  type: "and" | "or";
+  filters: CohortFilter[];
+}
+
+/**
+ * A cohort definition's filter: a small AST over persons (ADR 0016). At most 20 nodes, nesting
+ * depth 4.
+ */
+export type CohortFilter = CohortDid | CohortDidNot | CohortTraits | CohortGroup;
+
+/** Options of {@link EventStore.cohortMembers} / {@link EventStore.cohortCount}. */
+export interface CohortMembersOptions {
+  /** Membership as of this instant (the end of every `within` window). Default: now. */
+  asOf?: TimeInput;
+  /** Only members of this account (group-scoped viewers). */
+  groupId?: string;
+  /** From the previous page's `next`. */
+  cursor?: string;
+  /** Default 100, max 1000. */
+  limit?: number;
+}
+
+/**
+ * A cohort a report is restricted to: a saved cohort's id (the engine resolves it) or an inline
+ * filter. Stores receive filters only.
+ */
+export type CohortRef = string | CohortFilter;
 
 // ─── Event lists / timelines ────────────────────────────────────────────────────────────────
 
@@ -282,6 +355,8 @@ export interface TrendsQuery {
    * `"UTC"`; the engine fills in the project's `timezone`. `from` / `to` stay instants.
    */
   timeZone?: string;
+  /** Count only events of this cohort's members (membership as of `to`; ADR 0016). */
+  cohort?: CohortRef;
 }
 
 /**
@@ -334,10 +409,18 @@ export interface FunnelQuery {
   windowMs?: number;
   /** Count persons (default) or accounts. */
   unit?: Unit;
-  /** On the chosen first-step event. */
+  /** On the chosen first-step event (unordered: the chosen anchor). */
   breakdown?: Breakdown;
   /** Applied to every step. */
   where?: Where;
+  /**
+   * `"ordered"` (default): steps in sequence. `"unordered"`: any step event in range anchors a
+   * window and step k counts units that completed at least k + 1 of the steps in any order
+   * (ADR 0016; `capabilities.unorderedFunnels`).
+   */
+  order?: "ordered" | "unordered";
+  /** Count only events of this cohort's members (membership as of `to`; ADR 0016). */
+  cohort?: CohortRef;
 }
 
 /** One funnel step's numbers. */
@@ -386,6 +469,11 @@ export interface RetentionQuery {
    * 0014). Default `"UTC"`; the engine fills in the project's `timezone`.
    */
   timeZone?: string;
+  /**
+   * Only members of this cohort (membership as of `to`) enter and return (ADR 0016). Not to be
+   * confused with the result's retention cohorts.
+   */
+  cohort?: CohortRef;
 }
 
 /** One cohort row. `counts[k]` = members active in period k (k = 0 is the cohort period). */
@@ -402,6 +490,65 @@ export interface RetentionResult {
   interval: Interval;
   periods: number;
   cohorts: RetentionCohort[];
+}
+
+// ─── Paths (ADR 0016) ───────────────────────────────────────────────────────────────────────
+
+/** `paths()`: what units do after `start` (or before `end`, or from their first event). */
+export interface PathsQuery {
+  project: string;
+  /** The anchor's range: `from` inclusive, `to` exclusive. */
+  from: TimeInput;
+  to: TimeInput;
+  /** Anchor: each unit's first `start` event in range; the path runs forward. */
+  start?: string;
+  /** Anchor: each unit's first `end` event in range; the path runs backward. */
+  end?: string;
+  /** Events per path, anchor included: 2–6. Default 4. */
+  steps?: number;
+  /** How far from the anchor the path reads, ms. Default 1 day, max 30 days. */
+  windowMs?: number;
+  /** Follow persons (default) or accounts. */
+  unit?: Unit;
+  /** Applied to every path event (the anchor included). */
+  where?: Where;
+  /** Events kept per step before `"$other"`. Default 10, max 50. */
+  limit?: number;
+  /** Drop an event equal to the previous one kept (`A A B` → `A B`). Default false. */
+  collapseRepeats?: boolean;
+  /** Event names left out of paths (at most 20). */
+  exclude?: string[];
+  /** Follow only this cohort's members (membership as of `to`). */
+  cohort?: CohortRef;
+}
+
+/** One paths node: units whose path has `event` at `step` (0 = the anchor). */
+export interface PathNode {
+  step: number;
+  event: string;
+  count: number;
+  /** Units whose path ends here (0 at the last step). */
+  dropOff: number;
+}
+
+/** Units with `from` at `step` and `to` at `step + 1`. */
+export interface PathLink {
+  step: number;
+  from: string;
+  to: string;
+  count: number;
+  /** Mean seconds between the two events. */
+  avgSeconds: number;
+}
+
+/** Result of `paths()`. Nodes sort by step, count desc, event; links by step, count desc, from, to. */
+export interface PathsResult {
+  /** `"after"` (from `start` / first event, forward) or `"before"` (from `end`, backward). */
+  direction: "after" | "before";
+  /** Units with an anchor (the step-0 total). */
+  units: number;
+  nodes: PathNode[];
+  links: PathLink[];
 }
 
 // ─── Identity primitives ────────────────────────────────────────────────────────────────────
@@ -545,6 +692,23 @@ export interface EventStore {
   trends(query: TrendsQuery): Promise<TrendsResult>;
   funnel(query: FunnelQuery): Promise<FunnelResult>;
   retention(query: RetentionQuery): Promise<RetentionResult>;
+  /** Paths / flows (ADR 0016). Present when `capabilities.paths` is true. */
+  paths?(query: PathsQuery): Promise<PathsResult>;
+  /**
+   * The person ids matching a cohort filter, by code point, keyset-paged (ADR 0016). Present
+   * when `capabilities.cohorts` is true.
+   */
+  cohortMembers?(
+    project: string,
+    filter: CohortFilter,
+    options?: CohortMembersOptions,
+  ): Promise<Page<string>>;
+  /** How many persons match a cohort filter. Present when `capabilities.cohorts` is true. */
+  cohortCount?(
+    project: string,
+    filter: CohortFilter,
+    options?: Omit<CohortMembersOptions, "cursor" | "limit">,
+  ): Promise<number>;
   /**
    * Event names seen in the project (non-bot), by count desc then name. Never a full scan:
    * activity names (track / page / screen) come from the daily rollups — `count` is exact and

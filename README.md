@@ -136,9 +136,11 @@ Full walkthrough: [Getting started](./docs/GETTING_STARTED.md).
   one bad message never fails a batch. → [Ingest](./docs/INGEST.md)
 - **Identity** — anonymous ids, users and accounts (Segment groups) resolved through a merge table at
   query time; identified people are never merged by accident. → [Identity](./docs/IDENTITY.md)
-- **Reports** — trends (`total`, `uniques`, `sum`, breakdowns), funnels (2–6 steps, conversion
-  window, time to convert), retention cohorts and per-person / per-account timelines, per person or
-  per account. → [Reports](./docs/REPORTS.md)
+- **Reports** — trends (`total`, `uniques`, `sum`, breakdowns), funnels (2–6 steps, in order or
+  any order, conversion window, time to convert), retention cohorts, paths (what happens after or
+  before an event, as a Sankey) and per-person / per-account timelines, per person or per account;
+  every report narrows to a saved cohort ("did X 3 times in 30 days", traits).
+  → [Reports](./docs/REPORTS.md)
 - **Your database** — Postgres (node-postgres, postgres.js, PGlite, Bun SQL) or SQLite (bun:sqlite,
   better-sqlite3, libsql / Turso) through Drizzle; plain tables you can query with SQL, BI tools or
   agents. → [Event stores](./docs/STORE.md) · [Export](./docs/EXPORT.md)

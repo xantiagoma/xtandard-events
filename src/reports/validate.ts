@@ -13,10 +13,12 @@ import {
   type EventStoreCapabilities,
   type FunnelQuery,
   type Interval,
+  type PathsQuery,
   type RetentionQuery,
   type TrendsQuery,
   type Unit,
 } from "../store/contract.ts";
+import { normalizeCohortRef, type CohortScope } from "./cohorts.ts";
 import { compileWhere, requireField, type CompiledFilter, type FieldRef } from "./fields.ts";
 import { DAY_MS, toMs } from "./time.ts";
 import { bucketGrid, normalizeTimeZone, UTC, type BucketGrid } from "./zone.ts";
@@ -42,8 +44,21 @@ export const MAX_BREAKDOWN_LIMIT = 50;
 /** The limits validation needs (a store's capabilities). */
 export type ReportLimits = Pick<
   EventStoreCapabilities,
-  "maxFunnelSteps" | "maxRangeDays" | "timeZones"
+  "maxFunnelSteps" | "maxRangeDays" | "timeZones" | "unorderedFunnels" | "cohorts"
 >;
+
+/** Default number of path steps (anchor included). */
+export const DEFAULT_PATH_STEPS = 4;
+/** Fewest path steps. */
+export const MIN_PATH_STEPS = 2;
+/** Most path steps. */
+export const MAX_PATH_STEPS = 6;
+/** Default path window (1 day). */
+export const DEFAULT_PATH_WINDOW_MS = DAY_MS;
+/** Longest path window (30 days). */
+export const MAX_PATH_WINDOW_MS = 30 * DAY_MS;
+/** Most excluded path events. */
+export const MAX_PATH_EXCLUDE = 20;
 
 /** A validated breakdown. */
 export interface NormalizedBreakdown {
@@ -77,6 +92,8 @@ export interface NormalizedTrends {
   timeZone: string;
   /** The buckets of `[from, to)` in `timeZone` (ADR 0014). */
   grid: BucketGrid;
+  /** Only events of these members count (ADR 0016). */
+  cohort: CohortScope | null;
 }
 
 /** A validated funnel step. */
@@ -96,6 +113,29 @@ export interface NormalizedFunnel {
   windowMs: number;
   unit: Unit;
   breakdown: NormalizedBreakdown | null;
+  /** Steps in sequence, or in any order (ADR 0016). */
+  order: "ordered" | "unordered";
+  /** Only events of these members count (ADR 0016). */
+  cohort: CohortScope | null;
+}
+
+/** A validated paths query (ADR 0016). */
+export interface NormalizedPaths {
+  project: string;
+  /** The anchor range. */
+  from: number;
+  to: number;
+  /** The anchor event, or `null` for the unit's first path event in range. */
+  anchor: string | null;
+  direction: "after" | "before";
+  steps: number;
+  windowMs: number;
+  unit: Unit;
+  where: CompiledFilter | null;
+  limit: number;
+  collapseRepeats: boolean;
+  exclude: string[];
+  cohort: CohortScope | null;
 }
 
 /** A validated retention query. */
@@ -115,6 +155,8 @@ export interface NormalizedRetention {
    * `i`, period `k` is bucket `i + k` (ADR 0014).
    */
   grid: BucketGrid;
+  /** Only these members enter and return (ADR 0016). */
+  cohort: CohortScope | null;
 }
 
 const invalid = (path: string, message: string): ValidationError =>
@@ -152,6 +194,14 @@ function requireTimeZone(timeZone: unknown, limits: ReportLimits): string {
     throw new ReportLimitError("this store buckets in UTC only (capabilities.timeZones)");
   }
   return zone;
+}
+
+function requireCohort(cohort: unknown, to: number, limits: ReportLimits): CohortScope | null {
+  if (cohort === undefined || cohort === null) return null;
+  if (!limits.cohorts) {
+    throw new ReportLimitError("this store has no cohort filters (capabilities.cohorts)");
+  }
+  return normalizeCohortRef(cohort, to, limits.maxRangeDays);
 }
 
 function requireEventName(event: unknown, path: string): string {
@@ -240,6 +290,7 @@ export function validateTrends(
     breakdown: normalizeBreakdown(q.breakdown),
     timeZone,
     grid: bucketGrid(timeZone, interval, from, to),
+    cohort: requireCohort(q.cohort, to, limits),
   };
 }
 
@@ -273,6 +324,15 @@ export function validateFunnel(
       where: concatWhere(s.where, q.where, `steps.${i}.where`),
     };
   });
+  const order = q.order ?? "ordered";
+  if (order !== "ordered" && order !== "unordered") {
+    throw invalid("order", 'must be "ordered" or "unordered"');
+  }
+  if (order === "unordered" && !limits.unorderedFunnels) {
+    throw new ReportLimitError(
+      "this store has no unordered funnels (capabilities.unorderedFunnels)",
+    );
+  }
   return {
     project,
     from,
@@ -281,6 +341,79 @@ export function validateFunnel(
     windowMs,
     unit: requireUnit(q.unit, "unit"),
     breakdown: normalizeBreakdown(q.breakdown),
+    order,
+    cohort: requireCohort(q.cohort, to, limits),
+  };
+}
+
+/** Validate and normalize a {@link PathsQuery} (ADR 0016). */
+export function validatePaths(
+  q: PathsQuery,
+  limits: ReportLimits = DEFAULT_CAPABILITIES,
+): NormalizedPaths {
+  const project = requireProject(q?.project);
+  const { from, to } = requireRange(q, limits);
+  if (q.start !== undefined && q.end !== undefined) {
+    throw invalid("end", "start and end can't both be set");
+  }
+  const start = q.start === undefined ? null : requireEventName(q.start, "start");
+  const end = q.end === undefined ? null : requireEventName(q.end, "end");
+  let steps = DEFAULT_PATH_STEPS;
+  if (q.steps !== undefined) {
+    if (typeof q.steps !== "number" || !Number.isInteger(q.steps)) {
+      throw invalid("steps", "must be an integer");
+    }
+    if (q.steps < MIN_PATH_STEPS) throw invalid("steps", `must be at least ${MIN_PATH_STEPS}`);
+    if (q.steps > MAX_PATH_STEPS) throw new ReportLimitError(`more than ${MAX_PATH_STEPS} steps`);
+    steps = q.steps;
+  }
+  let windowMs = DEFAULT_PATH_WINDOW_MS;
+  if (q.windowMs !== undefined) {
+    if (typeof q.windowMs !== "number" || !Number.isInteger(q.windowMs) || q.windowMs <= 0) {
+      throw invalid("windowMs", "must be a positive integer (ms)");
+    }
+    if (q.windowMs > MAX_PATH_WINDOW_MS) throw new ReportLimitError("windowMs is over 30 days");
+    windowMs = q.windowMs;
+  }
+  let limit = DEFAULT_BREAKDOWN_LIMIT;
+  if (q.limit !== undefined) {
+    if (typeof q.limit !== "number" || !Number.isInteger(q.limit) || q.limit < 1) {
+      throw invalid("limit", "must be a positive integer");
+    }
+    if (q.limit > MAX_BREAKDOWN_LIMIT) {
+      throw new ReportLimitError(`limit is over ${MAX_BREAKDOWN_LIMIT}`);
+    }
+    limit = q.limit;
+  }
+  if (q.collapseRepeats !== undefined && typeof q.collapseRepeats !== "boolean") {
+    throw invalid("collapseRepeats", "must be a boolean");
+  }
+  let exclude: string[] = [];
+  if (q.exclude !== undefined) {
+    if (!Array.isArray(q.exclude)) throw invalid("exclude", "must be an array of event names");
+    if (q.exclude.length > MAX_PATH_EXCLUDE) {
+      throw invalid("exclude", `at most ${MAX_PATH_EXCLUDE} events`);
+    }
+    exclude = q.exclude.map((e, i) => requireEventName(e, `exclude.${i}`));
+  }
+  const anchor = start ?? end;
+  if (anchor !== null && exclude.includes(anchor)) {
+    throw invalid(start !== null ? "start" : "end", "is excluded");
+  }
+  return {
+    project,
+    from,
+    to,
+    anchor,
+    direction: end !== null ? "before" : "after",
+    steps,
+    windowMs,
+    unit: requireUnit(q.unit, "unit"),
+    where: compileWhere(q.where, "where"),
+    limit,
+    collapseRepeats: q.collapseRepeats ?? false,
+    exclude,
+    cohort: requireCohort(q.cohort, to, limits),
   };
 }
 
@@ -315,5 +448,6 @@ export function validateRetention(
     where: compileWhere(q.where, "where"),
     timeZone,
     grid: bucketGrid(timeZone, interval, from, to, periods - 1),
+    cohort: requireCohort(q.cohort, to, limits),
   };
 }

@@ -15,6 +15,7 @@ export const MUTATING_ACTIONS: ReadonlySet<string> = new Set([
   "projects:delete",
   "keys:write",
   "viewer-token:create",
+  "cohorts:write",
 ]);
 
 /** Everything a view needs from the shell. */
@@ -44,6 +45,9 @@ export const DEFAULT_CAPS: EventStoreCapabilities = {
   sql: true,
   maxFunnelSteps: 6,
   maxRangeDays: 366,
+  unorderedFunnels: false,
+  cohorts: false,
+  paths: false,
 };
 
 /**

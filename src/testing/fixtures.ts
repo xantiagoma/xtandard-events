@@ -16,9 +16,14 @@
 
 import type { EventType, JsonObject, StoredEvent } from "../schema.ts";
 import type {
+  CohortFilter,
   EventStore,
   FunnelLine,
   FunnelQuery,
+  PathLink,
+  PathNode,
+  PathsQuery,
+  PathsResult,
   RetentionQuery,
   RetentionResult,
   TrendsLine,
@@ -203,6 +208,25 @@ export interface RetentionFixture {
   name: string;
   query: Omit<RetentionQuery, "project">;
   expected: RetentionResult;
+}
+
+/** A paths fixture case (ADR 0016). */
+export interface PathsFixture {
+  name: string;
+  query: Omit<PathsQuery, "project">;
+  expected: PathsResult;
+}
+
+/**
+ * A cohort membership fixture case (ADR 0016). `expected` names members by their final distinct
+ * id (`"u1"` … `"u7"`, `"a4"`); {@link loadCohortFixtures} returns the person id of each.
+ */
+export interface CohortFixture {
+  name: string;
+  filter: CohortFilter;
+  asOf: string;
+  groupId?: string;
+  expected: string[];
 }
 
 const FROM = "2026-03-02T00:00:00.000Z";
@@ -585,6 +609,431 @@ export const reportFixtures = {
     },
   ] satisfies RetentionFixture[],
 };
+
+const node = (step: number, event: string, count: number, dropOff: number): PathNode => ({
+  step,
+  event,
+  count,
+  dropOff,
+});
+
+const link = (step: number, from: string, to: string, count: number, avg: number): PathLink => ({
+  step,
+  from,
+  to,
+  count,
+  avgSeconds: avg,
+});
+
+const SU = "Signed Up";
+const CP = "Created Project";
+const PU = "Purchased";
+const PAGE = "$page";
+
+/**
+ * Person traits {@link loadCohortFixtures} sets (by final distinct id), and the accounts it adds
+ * persons to: acme = P1 P3 P6, globex = P2 P5.
+ */
+const PERSON_TRAITS: Record<string, JsonObject> = {
+  u1: { plan: "pro", seats: 5, email: "ada@example.com" },
+  u2: { plan: "pro", seats: 12 },
+  u3: { plan: "free", seats: "3" },
+  u5: { plan: "free", beta: true },
+  u6: { plan: "pro", beta: false },
+  u7: { plan: "enterprise" },
+};
+const MEMBERSHIPS: Record<string, string[]> = { acme: ["u1", "u3", "u6"], globex: ["u2", "u5"] };
+
+/**
+ * The ADR 0016 fixtures over the same events (hand-computed; persons and weeks as in
+ * {@link reportFixtures}). Load them with {@link loadCohortFixtures} (it adds person traits and
+ * account memberships, which cohorts read).
+ */
+export const reportFixtures2 = {
+  unorderedFunnels: [
+    {
+      name: "unordered, 14-day window: same-millisecond steps count, chains sorted by time",
+      query: { from: FROM, to: TO, steps: SIGNUP_FUNNEL, order: "unordered" },
+      // P1 #3 (SU) → #5 CP, #7 PU (3000, 169800); P2 #10 → #12, #13 (7200, 172800);
+      // P3 #17 → #18 at the same ms (0), #20 (d4 09:00 − d2 08:00 = 176400); P4 1; P5 #25 →
+      // #28, #29 (608400, 86400); P6 #30 → #32, #33 (572340, 60); P7 1.
+      expected: {
+        overall: funnel([
+          [7, 1, 1, null],
+          [5, 5 / 7, 5 / 7, (3000 + 7200 + 0 + 608400 + 572340) / 5],
+          [5, 5 / 7, 1, (169800 + 172800 + 176400 + 86400 + 60) / 5],
+        ]),
+      },
+    },
+    {
+      name: "unordered, 2-day window: any step anchors, the deepest anchor wins; breakdown on it",
+      query: {
+        from: FROM,
+        to: TO,
+        steps: SIGNUP_FUNNEL,
+        order: "unordered",
+        windowMs: 2 * DAY,
+        breakdown: { field: "properties.plan" },
+      },
+      // P1 #3 (free): #5, #7 at exactly ta + 2d → 3 (3000, 169800). P2 #10 (pro): #12 only
+      // (#13 is 2 h late) → 2 (7200). P3 #17 (free): #18 same ms → 2 (0). P4 #23 (none) → 1.
+      // P5 #25 → 1, but #27 (pro): #28, #29 → 3 (3600, 86400). P6 #30 → 1, but #32 (CP, none):
+      // #33 at d21 (past `to`, still in the window) → 2 (60). P7 #34 (free) → 1.
+      expected: {
+        overall: funnel([
+          [7, 1, 1, null],
+          [5, 5 / 7, 5 / 7, (3000 + 7200 + 0 + 3600 + 60) / 5],
+          [2, 2 / 7, 2 / 5, (169800 + 86400) / 2],
+        ]),
+        breakdown: [
+          // P1 P3 P7
+          funnel(
+            [
+              [3, 1, 1, null],
+              [2, 2 / 3, 2 / 3, (3000 + 0) / 2],
+              [1, 1 / 3, 1 / 2, 169800],
+            ],
+            "free",
+          ),
+          // P4 P6 ("(none)" sorts before "pro" on the tie)
+          funnel(
+            [
+              [2, 1, 1, null],
+              [1, 1 / 2, 1 / 2, 60],
+              [0, 0, 0, null],
+            ],
+            "(none)",
+          ),
+          // P2 P5
+          funnel(
+            [
+              [2, 1, 1, null],
+              [2, 1, 1, (7200 + 3600) / 2],
+              [1, 1 / 2, 1 / 2, 86400],
+            ],
+            "pro",
+          ),
+        ],
+      },
+    },
+    {
+      name: "unordered by account: a later step may anchor",
+      query: { from: FROM, to: TO, steps: SIGNUP_FUNNEL, order: "unordered", unit: "group" },
+      // acme: #3 → #5, #7 (3000, 169800). globex (#10 has no account): the first anchor is CP
+      // #12 (d1 16:00) → PU #13 (d3 16:00, 172800) → SU #25 (d5 10:00, 151200).
+      expected: {
+        overall: funnel([
+          [2, 1, 1, null],
+          [2, 1, 1, (3000 + 172800) / 2],
+          [2, 1, 1, (169800 + 151200) / 2],
+        ]),
+      },
+    },
+  ] satisfies FunnelFixture[],
+  paths: [
+    {
+      name: "after Signed Up, 3 steps, 1-day window",
+      query: { from: FROM, to: TO, start: SU, steps: 3 },
+      // P1 SU #3 → $page #4 (1200) → CP #5 (1800); P2 #10 → CP #12 (7200); P3 #17 → CP #18 (same
+      // ms, larger id: 0); P4 #23 alone; P5 #25 → $page #26 (exactly +1 d: 86400); P6 #30 →
+      // $page #31 (1800); P7 #34 → (bot #35) $page #36 (86400).
+      expected: {
+        direction: "after",
+        units: 7,
+        nodes: [node(0, SU, 7, 1), node(1, PAGE, 4, 3), node(1, CP, 2, 2), node(2, CP, 1, 0)],
+        links: [
+          link(0, SU, PAGE, 4, (1200 + 86400 + 1800 + 86400) / 4),
+          link(0, SU, CP, 2, (7200 + 0) / 2),
+          link(1, PAGE, CP, 1, 1800),
+        ],
+      },
+    },
+    {
+      name: "before Purchased, 3 steps, 2-day window (the window bound is inclusive)",
+      query: { from: FROM, to: TO, end: PU, steps: 3, windowMs: 2 * DAY },
+      // P1 PU #7 (d2 09:10) ← CP #5 (169800) ← $page #4 (1800); P2 #13 ← CP #12 (exactly −2 d:
+      // 172800); P3 #20 ← CP #19 (3599.999; #18 is out of the window); P5 #29 ← CP #28 (86400)
+      // ← SU #27 (3600). P6's #33 is at `to` (not an anchor).
+      expected: {
+        direction: "before",
+        units: 4,
+        nodes: [node(0, PU, 4, 0), node(1, CP, 4, 2), node(2, PAGE, 1, 0), node(2, SU, 1, 0)],
+        links: [
+          link(0, PU, CP, 4, (169800 + 172800 + 3599.999 + 86400) / 4),
+          link(1, CP, PAGE, 1, 1800),
+          link(1, CP, SU, 1, 3600),
+        ],
+      },
+    },
+    {
+      name: "collapseRepeats after Purchased, 7-day window",
+      query: { from: FROM, to: TO, start: PU, steps: 3, windowMs: 7 * DAY, collapseRepeats: true },
+      // P1 #7 → $page #8 (d7 12:00: 442200); P2 #13 → (#14 PU collapsed) $page #15 (496800) →
+      // PU #37 (7200); P3 #20 → $page #21 (345600); P5 #29 alone; P6's #33 is at `to`.
+      expected: {
+        direction: "after",
+        units: 4,
+        nodes: [node(0, PU, 4, 1), node(1, PAGE, 3, 2), node(2, PU, 1, 0)],
+        links: [link(0, PU, PAGE, 3, (442200 + 496800 + 345600) / 3), link(1, PAGE, PU, 1, 7200)],
+      },
+    },
+    {
+      name: "first event in range, limit 1 → $other (links summed)",
+      query: { from: FROM, to: TO, steps: 2, limit: 1 },
+      // P1 $page #1 → SU #3 (600); P2 SU #10 → CP #12 (7200); P3 SU #17 → CP #18 (0; #16 is
+      // before `from`); P4 $page #22 → SU #23 (1800); P5 SU → $page (86400); P6 SU → $page (1800);
+      // P7 SU → $page (86400). Step 0 keeps SU (5) over $page (2); step 1 keeps $page (3) over
+      // CP (2) and SU (2).
+      expected: {
+        direction: "after",
+        units: 7,
+        nodes: [
+          node(0, SU, 5, 0),
+          node(0, "$other", 2, 0),
+          node(1, "$other", 4, 0),
+          node(1, PAGE, 3, 0),
+        ],
+        links: [
+          link(0, SU, PAGE, 3, (86400 + 1800 + 86400) / 3),
+          link(0, "$other", "$other", 2, (600 + 1800) / 2),
+          link(0, SU, "$other", 2, (7200 + 0) / 2),
+        ],
+      },
+    },
+    {
+      name: "by account",
+      query: { from: FROM, to: TO, start: SU, steps: 2, unit: "group" },
+      // acme: SU #3 → $page #4 (1200); globex: SU #25 (#10 has no account) → $page #26 (86400)
+      expected: {
+        direction: "after",
+        units: 2,
+        nodes: [node(0, SU, 2, 0), node(1, PAGE, 2, 0)],
+        links: [link(0, SU, PAGE, 2, (1200 + 86400) / 2)],
+      },
+    },
+    {
+      name: "exclude and where",
+      query: {
+        from: FROM,
+        to: TO,
+        start: SU,
+        steps: 2,
+        exclude: [PAGE],
+        where: [
+          { field: "country", filter: { kind: "enum", operator: "inArray", values: ["US", "DE"] } },
+        ],
+      },
+      // US / DE path events without pages: P1 SU #3 → CP #5 (3000); P2 SU #10 → CP #12 (7200);
+      // P3 SU #17 → CP #18 (0); P6 SU #30 alone (#32 is 6 days later). P4, P5, P7: no country
+      // or BR.
+      expected: {
+        direction: "after",
+        units: 4,
+        nodes: [node(0, SU, 4, 1), node(1, CP, 3, 0)],
+        links: [link(0, SU, CP, 3, (3000 + 7200 + 0) / 3)],
+      },
+    },
+  ] satisfies PathsFixture[],
+  cohorts: [
+    {
+      name: "did Purchased (all history before asOf; asOf itself is excluded)",
+      filter: { type: "did", event: PU },
+      asOf: TO,
+      // #7 P1, #13 #14 #37 P2, #20 P3, #29 P5; #33 (P6) is at asOf
+      expected: ["u1", "u2", "u3", "u5"],
+    },
+    {
+      name: "did Purchased at least twice",
+      filter: { type: "did", event: PU, atLeast: 2 },
+      asOf: TO,
+      expected: ["u2"], // #13 #14 #37
+    },
+    {
+      name: "did any activity within 7 days (bots ignored)",
+      filter: { type: "did", event: "$any", within: 7 },
+      asOf: TO,
+      // [d14, d21): #9 P1, #30 #31 #32 P6, #34 #36 P7 (#35 is a bot)
+      expected: ["u1", "u6", "u7"],
+    },
+    {
+      name: "didNot any activity within 7 days",
+      filter: { type: "didNot", event: "$any", within: 7 },
+      asOf: TO,
+      expected: ["a4", "u2", "u3", "u5"],
+    },
+    {
+      name: "did within a window ending at an earlier asOf",
+      filter: { type: "did", event: SU, within: 2 },
+      asOf: "2026-03-04T12:00:00.000Z",
+      // [d0 12:00, d2 12:00): #10 P2 (through u2-old), #17 P3; #3 is d0 09:10
+      expected: ["u2", "u3"],
+    },
+    {
+      name: "person traits: text eq",
+      filter: {
+        type: "traits",
+        where: [{ field: "traits.plan", filter: { kind: "text", operator: "eq", value: "pro" } }],
+      },
+      asOf: TO,
+      expected: ["u1", "u2", "u6"],
+    },
+    {
+      name: "person traits: number gte does not coerce strings",
+      filter: {
+        type: "traits",
+        where: [{ field: "traits.seats", filter: { kind: "number", operator: "gte", value: 5 } }],
+      },
+      asOf: TO,
+      expected: ["u1", "u2"], // P3's seats is "3" (a string)
+    },
+    {
+      name: "and(did with where, didNot)",
+      filter: {
+        type: "and",
+        filters: [
+          {
+            type: "did",
+            event: SU,
+            where: [
+              {
+                field: "properties.source",
+                filter: { kind: "text", operator: "eq", value: "ads" },
+              },
+            ],
+          },
+          { type: "didNot", event: PU },
+        ],
+      },
+      asOf: TO,
+      // ads sign-ups: P1 P2 P4 P6; purchasers: P1 P2 P3 P5
+      expected: ["a4", "u6"],
+    },
+    {
+      name: "or(traits boolean, did at least twice)",
+      filter: {
+        type: "or",
+        filters: [
+          {
+            type: "traits",
+            where: [
+              { field: "traits.beta", filter: { kind: "boolean", operator: "eq", value: true } },
+            ],
+          },
+          { type: "did", event: CP, atLeast: 2 },
+        ],
+      },
+      asOf: TO,
+      // beta: P5; Created Project twice: P1 (#5 #9), P3 (#18 #19)
+      expected: ["u1", "u3", "u5"],
+    },
+    {
+      name: "groupId keeps the account's members",
+      filter: { type: "did", event: SU },
+      asOf: TO,
+      groupId: "globex",
+      expected: ["u2", "u5"],
+    },
+  ] satisfies CohortFixture[],
+  /** Reports restricted to a cohort (membership as of the query's `to`). */
+  cohortTrends: [
+    {
+      name: "trends of purchasers",
+      query: {
+        from: FROM,
+        to: TO,
+        interval: "week",
+        cohort: { type: "did", event: PU },
+        series: [
+          { event: "$any", math: "total" },
+          { event: "$any", math: "uniques" },
+        ],
+      },
+      // members P1 P2 P3 P5. P1: #1 #3 #4 #5 #7 | #8 | #9; P2: #10 #12 #13 | #14 #15 #37;
+      // P3: #17 #18 #19 #20 | #21 (#16 is before `from`); P5: #25 #26 | #27 #28 #29 #38
+      expected: [line(0, "$any", W, [14, 9, 1], 24), line(1, "$any", W, [4, 4, 1], 4)],
+    },
+  ] satisfies TrendsFixture[],
+  cohortFunnels: [
+    {
+      name: "funnel of pro persons",
+      query: {
+        from: FROM,
+        to: TO,
+        steps: SIGNUP_FUNNEL,
+        cohort: {
+          type: "traits",
+          where: [{ field: "traits.plan", filter: { kind: "text", operator: "eq", value: "pro" } }],
+        },
+      },
+      // P1 (3000, 169800), P2 (7200, 172800), P6 (572340, 60)
+      expected: {
+        overall: funnel([
+          [3, 1, 1, null],
+          [3, 1, 1, (3000 + 7200 + 572340) / 3],
+          [3, 1, 1, (169800 + 172800 + 60) / 3],
+        ]),
+      },
+    },
+  ] satisfies FunnelFixture[],
+  cohortRetention: [
+    {
+      name: "retention of persons active in the 7 days before `to`",
+      query: {
+        from: FROM,
+        to: TO,
+        interval: "week",
+        periods: 3,
+        cohort: { type: "did", event: "$any", within: 7 },
+      },
+      // members P1 P6 P7: W0 keeps P1 (W0 W1 W2); W2 is P6 (W2, W3 via #33) and P7 (W2)
+      expected: {
+        interval: "week",
+        periods: 3,
+        cohorts: [
+          { at: W[0]!, size: 1, counts: [1, 1, 1] },
+          { at: W[1]!, size: 0, counts: [0, 0, 0] },
+          { at: W[2]!, size: 2, counts: [2, 1, 0] },
+        ],
+      },
+    },
+  ] satisfies RetentionFixture[],
+  cohortPaths: [
+    {
+      name: "paths of purchasers",
+      query: { from: FROM, to: TO, start: SU, steps: 3, cohort: { type: "did", event: PU } },
+      // the first paths case for P1 P2 P3 P5 only
+      expected: {
+        direction: "after",
+        units: 4,
+        nodes: [node(0, SU, 4, 0), node(1, PAGE, 2, 1), node(1, CP, 2, 2), node(2, CP, 1, 0)],
+        links: [
+          link(0, SU, PAGE, 2, (1200 + 86400) / 2),
+          link(0, SU, CP, 2, (7200 + 0) / 2),
+          link(1, PAGE, CP, 1, 1800),
+        ],
+      },
+    },
+  ] satisfies PathsFixture[],
+};
+
+/**
+ * {@link loadReportFixtures}, then the person traits and account memberships the cohort
+ * fixtures read (see {@link reportFixtures2}). Returns the person id of each final distinct id.
+ */
+export async function loadCohortFixtures(
+  store: EventStore,
+  project: string,
+): Promise<Record<string, string>> {
+  const ids = await loadReportFixtures(store, project);
+  for (const [d, traits] of Object.entries(PERSON_TRAITS)) {
+    await store.updatePerson(project, ids[d]!, { set: traits });
+  }
+  for (const [group, members] of Object.entries(MEMBERSHIPS)) {
+    await store.upsertGroup(project, group, { seenAt: D0 });
+    for (const d of members) await store.addGroupMember(project, group, ids[d]!, D0);
+  }
+  return ids;
+}
 
 /**
  * Load the fixtures into `store` under `project` the way the engine would: insert the events,

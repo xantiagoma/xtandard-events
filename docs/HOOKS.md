@@ -60,6 +60,9 @@ export const events = createEvents({
 | `project.delete`       | before / after | `project`, `actor`                                                                                                   |
 | `key.create`           | before / after | `key` (the full `WriteKey`), `actor`                                                                                 |
 | `key.revoke`           | before / after | `key`, `actor`                                                                                                       |
+| `cohort.create`        | before / after | `project`, `cohort` (the saved `Cohort`), `actor` (ADR 0016)                                                         |
+| `cohort.update`        | before / after | `project`, `cohort` (next), `previous`, `actor`                                                                      |
+| `cohort.delete`        | before / after | `project`, `cohort`, `actor`                                                                                         |
 
 Notes:
 

@@ -32,9 +32,11 @@ import {
 } from "../reports/list.ts";
 import {
   validateFunnel,
+  validatePaths,
   validateRetention,
   validateTrends,
   type NormalizedFunnel,
+  type NormalizedPaths,
   type NormalizedRetention,
   type NormalizedTrends,
 } from "../reports/validate.ts";
@@ -46,6 +48,7 @@ import {
   type FunnelResult,
   type InsertResult,
   type Page,
+  type PathsResult,
   type RetentionResult,
   type TrendsResult,
 } from "./contract.ts";
@@ -105,6 +108,8 @@ export interface CompanionBackend {
   funnel?(q: NormalizedFunnel, identity: CompanionIdentity): Promise<FunnelResult>;
   /** Present when `capabilities.retention`. */
   retention?(q: NormalizedRetention, identity: CompanionIdentity): Promise<RetentionResult>;
+  /** Present when `capabilities.paths` (ADR 0016). */
+  paths?(q: NormalizedPaths, identity: CompanionIdentity): Promise<PathsResult>;
   eventNames(project: string): Promise<EventNameStat[]>;
   propertyKeys(project: string, event?: string, groupId?: string): Promise<string[]>;
   /**
@@ -212,6 +217,9 @@ export function createCompanionEventStore(
     identityLocks: locks,
     // events and identities live in two stores: a lock can't roll both back
     transactions: false,
+    paths: (backend.capabilities.paths ?? false) && !!backend.paths,
+    // cohort membership reads person traits and events together: not across two stores
+    cohorts: false,
   };
 
   function build(ids: EventStore): EventStore {
@@ -263,6 +271,13 @@ export function createCompanionEventStore(
           throw new UnsupportedError("This event store has no retention");
         }
         return backend.retention(validateRetention(query, capabilities), identity);
+      },
+
+      async paths(query) {
+        if (!capabilities.paths || !backend.paths) {
+          throw new UnsupportedError("This event store has no paths");
+        }
+        return backend.paths(validatePaths(query, capabilities), identity);
       },
 
       eventNames: (project) => backend.eventNames(project),
