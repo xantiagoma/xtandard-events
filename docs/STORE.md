@@ -2,15 +2,16 @@
 
 Events, identities, persons, accounts and daily rollups live behind one port, the **`EventStore`**
 (`src/store/contract.ts`, ADR 0003). Project config and write keys don't: they are on kit KV storage
-(ADR 0002, [STORAGE.md](./STORAGE.md)). Three stores ship with 0.1:
+(ADR 0002, [STORAGE.md](./STORAGE.md)). The stores (ADR 0003, ADR 0013):
 
 | Subpath                           | Factory                            | Runs on                                                                  |
 | --------------------------------- | ---------------------------------- | ------------------------------------------------------------------------ |
 | `@xtandard/events/store/memory`   | `createMemoryEventStore()`         | plain arrays and maps (tests, demos, one small process)                  |
 | `@xtandard/events/store/postgres` | `createPostgresEventStore({ db })` | any Drizzle `pg-core` db: node-postgres, postgres.js, PGlite, Bun SQL    |
 | `@xtandard/events/store/sqlite`   | `createSqliteEventStore({ db })`   | any Drizzle `sqlite-core` db: bun:sqlite, better-sqlite3, libsql / Turso |
+| `@xtandard/events/store/duckdb`   | `createDuckdbEventStore({ path })` | in-process DuckDB (`@duckdb/node-api`, Node and Bun) + Parquet (0.2)     |
 
-All three pass the same conformance suite, including report fixtures whose expected numbers were
+All of them pass the same conformance suite, including report fixtures whose expected numbers were
 computed by hand.
 
 ## The port
@@ -29,12 +30,14 @@ interface EventStore {
   eventNames(project); propertyKeys(project, event?, groupId?);
   // data rights
   deletePerson(project, personId); exportEvents(query); deleteProject(project);
+  // optional, when capabilities.parquet
+  exportParquet?(query): Promise<{ rows; path }>; importParquet?(path, options?): Promise<{ inserted; duplicates }>;
 }
 ```
 
 `capabilities` says what a store can do (`rollups`, `trends`, `funnels`, `retention`, `timelines`,
-`exactUniques`, `sql`, `maxFunnelSteps`, `maxRangeDays`); the engine, the API and the UI adapt to
-it. Every bundled store reports the 0.1 defaults (`DEFAULT_CAPABILITIES`): 6 funnel steps, 366-day
+`exactUniques`, `sql`, `maxFunnelSteps`, `maxRangeDays`, and from 0.2 `parquet`, `identity`,
+`timeZones`, `sampled`); the engine, the API and the UI adapt to it. Every bundled store reports the 0.1 defaults (`DEFAULT_CAPABILITIES`): 6 funnel steps, 366-day
 ranges. Pass `capabilities: { … }` to any factory to lower a limit or turn rollups off.
 
 ### Report semantics, in one place
@@ -125,6 +128,64 @@ await store.migrate();
   `LIKE` / `lower()`, which fold **ASCII letters only**: `"É"` and `"é"` differ on SQLite, not on
   Postgres or the memory store.
 
+## DuckDB
+
+In-process, columnar analytics: the store for large event volumes on one machine, for notebooks,
+and for archiving to Parquet. It runs the same report SQL as Postgres and SQLite (the shared
+Drizzle layer, rendered with Drizzle's Postgres dialect and bound natively by DuckDB) and adds
+Parquet export / import. Needs the optional peers `@duckdb/node-api` (tested with 1.4 LTS and 2.0)
+and `drizzle-orm`; it loads under Node and Bun alike.
+
+```ts
+import { createEvents } from "@xtandard/events";
+import { createFileStorage } from "@xtandard/events/storage/file";
+import { createDuckdbEventStore } from "@xtandard/events/store/duckdb";
+
+const store = createDuckdbEventStore({ path: "./events.duckdb" }); // or nothing: in memory
+await store.migrate(); // CREATE TABLE IF NOT EXISTS — idempotent
+
+// The DuckDB store has no KV table: config goes to any kit storage.
+const events = createEvents({ store, storage: createFileStorage({ dir: "./.events/config" }) });
+```
+
+- **Options.** `path` (a file, created when missing; default `":memory:"`) or `instance` (a
+  `DuckDBInstance` you own: the store opens its own connection on it and never closes the
+  instance), `tablePrefix`, `capabilities`, `generateId`, `now`. `store.close()` closes the
+  connection (and the instance it opened).
+- **Capabilities.** The 0.1 defaults plus `parquet: true`.
+- **Tables.** The [layout below](#table-layout) without the `kv` table, typed `VARCHAR` (DuckDB
+  compares by byte, i.e. code point, like Postgres `COLLATE "C"`), `JSON`, `BOOLEAN` and `BIGINT`
+  epoch ms. Only the keys are indexed (primary keys and the unique `(project, message_id)` that
+  makes inserts idempotent): DuckDB scans columns with zone maps, and secondary ART indexes would
+  only slow bulk inserts.
+- **One connection, serialized.** Every statement and transaction of a store runs on its own
+  connection, one at a time (insert + rollups is one transaction, as on the other SQL stores). The
+  connection runs `SET SESSION integer_division = true` (the shared bucket arithmetic uses `/`).
+  A DuckDB file has one writer process: open it from one server process, and read it elsewhere
+  with `ATTACH '…' (READ_ONLY)`, or export Parquet.
+- **SQL access.** `store.query(sql, params?)` runs SQL on the store's connection (`$1`… bind
+  `params`; `BIGINT` comes back as `number`). JSON reads are
+  `json_extract_string(properties, '$.plan')`; a UTC day is `"timestamp" - "timestamp" % 86400000`
+  (or `epoch_ms("timestamp")` for a `TIMESTAMP`); the rules in [SQL access](#sql-access-bi-tools-agents)
+  apply unchanged.
+- **Parquet.** `store.exportParquet({ project, from?, to?, personId?, path, credentials?,
+compression? })` writes `COPY (SELECT … ORDER BY timestamp, id) TO path (FORMAT parquet)` — the
+  events table's columns, bots included; `store.importParquet(path, { project?, credentials? })`
+  loads such a file back like `insertEvents` (idempotent by `(project, message_id)`, rollups
+  follow; `project` re-targets every row). Paths may be `s3://`, `r2://` or `gs://`: pass
+  `credentials` (`{ type: "s3" | "r2" | "gcs", keyId, secret, region?, endpoint?, accountId?,
+urlStyle?, useSsl?, sessionToken? }`) and the store creates a temporary DuckDB secret for the
+  call (DuckDB's `httpfs` extension, installed on first use), or create the secret yourself on a
+  shared instance. See [Export → Parquet](./EXPORT.md#parquet).
+- **Any store to Parquet.** `writeEventsParquet(iterable, { path })` and
+  `readEventsParquet(path, { project? })` (same subpath) go through a temporary in-memory DuckDB, so
+  a Postgres or SQLite deployment can archive to Parquet and load it back with `insertEvents`;
+  the CLI's `export --format parquet` uses them for stores without the capability.
+- **Limits.** JSON path segments are object keys only (`properties.items.0` reads a key `"0"`, as
+  on SQLite; Postgres would index an array). A Parquet file holds events, not persons or
+  identities: after an import, events count by distinct id until their ids are linked again
+  (identify / alias calls), and retention "by first seen" needs persons.
+
 ## Table layout
 
 Every table carries `project`; every query filters on it first.
@@ -137,7 +198,7 @@ Every table carries `project`; every query filters on it first.
 | `xtandard_events_groups`        | `(project, id)`                  | `traits`, `first_seen`, `last_seen`                                                                                                                                                                                                                                                                                                                                                                   |
 | `xtandard_events_group_members` | `(project, group_id, person_id)` | `first_seen`, `last_seen`; index `(project, person_id, last_seen)`                                                                                                                                                                                                                                                                                                                                    |
 | `xtandard_events_daily_rollups` | `(project, day, event)`          | `count` — non-bot track / page / screen events per UTC day (`day` = epoch ms of midnight)                                                                                                                                                                                                                                                                                                             |
-| `xtandard_events_kv`            | `key`                            | `value` — kit KV storage (projects, write keys)                                                                                                                                                                                                                                                                                                                                                       |
+| `xtandard_events_kv`            | `key`                            | `value` — kit KV storage (projects, write keys; not on DuckDB)                                                                                                                                                                                                                                                                                                                                        |
 
 Events are never updated. Identity merges re-point `identities` rows, so every past report sees a
 merge at once.
@@ -221,12 +282,13 @@ runEventStoreConformance({ describe, test, expect }, async () => myStore, { name
 4. Implement it in the memory store (call the reference) and in `src/store/sql/store.ts` (bounded,
    parameterized SQL; dialect differences go in `src/store/sql/dialect.ts`).
 5. Run the conformance suite on every store: memory, PGlite (`test/store-postgres.test.ts`),
-   bun:sqlite (`test/store-sqlite.bun.test.ts`) and libsql (`test/store-libsql.test.ts`).
+   bun:sqlite (`test/store-sqlite.bun.test.ts`), libsql (`test/store-libsql.test.ts`) and DuckDB
+   (`test/store-duckdb.test.ts`, `test/store-duckdb.bun.test.ts`).
 
 ## Engine differences worth knowing
 
 - **Case folding.** `ilike` / `contains` and person / group search fold Unicode case on Postgres and
-  ASCII only on SQLite; `like` is case-sensitive on Postgres and ASCII-insensitive on SQLite. The
+  DuckDB, and ASCII only on SQLite; `like` is case-sensitive on Postgres and ASCII-insensitive on SQLite. The
   memory store follows Postgres.
 - **Floats.** `sum` and averages can differ in the last bits between engines (summation order).
 - **Large or exotic numbers** in breakdowns (`1e21`) print as each engine's JSON text.

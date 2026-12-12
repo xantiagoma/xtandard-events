@@ -32,7 +32,7 @@ import {
   type StorageRole,
 } from "@xtandard/kit/cli";
 import type { Events } from "./engine.ts";
-import type { EventType } from "./schema.ts";
+import type { EventType, StoredEvent } from "./schema.ts";
 import type { EventsStorage } from "./storage/contract.ts";
 import type { EventStore } from "./store/contract.ts";
 
@@ -101,8 +101,13 @@ const STORAGE_REGISTRY = storageRegistryFrom({
 /** An opened event store, with what it needs to close. */
 export interface OpenedStore {
   store: EventStore & { kv?: () => EventsStorage };
-  /** `memory`, `sqlite:<file>` or `postgres:<redacted url>`. */
+  /** `memory`, `sqlite:<file>`, `postgres:<redacted url>` or `duckdb:<file>`. */
   description: string;
+  /**
+   * The config storage `--storage store` means when the store has no `kv()`: `memory` for the
+   * memory store (the default), `file` for DuckDB (persisted in `STORAGE_FILE_DIR`).
+   */
+  configFallback?: "memory" | "file";
   close(): Promise<void>;
 }
 
@@ -118,8 +123,28 @@ export function resolveStoreSpec(flag: string | undefined, source: Env): string 
   return DEFAULT_STORE;
 }
 
-/** Open an event store from a spec: `memory`, `sqlite:<file>`, `postgres:<url>`. */
+/** Open an event store from a spec: `memory`, `sqlite:<file>`, `postgres:<url>`, `duckdb:<file>`. */
 export async function openStore(spec: string): Promise<OpenedStore> {
+  if (spec.startsWith("duckdb:")) {
+    const file = spec.slice("duckdb:".length);
+    if (!file)
+      throw new UsageError('--store duckdb:<file> needs a file (e.g. "duckdb:./events.duckdb")');
+    const { createDuckdbEventStore } = await loadDuckdbEntry();
+    if (file !== ":memory:") {
+      const [{ mkdir }, { dirname, resolve }] = await Promise.all([
+        import("node:fs/promises"),
+        import("node:path"),
+      ]);
+      await mkdir(dirname(resolve(file)), { recursive: true });
+    }
+    const store = createDuckdbEventStore({ path: file });
+    return {
+      store,
+      description: `duckdb:${file}`,
+      configFallback: "file",
+      close: () => store.close(),
+    };
+  }
   if (spec === "memory") {
     const { createMemoryEventStore } =
       await entry("store-memory")<typeof import("./entry-store-memory.ts")>();
@@ -180,8 +205,23 @@ export async function openStore(spec: string): Promise<OpenedStore> {
     };
   }
   throw new UsageError(
-    `Unknown --store "${spec}" (expected memory, sqlite:<file> or postgres:<url>)`,
+    `Unknown --store "${spec}" (expected memory, sqlite:<file>, postgres:<url> or duckdb:<file>)`,
   );
+}
+
+/** `store/duckdb` (needs the optional `@duckdb/node-api` peer: a clear error without it). */
+async function loadDuckdbEntry(): Promise<typeof import("./entry-store-duckdb.ts")> {
+  try {
+    return await entry("store-duckdb")<typeof import("./entry-store-duckdb.ts")>();
+  } catch (error) {
+    const message = (error as Error).message ?? "";
+    if (/@duckdb\/node-api/.test(message)) {
+      throw new UsageError(
+        "DuckDB (the duckdb: store, Parquet files) needs the @duckdb/node-api package: npm install @duckdb/node-api",
+      );
+    }
+    throw error;
+  }
 }
 
 /** Build the config storage (`store` = the event store's KV table; memory for the memory store). */
@@ -192,6 +232,14 @@ export async function buildStorage(
 ): Promise<EventsStorage> {
   if (driver === "store") {
     if (opened.store.kv) return opened.store.kv();
+    if (opened.configFallback === "file") {
+      return storageFromEnv<EventsStorage>({
+        role: STORAGE_ROLE,
+        drivers: STORAGE_REGISTRY as never,
+        env: { ...source, STORAGE_DRIVER: "file" },
+        allowed: ["file"],
+      });
+    }
     const { createMemoryStorage } =
       await entry("storage-memory")<typeof import("./entry-storage-memory.ts")>();
     return createMemoryStorage();
@@ -230,8 +278,11 @@ Commands:
   import --format segment|jitsu <file> --project <id> [--type <call>] [--dry-run]
                                       Import a Segment export (JSON / NDJSON messages, or
                                       warehouse rows) or Jitsu events. Idempotent (messageId).
-  export --project <id> [--from <iso>] [--to <iso>] [--out <file>]
-                                      Every event in range as NDJSON (stdout by default).
+  import --format parquet <file> --project <id>
+                                      Load a Parquet export back (raw events, idempotent).
+  export --project <id> [--from <iso>] [--to <iso>] [--format ndjson|parquet] [--out <file>]
+                                      Every event in range as NDJSON (stdout by default), or
+                                      Parquet (--out required; any store, via DuckDB).
   projects list [--json]              List projects.
   projects create <id> [--name <n>] [--ip-mode hash|drop|keep] [--bot-mode drop|keep]
   keys list --project <id> [--json]   List write keys.
@@ -241,7 +292,7 @@ Commands:
   migrate                             Create the event-store tables (every command does it too).
 
 Global options:
-  --store <spec>                      memory | sqlite:<file> | postgres:<url>
+  --store <spec>                      memory | sqlite:<file> | postgres:<url> | duckdb:<file>
                                       Env: EVENTS_STORE; else DATABASE_URL / POSTGRES_URL → postgres;
                                       else ${DEFAULT_STORE}.
   --storage <driver>                  Projects + write keys: ${STORAGE_DRIVERS.join(" | ")}
@@ -277,8 +328,9 @@ Examples:
   # Move a Segment export in:
   xtandard-events import --format segment ./segment-export.ndjson --project app --store sqlite:./events.db
 
-  # Back up a month as NDJSON:
+  # Back up a month as NDJSON, or as Parquet (needs @duckdb/node-api):
   xtandard-events export --project app --from 2026-11-01 --to 2026-12-01 --out nov.ndjson
+  xtandard-events export --project app --format parquet --out app.parquet
 
 Docs: https://me.xantiagoma.com/xtandard-events/
 `;
@@ -387,19 +439,32 @@ export async function run(argv: string[], io: CliIo = {}): Promise<number> {
         });
       }
       case "import":
-        return await importCommand(events, _, flags, out);
+        return await importCommand(events, opened, _, flags, out);
       case "export": {
-        required(
-          flags,
-          ["project"],
-          "xtandard-events export --project <id> [--from] [--to] [--out]",
-        );
+        const exportUsage =
+          "xtandard-events export --project <id> [--from] [--to] [--format ndjson|parquet] [--out]";
+        required(flags, ["project"], exportUsage);
         const from = str(flags.from);
         const to = str(flags.to);
         const { toNdjson } = await import("./engine.ts");
         const projectId = str(flags.project)!;
         if (!(await events.projects.get(projectId))) {
           throw new UsageError(`Unknown project "${projectId}"`);
+        }
+        const format = str(flags.format) ?? "ndjson";
+        if (format !== "ndjson" && format !== "parquet") {
+          throw new UsageError(`--format must be "ndjson" or "parquet", got "${format}"`);
+        }
+        if (format === "parquet") {
+          const path = str(flags.out);
+          if (!path)
+            throw new UsageError(`--format parquet needs --out <file>\nUsage: ${exportUsage}`);
+          const q = { project: projectId, ...(from ? { from } : {}), ...(to ? { to } : {}) };
+          const result = opened.store.capabilities.parquet
+            ? await events.exportParquet({ ...q, path })
+            : await (await loadDuckdbEntry()).writeEventsParquet(events.export(q), { path });
+          err(`exported ${result.rows} events to ${path} (parquet)\n`);
+          return 0;
         }
         const stream = toNdjson(
           events.export({
@@ -508,18 +573,20 @@ export async function run(argv: string[], io: CliIo = {}): Promise<number> {
 
 async function importCommand(
   events: Events,
+  opened: OpenedStore,
   positional: string[],
   flags: Record<string, string | boolean>,
   out: (text: string) => void,
 ): Promise<number> {
   const usage =
-    "xtandard-events import --format segment|jitsu <file> --project <id> [--type <call>] [--dry-run]";
+    "xtandard-events import --format segment|jitsu|parquet <file> --project <id> [--type <call>] [--dry-run]";
   const file = positional[1] ?? str(flags.file);
   if (!file) throw new UsageError(`Missing <file>\nUsage: ${usage}`);
   required(flags, ["project", "format"], usage);
   const format = str(flags.format);
+  if (format === "parquet") return importParquetCommand(events, opened, file, flags, out);
   if (format !== "segment" && format !== "jitsu") {
-    throw new UsageError(`--format must be "segment" or "jitsu", got "${format}"`);
+    throw new UsageError(`--format must be "segment", "jitsu" or "parquet", got "${format}"`);
   }
   const type = str(flags.type) as EventType | undefined;
   const project = str(flags.project)!;
@@ -567,6 +634,42 @@ async function importCommand(
     `imported ${totals.accepted} events into "${project}" (${totals.duplicates} duplicates, ${totals.dropped} bots dropped, ${totals.rejected} rejected, ${skipped} records skipped)\n`,
   );
   for (const [reason, n] of reasons) out(`  rejected ×${n}: ${reason}\n`);
+  return 0;
+}
+
+/**
+ * `import --format parquet`: raw events back into the store (a Parquet export, not Segment
+ * messages: no re-ingest). Natively on a `parquet` store, else read through DuckDB and
+ * `insertEvents` in batches.
+ */
+async function importParquetCommand(
+  events: Events,
+  opened: OpenedStore,
+  file: string,
+  flags: Record<string, string | boolean>,
+  out: (text: string) => void,
+): Promise<number> {
+  const project = str(flags.project)!;
+  if (!(await events.projects.get(project))) throw new UsageError(`Unknown project "${project}"`);
+  let result = { inserted: 0, duplicates: 0 };
+  if (opened.store.capabilities.parquet) {
+    result = await events.importParquet(file, { project });
+  } else {
+    const { readEventsParquet } = await loadDuckdbEntry();
+    let batch: StoredEvent[] = [];
+    const flush = async () => {
+      const r = await opened.store.insertEvents(batch);
+      result.inserted += r.inserted.length;
+      result.duplicates += r.duplicates.length;
+      batch = [];
+    };
+    for await (const e of readEventsParquet(file, { project })) {
+      batch.push(e);
+      if (batch.length >= 500) await flush();
+    }
+    if (batch.length) await flush();
+  }
+  out(`imported ${result.inserted} events into "${project}" (${result.duplicates} duplicates)\n`);
   return 0;
 }
 
@@ -620,7 +723,14 @@ async function serve(
       `event store: ${opened.description}`,
       `config storage: ${
         storageDriver === "store"
-          ? `the event store's KV table`
+          ? opened.store.kv
+            ? `the event store's KV table`
+            : opened.configFallback === "file"
+              ? await describeStorage(STORAGE_ROLE, {
+                  env: { ...source, STORAGE_DRIVER: "file" },
+                  allowed: ["file"],
+                })
+              : "memory"
           : await describeStorage(STORAGE_ROLE, {
               env: { ...source, STORAGE_DRIVER: storageDriver },
               allowed: STORAGE_DRIVERS.filter((d) => d !== "store"),

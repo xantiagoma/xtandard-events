@@ -778,6 +778,108 @@ export function runEventStoreConformance(
       });
     });
 
+    describe("parquet (capabilities.parquet)", () => {
+      /** A temp directory (Node / Bun file system), removed after `fn`. */
+      async function inTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
+        const [{ mkdtemp, rm }, { tmpdir }, { join }] = await Promise.all([
+          import("node:fs/promises"),
+          import("node:os"),
+          import("node:path"),
+        ]);
+        const dir = await mkdtemp(join(tmpdir(), "xtandard-events-parquet-"));
+        try {
+          await fn(dir);
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      }
+      const parquetOf = (s: EventStore) =>
+        s.capabilities.parquet && s.exportParquet && s.importParquet
+          ? { exportParquet: s.exportParquet.bind(s), importParquet: s.importParquet.bind(s) }
+          : null;
+
+      test("round trip: export → import into a fresh project → identical events, rollups follow", async (s) => {
+        const pq = parquetOf(s);
+        if (!pq) return;
+        const p = freshProject("pq");
+        const copy = freshProject("pq");
+        await loadReportFixtures(s, p);
+        const rich = makeEvent(p, {
+          type: "identify",
+          event: "$identify",
+          userId: "u-ñ",
+          anonymousId: null,
+          distinctId: "u-ñ",
+          groupId: "g1",
+          sentAt: BASE - 5,
+          properties: { nested: { a: [1, "two", null, true] }, emoji: "🎉", n: 1.5, big: 2 ** 40 },
+          traits: { email: "x@example.com" },
+          context: { page: { url: "https://example.com/?q='1'" } },
+          ip: "hash",
+          country: "CO",
+          region: "ANT",
+          city: "Medellín",
+          bot: true,
+        });
+        await s.insertEvents([rich]);
+        await inTempDir(async (dir) => {
+          const path = `${dir}/events.parquet`;
+          expect((await pq.exportParquet({ project: p, path })).rows).toBe(39);
+          expect(await pq.importParquet(path, { project: copy })).toEqual({
+            inserted: 39,
+            duplicates: 0,
+          });
+          // idempotent by messageId
+          expect(await pq.importParquet(path, { project: copy })).toEqual({
+            inserted: 0,
+            duplicates: 39,
+          });
+          const original = await collect(s.exportEvents({ project: p }));
+          const copied = await collect(s.exportEvents({ project: copy }));
+          expect(copied).toEqual(original.map((e) => ({ ...e, project: copy })));
+          const trends = (project: string) =>
+            s.trends({
+              project,
+              from: "2026-03-02",
+              to: "2026-03-23",
+              interval: "day",
+              series: [{ event: "$any", math: "total" }],
+            });
+          const [a, b] = await Promise.all([trends(p), trends(copy)]);
+          expect(b.lines).toEqual(a.lines);
+          expect(b.fromRollups).toBe(a.fromRollups);
+          expect(await s.eventNames(copy)).toEqual(await s.eventNames(p));
+        });
+      });
+
+      test("export honours from / to / personId; import keeps the file's project by default", async (s) => {
+        const pq = parquetOf(s);
+        if (!pq) return;
+        const p = freshProject("pq");
+        const ids = await loadReportFixtures(s, p);
+        await inTempDir(async (dir) => {
+          const week = `${dir}/week.parquet`;
+          const range = { from: "2026-03-16T00:00:00Z", to: "2026-03-23T00:00:00Z" };
+          expect((await pq.exportParquet({ project: p, ...range, path: week })).rows).toBe(7);
+          const person = `${dir}/person.parquet`;
+          const r = await pq.exportParquet({ project: p, personId: ids.u2!, path: person });
+          expect(r).toEqual({ rows: 7, path: person });
+          const before = await collect(s.exportEvents({ project: p, ...range }));
+          await s.deleteProject(p);
+          expect(await pq.importParquet(week)).toEqual({ inserted: 7, duplicates: 0 });
+          expect(await collect(s.exportEvents({ project: p }))).toEqual(before);
+          // u2's events (fx010–fx015, fx037) are outside that week
+          expect(await pq.importParquet(person)).toEqual({ inserted: 7, duplicates: 0 });
+          expect((await collect(s.exportEvents({ project: p }))).length).toBe(14);
+          const empty = `${dir}/empty.parquet`;
+          expect(
+            (await pq.exportParquet({ project: freshProject("none"), path: empty })).rows,
+          ).toBe(0);
+          expect(await pq.importParquet(empty)).toEqual({ inserted: 0, duplicates: 0 });
+        });
+      });
+    });
+
     describe("reports (hand-computed fixtures)", () => {
       for (const c of reportFixtures.trends) {
         test(`trends: ${c.name}`, async (s) => {

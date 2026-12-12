@@ -161,6 +161,63 @@ export interface ExportQuery {
   personId?: string;
 }
 
+// ─── Parquet (ADR 0013) ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Credentials for a remote Parquet path, turned into a temporary DuckDB secret (the `httpfs`
+ * extension; DuckDB installs and loads it on first use). Leave it out for local paths, or when
+ * the DuckDB instance already has a secret for the bucket.
+ */
+export interface ParquetCredentials {
+  /** `s3` (AWS or any S3-compatible endpoint), `r2` (Cloudflare R2), `gcs` (HMAC keys). */
+  type: "s3" | "r2" | "gcs";
+  keyId: string;
+  secret: string;
+  /** Temporary AWS credentials. */
+  sessionToken?: string;
+  /** S3 region (e.g. `"us-east-1"`). */
+  region?: string;
+  /** An S3-compatible endpoint host without scheme (MinIO, Ceph…), e.g. `"localhost:9000"`. */
+  endpoint?: string;
+  /** Cloudflare R2 account id (`type: "r2"`). */
+  accountId?: string;
+  /** `"path"` for most S3-compatible servers; DuckDB's default is `"vhost"`. */
+  urlStyle?: "path" | "vhost";
+  /** Default `true`. */
+  useSsl?: boolean;
+}
+
+/** `exportParquet()`: the events of `exportEvents()` (bots included), written to one file. */
+export interface ParquetExportQuery extends ExportQuery {
+  /** A local file, or an `s3://`, `r2://` or `gs://` URL. Overwritten when it exists. */
+  path: string;
+  /** For a remote `path`. */
+  credentials?: ParquetCredentials;
+  /** Default `"zstd"`. */
+  compression?: "zstd" | "snappy" | "gzip" | "uncompressed";
+}
+
+/** Result of `exportParquet()`. */
+export interface ParquetExportResult {
+  /** Rows written. */
+  rows: number;
+  path: string;
+}
+
+/** Options for `importParquet()`. */
+export interface ParquetImportOptions {
+  /** Write every row into this project instead of the file's `project` column. */
+  project?: string;
+  /** For a remote path. */
+  credentials?: ParquetCredentials;
+}
+
+/** Result of `importParquet()` (row counts; idempotent by `(project, messageId)`). */
+export interface ParquetImportResult {
+  inserted: number;
+  duplicates: number;
+}
+
 // ─── Trends ─────────────────────────────────────────────────────────────────────────────────
 
 /** One trends series. */
@@ -428,6 +485,19 @@ export interface EventStore {
   /** GDPR erase: the person's events (all mapped ids), identities, memberships, row; rollups decremented. */
   deletePerson(project: string, personId: string): Promise<DeletePersonResult>;
   exportEvents(query: ExportQuery): AsyncIterable<StoredEvent>;
+  /**
+   * Write the events `exportEvents(query)` yields to a Parquet file (columns as in the events
+   * table: snake_case, epoch-ms `BIGINT` times, JSON columns). Present when
+   * `capabilities.parquet` is true.
+   */
+  exportParquet?(query: ParquetExportQuery): Promise<ParquetExportResult>;
+  /**
+   * Insert the events of a Parquet file written by `exportParquet()` (same columns), like
+   * `insertEvents` (idempotent by `(project, messageId)`, rollups follow). Persons and
+   * identities are not in the file: events resolve to persons once the ids are linked again.
+   * Present when `capabilities.parquet` is true.
+   */
+  importParquet?(path: string, options?: ParquetImportOptions): Promise<ParquetImportResult>;
   /** Drop everything of a project. */
   deleteProject(project: string): Promise<void>;
   close?(): Promise<void>;
