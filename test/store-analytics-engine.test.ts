@@ -207,6 +207,28 @@ describe("analytics engine layout and SQL (mocked)", () => {
     expect((error as Error).name).toBe("ReportLimitError");
     await expect(store.sql("SELECT boom")).rejects.toThrow(/Analytics Engine query failed \(422\)/);
   });
+
+  test("rows standing for more than 10 × maxRows sampled events are a ReportLimitError", async () => {
+    const { fetch } = sqlFetch(() => ({ data: [rowOf(toDataPoint(event()), 11)] }));
+    const store = createAnalyticsEngineEventStore({
+      companion: createMemoryEventStore(),
+      datasetName: "ds",
+      accountId: "a",
+      apiToken: "t",
+      fetch,
+      maxRows: 1,
+    });
+    const query = {
+      project: "p",
+      from: "2026-01-05",
+      to: "2026-01-06",
+      interval: "day" as const,
+      series: [{ event: "Clicked", math: "sum" as const, property: "properties.n" }],
+    };
+    const error = await store.trends(query).catch((e: Error) => e);
+    expect((error as Error).name).toBe("ReportLimitError");
+    expect((error as Error).message).toContain("11 sampled events");
+  });
 });
 
 const url = process.env.CLICKHOUSE_URL;

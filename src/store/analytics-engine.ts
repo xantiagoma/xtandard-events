@@ -224,7 +224,10 @@ export interface AnalyticsEngineEventStoreOptions {
   fetch?: typeof fetch;
   /** Most distinct ids one report resolves through the companion. Default 10 000. */
   maxDistinctIds?: number;
-  /** Most rows a report or an event list reads into memory. Default 100 000. */
+  /**
+   * Most rows a report or an event list reads into memory. Default 100 000. A report reading
+   * rows may also stand for at most `10 × maxRows` sampled events (`Σ _sample_interval`).
+   */
   maxRows?: number;
   /** Override capability flags. */
   capabilities?: Partial<EventStoreCapabilities>;
@@ -240,6 +243,8 @@ export interface AnalyticsEngineEventStore extends EventStore {
 
 /** The slot reports aggregate in when the buckets aren't UTC days: zone offsets are multiples of 15 minutes. */
 const SLOT_MS = 15 * 60_000;
+/** How many sampled events (`Σ _sample_interval`) a row-reading report may stand for, per `maxRows`. */
+const WEIGHT_FACTOR = 10;
 const ACTIVITY_SQL = `(${ACTIVITY_TYPES.map((t) => `'${t}'`).join(", ")})`;
 const list = (xs: readonly string[]) => `(${xs.map(quoteString).join(", ")})`;
 
@@ -368,11 +373,18 @@ export function createAnalyticsEngineEventStore(
       `SELECT ${COLUMNS} FROM ${table} WHERE ${base(project)} AND double4 = 0 AND double1 >= ${from} AND double1 < ${to} AND (${names.map(matchSql).join(" OR ")}) LIMIT ${maxRows + 1}`,
     );
     if (rows.length > maxRows) throw tooMany("report");
+    const parsed = rows.map(fromRow);
+    // A sampled row stands for `_sample_interval` events: the reference sees it that many times
+    // (the same object, repeated). Heavy sampling would make that array huge, so it is bounded.
+    const weighted = parsed.reduce((n, r) => n + r.weight, 0);
+    if (weighted > maxRows * WEIGHT_FACTOR) {
+      throw new ReportLimitError(
+        `Analytics Engine: the report stands for ${weighted} sampled events, over ${maxRows * WEIGHT_FACTOR} (maxRows × ${WEIGHT_FACTOR}): narrow the range or the filters`,
+      );
+    }
     const out: StoredEvent[] = [];
-    for (const r of rows) {
-      const { event, weight } = fromRow(r);
+    for (const { event, weight } of parsed) {
       const e = { ...event, project };
-      // a sampled row stands for `_sample_interval` events
       for (let i = 0; i < weight; i++) out.push(e);
     }
     return out;

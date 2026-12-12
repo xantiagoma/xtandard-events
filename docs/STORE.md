@@ -761,7 +761,8 @@ so:
   zone — folded into the report's buckets; uniques map ids to persons through the companion.
 - Anything that reads JSON (a `where`, a breakdown, a `sum`) fetches the matching rows and runs the
   reference implementation over them, each row counted `_sample_interval` times — at most
-  `maxRows` (default 100 000) rows, else `ReportLimitError`.
+  `maxRows` (default 100 000) rows standing for at most `10 × maxRows` sampled events, else
+  `ReportLimitError`.
 - `events()` / timelines / export page by `(timestamp, id)` in SQL; JSON filters run on the rows
   (scanning at most `maxRows` per call).
 
