@@ -22,10 +22,18 @@ import { dayStart, weekStart } from "../../reports/time.ts";
 import {
   ANY_EVENT,
   validateFunnel,
+  validatePaths,
   validateRetention,
   validateTrends,
   type NormalizedTrends,
 } from "../../reports/validate.ts";
+import {
+  memberCursor,
+  normalizeCohortFilter,
+  normalizeCohortMembers,
+  type NormalizedCohort,
+  type NormalizedCohortMembers,
+} from "../../reports/cohorts.ts";
 import {
   DEFAULT_CAPABILITIES,
   type EventNameStat,
@@ -43,6 +51,7 @@ import {
   keyedMutex,
   newPersonId,
   NON_ACTIVITY_EVENTS,
+  REPORTS_0_2,
 } from "../shared.ts";
 import { createClickhouseHttp, type ClickhouseHttp, type ClickhouseHttpOptions } from "./http.ts";
 import { clickhouseSchema, clickhouseTableNames, type ClickhouseTableNames } from "./schema.ts";
@@ -51,9 +60,11 @@ import {
   chEvents,
   chExport,
   chFunnel,
+  chPaths,
   chPropertyKeys,
   chRetention,
   chScanEventNames,
+  cohortPredicate,
   chTrends,
   EVENT_COLUMNS,
   eventRow,
@@ -159,6 +170,7 @@ export function createClickhouseEventStore(
   const capabilities: EventStoreCapabilities = {
     ...DEFAULT_CAPABILITIES,
     timeZones: true,
+    ...REPORTS_0_2,
     ...options.capabilities,
   };
   const newId = options.generateId ?? newPersonId;
@@ -179,12 +191,28 @@ export function createClickhouseEventStore(
 
   const select = (sql: string, p: ChBinder): Promise<ChRow[]> => http.select(sql, p.params);
 
+  /** The cohort-members condition on persons row `p` (ADR 0016), optionally in one group. */
+  function membersWhere(
+    project: string,
+    f: NormalizedCohort,
+    q: NormalizedCohortMembers,
+    p: ChBinder,
+  ): string {
+    const inGroup =
+      q.groupId === null
+        ? ""
+        : ` AND p.id IN (SELECT person_id FROM ${T.members} FINAL WHERE project = ${p.str(project)} AND group_id = ${p.str(q.groupId)})`;
+    return `${cohortPredicate(src, project, f, q.asOf, p)}${inGroup}`;
+  }
+
   const src: ChReportSource = {
     events: T.events,
     identities: (project, p) =>
       `SELECT distinct_id, person_id FROM ${T.identities} FINAL WHERE project = ${p.str(project)}`,
     persons: (project, p) =>
       `SELECT id, first_seen FROM ${T.persons} FINAL WHERE project = ${p.str(project)}`,
+    personTraits: (project, p) =>
+      `SELECT id, traits FROM ${T.persons} FINAL WHERE project = ${p.str(project)}`,
     binder: paramBinder,
     select: (sql, params) => http.select(sql, params),
   };
@@ -743,6 +771,32 @@ export function createClickhouseEventStore(
     funnel: (query) => chFunnel(src, validateFunnel(query, capabilities)),
 
     retention: (query) => chRetention(src, validateRetention(query, capabilities)),
+
+    paths: (query) => chPaths(src, validatePaths(query, capabilities)),
+
+    async cohortMembers(project, filter, options) {
+      const f = normalizeCohortFilter(filter, capabilities.maxRangeDays);
+      const q = normalizeCohortMembers(options, now());
+      const p = paramBinder();
+      const after = q.after === null ? "" : ` AND p.id > ${p.str(q.after)}`;
+      const rows = await select(
+        `SELECT p.id AS id FROM (${src.personTraits!(project, p)}) AS p WHERE ${membersWhere(project, f, q, p)}${after} ORDER BY p.id ASC LIMIT ${p.int(q.limit + 1)}`,
+        p,
+      );
+      const items = rows.slice(0, q.limit).map((r) => String(r.id));
+      return { items, next: rows.length > q.limit ? memberCursor(items.at(-1)!) : null };
+    },
+
+    async cohortCount(project, filter, options) {
+      const f = normalizeCohortFilter(filter, capabilities.maxRangeDays);
+      const q = normalizeCohortMembers(options, now());
+      const p = paramBinder();
+      const [row] = await select(
+        `SELECT count() AS n FROM (${src.personTraits!(project, p)}) AS p WHERE ${membersWhere(project, f, q, p)}`,
+        p,
+      );
+      return num(row?.n ?? 0);
+    },
 
     async eventNames(project) {
       const out: EventNameStat[] = [];

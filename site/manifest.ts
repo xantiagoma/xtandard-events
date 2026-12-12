@@ -30,6 +30,7 @@ const adrs: [file: string, label: string][] = [
   ["0013-store-matrix.md", "0013 · Store matrix"],
   ["0014-time-zones.md", "0014 · Time zones"],
   ["0015-multi-writer-identity.md", "0015 · Multi-writer identity"],
+  ["0016-cohorts-paths-unordered-funnels.md", "0016 · Cohorts, paths, unordered funnels"],
 ];
 
 export const manifest = defineSiteManifest({

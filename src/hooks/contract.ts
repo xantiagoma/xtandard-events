@@ -24,6 +24,7 @@ import {
 import type { Actor } from "@xtandard/kit/util/core";
 import type { Person, Project, StoredEvent, WriteKey } from "../schema.ts";
 import type { IngestMeta, IngestRejection } from "../ingest/types.ts";
+import type { Cohort } from "../cohorts.ts";
 
 export type { Actor } from "@xtandard/kit/util/core";
 
@@ -65,7 +66,16 @@ export type BeforeEvent =
   | { type: "project.update"; project: Project; previous: Project; actor: Actor | null }
   | { type: "project.delete"; project: Project; actor: Actor | null }
   | { type: "key.create"; key: WriteKey; actor: Actor | null }
-  | { type: "key.revoke"; key: WriteKey; actor: Actor | null };
+  | { type: "key.revoke"; key: WriteKey; actor: Actor | null }
+  | { type: "cohort.create"; project: string; cohort: Cohort; actor: Actor | null }
+  | {
+      type: "cohort.update";
+      project: string;
+      cohort: Cohort;
+      previous: Cohort;
+      actor: Actor | null;
+    }
+  | { type: "cohort.delete"; project: string; cohort: Cohort; actor: Actor | null };
 
 /** Events delivered to `after` hooks (committed). */
 export type AfterEvent =
@@ -133,7 +143,17 @@ export type AfterEvent =
     }
   | { type: "project.delete"; project: Project; actor: Actor | null; at: string }
   | { type: "key.create"; key: WriteKey; actor: Actor | null; at: string }
-  | { type: "key.revoke"; key: WriteKey; actor: Actor | null; at: string };
+  | { type: "key.revoke"; key: WriteKey; actor: Actor | null; at: string }
+  | { type: "cohort.create"; project: string; cohort: Cohort; actor: Actor | null; at: string }
+  | {
+      type: "cohort.update";
+      project: string;
+      cohort: Cohort;
+      previous: Cohort;
+      actor: Actor | null;
+      at: string;
+    }
+  | { type: "cohort.delete"; project: string; cohort: Cohort; actor: Actor | null; at: string };
 
 /** The discriminant strings of {@link BeforeEvent}. */
 export type BeforeEventType = BeforeEvent["type"];

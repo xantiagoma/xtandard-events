@@ -20,9 +20,15 @@ export type {
   BotMode,
   ClientGroupsMode,
 } from "../schema.ts";
+export type { Cohort, CreateCohortInput, UpdateCohortInput } from "../cohorts.ts";
 export type {
   Breakdown,
+  CohortFilter,
   DeletePersonResult,
+  PathLink,
+  PathNode,
+  PathsQuery,
+  PathsResult,
   EventNameStat,
   EventStoreCapabilities,
   FunnelLine,
@@ -63,6 +69,7 @@ export type PanelAction =
   | "keys:read"
   | "keys:write"
   | "viewer-token:create"
+  | "cohorts:write"
   | (string & {});
 
 /** The scope of a viewer token (ADR 0008): one project, optionally one account. */

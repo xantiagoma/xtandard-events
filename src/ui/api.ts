@@ -9,8 +9,14 @@
 
 import { createApiClient, type ApiClient } from "@xtandard/kit/ui";
 import type {
+  Cohort,
+  CohortFilter,
+  CreateCohortInput,
   DeletePersonResult,
   EventNameStat,
+  PathsQuery,
+  PathsResult,
+  UpdateCohortInput,
   FunnelQuery,
   FunnelResult,
   Group,
@@ -90,6 +96,54 @@ export function retention(
   body: ReportBody<RetentionQuery>,
 ): Promise<RetentionResult> {
   return req<RetentionResult>(`${p(project)}/retention`, send("POST", body));
+}
+
+export function paths(project: string, body: ReportBody<PathsQuery>): Promise<PathsResult> {
+  return req<PathsResult>(`${p(project)}/paths`, send("POST", body));
+}
+
+/* ─── Cohorts (ADR 0016) ────────────────────────────────────────────────────── */
+
+/** One page of a cohort's members and its size. */
+export interface CohortMembersPage extends Page<string> {
+  size: number;
+}
+
+export async function listCohorts(project: string): Promise<Cohort[]> {
+  return (await req<{ cohorts: Cohort[] }>(`${p(project)}/cohorts`)).cohorts;
+}
+
+export function createCohort(project: string, body: CreateCohortInput): Promise<Cohort> {
+  return req<Cohort>(`${p(project)}/cohorts`, send("POST", body));
+}
+
+export function updateCohort(
+  project: string,
+  id: string,
+  body: UpdateCohortInput,
+): Promise<Cohort> {
+  return req<Cohort>(`${p(project)}/cohorts/${enc(id)}`, send("PATCH", body));
+}
+
+export async function deleteCohort(project: string, id: string): Promise<void> {
+  await client.send(`${p(project)}/cohorts/${enc(id)}`, send("DELETE"));
+}
+
+export function cohortMembers(
+  project: string,
+  id: string,
+  params: { cursor?: string; limit?: number } = {},
+): Promise<CohortMembersPage> {
+  return req<CohortMembersPage>(`${p(project)}/cohorts/${enc(id)}/members${query(params)}`);
+}
+
+/** The size (and, with `persons:read`, the first members) of an unsaved filter. */
+export function previewCohort(
+  project: string,
+  filter: CohortFilter,
+  limit = 20,
+): Promise<CohortMembersPage> {
+  return req<CohortMembersPage>(`${p(project)}/cohorts/preview`, send("POST", { filter, limit }));
 }
 
 /* ─── Events ────────────────────────────────────────────────────────────────── */

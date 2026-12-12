@@ -20,6 +20,7 @@ import {
   referenceEvents,
   referenceExport,
   referenceFunnel,
+  referencePaths,
   referenceRetention,
   referenceTrends,
 } from "../src/reports/reference.ts";
@@ -44,7 +45,7 @@ function memoryBackend(): CompanionBackend {
     return (d: string) => (set === null ? undefined : set.has(d) ? "$person" : undefined);
   };
   return {
-    capabilities: { rollups: false, timeZones: true },
+    capabilities: { rollups: false, timeZones: true, unorderedFunnels: true, paths: true },
     async migrate() {},
     async insertEvents(events) {
       const out = { inserted: [] as string[], duplicates: [] as string[] };
@@ -91,6 +92,11 @@ function memoryBackend(): CompanionBackend {
         personOf: units.unitOf,
         persons: await units.persons(),
       });
+    },
+    async paths(q, identity) {
+      const events = of(q.project);
+      const units = await identity.units(q.project, ids(events));
+      return referencePaths(q, { events, personOf: units.unitOf, persons: [] });
     },
     async eventNames(project) {
       const live = of(project).filter((e) => !e.bot);

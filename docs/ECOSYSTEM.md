@@ -48,6 +48,9 @@ await events.persons.delete("default", personId, { actor: { id: "admin_1" } });
 | `project.delete`       | `events.project_deleted`      | `project`                        | the same                                            |
 | `key.create`           | `events.key_created`          | `project`, `write_key` (masked)  | `project`, `key` (masked, `wk_a1b2…`), `label`      |
 | `key.revoke`           | `events.key_revoked`          | the same                         | the same                                            |
+| `cohort.create`        | `events.cohort_created`       | `project`, `cohort`              | `project`, `cohort` (id), `name`                    |
+| `cohort.update`        | `events.cohort_updated`       | the same                         | the same                                            |
+| `cohort.delete`        | `events.cohort_deleted`       | the same                         | the same                                            |
 
 `ingest` is never audited — it is the data, not an admin action. The actor comes from the
 operation's `{ actor }` option (the panel passes the signed-in operator); merges have none (they
@@ -94,7 +97,8 @@ const events = createEvents({
   and the failures are rethrown together (an `AggregateError`) to `onHookError`.
 - **Engine changes.** The same bridge publishes `events.person_merged`, `.person_merge_refused`,
   `.person_deleted`, `.person_exported`, `.project_created` / `_updated` / `_deleted`,
-  `.key_created` / `.key_revoked`. Their payloads carry ids, counts and the actor id — never a
+  `.key_created` / `.key_revoked`, `.cohort_created` / `_updated` / `_deleted` (the cohort's id,
+  name and timestamps, never its filter). Their payloads carry ids, counts and the actor id — never a
   person's traits or events, never a whole write key. `types: ["ingest"]` publishes only
   `events.tracked`; `types: [...]` without `"ingest"` only the changes.
 

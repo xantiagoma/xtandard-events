@@ -36,6 +36,7 @@ import {
   FieldInput,
   TimeZonePicker,
 } from "../components/fields.tsx";
+import { CohortPicker } from "../components/CohortPicker.tsx";
 import { FilterEditor } from "../components/FilterEditor.tsx";
 import { NoEventsYet } from "../components/Snippets.tsx";
 import { breakdownLabel, bucketLabel, eventLabel } from "../lib/format.ts";
@@ -215,6 +216,7 @@ export function InsightsView(): React.ReactElement {
                   ]}
                 />
               </Field>
+              <CohortPicker value={state.cohort} onChange={(cohort) => set({ cohort })} />
               <Field label="Date range">
                 <DateRangePicker
                   value={state.range}

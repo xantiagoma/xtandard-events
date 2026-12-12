@@ -188,14 +188,18 @@ const COLUMN_SQL: Record<string, string> = {
   city: "e.city",
 };
 
-const jsonCol = (ref: Extract<FieldRef, { type: "json" }>): SQL => sql.raw(`e.${ref.root}`);
+const jsonCol = (ref: Extract<FieldRef, { type: "json" }>, alias = "e"): SQL =>
+  sql.raw(`${alias}.${ref.root}`);
 
-/** The value a filter of `kind` reads (see `src/reports/fields.ts`). */
-export function fieldExpr(d: Dialect, ref: FieldRef, kind: string): SQL {
+/**
+ * The value a filter of `kind` reads (see `src/reports/fields.ts`). JSON paths read the column of
+ * `alias` (default `e`, the events table; `p` reads a persons row's `traits`).
+ */
+export function fieldExpr(d: Dialect, ref: FieldRef, kind: string, alias = "e"): SQL {
   if (ref.type === "column") return sql.raw(COLUMN_SQL[ref.column]!);
-  if (kind === "number") return d.jsonNumber(jsonCol(ref), ref.path);
-  if (kind === "boolean") return d.jsonBool(jsonCol(ref), ref.path);
-  return d.jsonText(jsonCol(ref), ref.path);
+  if (kind === "number") return d.jsonNumber(jsonCol(ref, alias), ref.path);
+  if (kind === "boolean") return d.jsonBool(jsonCol(ref, alias), ref.path);
+  return d.jsonText(jsonCol(ref, alias), ref.path);
 }
 
 /** A numeric `properties.` value (for `sum`). */
@@ -263,13 +267,16 @@ export function localExpr(expr: SQL, spans: readonly OffsetSpan[]): SQL {
 export const bucketKeyExpr = (expr: SQL, grid: BucketGrid, d?: Dialect): SQL =>
   bucketExpr(localExpr(expr, grid.spans), grid.interval, d);
 
-/** Render a compiled filter, or `TRUE` when there is none. */
-export function filterExpr(d: Dialect, filter: CompiledFilter | null): SQL {
+/**
+ * Render a compiled filter, or `TRUE` when there is none. JSON paths read `alias`'s columns
+ * (default `e`; see {@link fieldExpr}).
+ */
+export function filterExpr(d: Dialect, filter: CompiledFilter | null, alias = "e"): SQL {
   if (!filter) return sql`(1 = 1)`;
   const render = (w: CompiledWhere): SQL => {
     switch (w.type) {
       case "cond":
-        return condExpr(d, filter, w.cond);
+        return condExpr(d, filter, w.cond, alias);
       case "not":
         return sql`(NOT ${render(w.node)})`;
       case "and":
@@ -287,10 +294,10 @@ function param(d: Dialect, v: unknown): unknown {
   return typeof v === "boolean" ? d.bool(v) : v;
 }
 
-function condExpr(d: Dialect, filter: CompiledFilter, c: CompiledCond): SQL {
+function condExpr(d: Dialect, filter: CompiledFilter, c: CompiledCond, alias: string): SQL {
   const field = filter.fields[c.field];
   if (!field) throw new Error(`unknown compiled field ${c.field}`);
-  const x = fieldExpr(d, field.ref, field.kind);
+  const x = fieldExpr(d, field.ref, field.kind, alias);
   switch (c.op) {
     case "eq":
       return sql`(${x} = ${param(d, c.value)})`;

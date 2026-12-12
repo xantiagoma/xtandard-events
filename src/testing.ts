@@ -17,9 +17,13 @@ export {
   type MakeEventStore,
 } from "./testing/conformance.ts";
 export {
+  loadCohortFixtures,
   loadReportFixtures,
   reportFixtures,
+  reportFixtures2,
+  type CohortFixture,
   type FunnelFixture,
+  type PathsFixture,
   type RetentionFixture,
   type TrendsFixture,
 } from "./testing/fixtures.ts";

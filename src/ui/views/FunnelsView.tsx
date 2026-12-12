@@ -1,6 +1,7 @@
 /**
- * Funnels: 2–`maxFunnelSteps` ordered steps, a conversion window, people or accounts, a breakdown,
- * filters and the first-step date range (kept in the URL). The result draws as step columns with
+ * Funnels: 2–`maxFunnelSteps` steps (in order, or in any order with `capabilities.unorderedFunnels`),
+ * a conversion window, people or accounts, a breakdown, filters, a saved cohort and the first-step
+ * date range (kept in the URL). The result draws as step columns with
  * conversion and time to convert; a breakdown adds one bar per value and a per-value table.
  *
  * @module
@@ -27,6 +28,7 @@ import { FunnelChart } from "../charts/FunnelChart.tsx";
 import { Legend } from "../charts/common.tsx";
 import { seriesColor } from "../charts/scale.ts";
 import { DateRangePicker, EventPicker, Field, FieldInput } from "../components/fields.tsx";
+import { CohortPicker } from "../components/CohortPicker.tsx";
 import { FilterEditor } from "../components/FilterEditor.tsx";
 import { NoEventsYet } from "../components/Snippets.tsx";
 import { breakdownLabel, eventLabel, formatPercent, formatSeconds } from "../lib/format.ts";
@@ -142,6 +144,19 @@ export function FunnelsView(): React.ReactElement {
                   className="min-w-[120px]"
                 />
               </Field>
+              {capabilities.unorderedFunnels === true && (
+                <Field label="Step order">
+                  <Segmented<"ordered" | "unordered">
+                    value={state.order}
+                    onValueChange={(order) => set({ order })}
+                    size="sm"
+                    options={[
+                      { value: "ordered", label: "In order" },
+                      { value: "unordered", label: "Any order" },
+                    ]}
+                  />
+                </Field>
+              )}
               <Field label="Count">
                 <Segmented<"person" | "group">
                   value={state.unit}
@@ -174,6 +189,7 @@ export function FunnelsView(): React.ReactElement {
                   )}
                 </div>
               </Field>
+              <CohortPicker value={state.cohort} onChange={(cohort) => set({ cohort })} />
               <Field label="First step in">
                 <DateRangePicker
                   value={state.range}

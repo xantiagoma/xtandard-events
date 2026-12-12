@@ -49,11 +49,14 @@ import {
 import { personExportJson, toNdjson } from "../engine.ts";
 import { NotFoundError, UnknownProjectError, UnsupportedError } from "../errors.ts";
 import type { EventType, Group, Person, Project } from "../schema.ts";
+import type { Cohort } from "../cohorts.ts";
 import type {
+  CohortFilter,
   EventListQuery,
   EventStoreCapabilities,
   FunnelQuery,
   FunnelStep,
+  PathsQuery,
   RetentionQuery,
   TrendsQuery,
   Where,
@@ -68,8 +71,11 @@ import {
 import { experimentReport, type FunnelRunner } from "../bridges/flags.ts";
 import type { AnyEvents } from "./ingest.ts";
 import {
+  cohortPreviewBodySchema,
+  createCohortBodySchema,
   createKeyBodySchema,
   createProjectBodySchema,
+  updateCohortBodySchema,
   experimentBodySchema,
   reportBodySchema,
   updateProjectBodySchema,
@@ -142,7 +148,15 @@ export interface PanelConfig {
 }
 
 /** Route tags (OpenAPI grouping). */
-export type RouteTag = "panel" | "reports" | "events" | "persons" | "groups" | "projects" | "keys";
+export type RouteTag =
+  | "panel"
+  | "reports"
+  | "cohorts"
+  | "events"
+  | "persons"
+  | "groups"
+  | "projects"
+  | "keys";
 
 /** HTTP methods the router serves. */
 export type RouteMethod = KitRouteMethod;
@@ -293,7 +307,51 @@ const COLLECTION: Record<EventsAction, EventsResource> = {
   "keys:read": { type: "key" },
   "keys:write": { type: "key" },
   "viewer-token:create": { type: "viewer-token" },
+  "cohorts:write": { type: "cohort" },
 };
+
+/** Whether the caller may also perform `action` on this route's project (a second check). */
+async function can(c: Call, action: EventsAction): Promise<boolean> {
+  const resource: EventsResource = { type: "events", project: projectOf(c) };
+  if (c.scoped) return viewerAllows(c.scoped, action, resource);
+  if (!c.principal) return false;
+  return c.ctx.authorization.authorize({
+    principal: c.principal,
+    action,
+    resource,
+    request: c.request,
+  });
+}
+
+/** A saved cohort of the route's project, or 404. */
+async function requireCohort(c: Call): Promise<Cohort> {
+  const cohort = await c.ctx.events.cohorts.get(projectOf(c), c.params.id!);
+  if (!cohort) throw new NotFoundError(`Cohort ${JSON.stringify(c.params.id)} not found`);
+  return cohort;
+}
+
+/** `{ items, next, size }` of a cohort (a group-scoped viewer: its account's members only). */
+async function cohortPage(
+  c: Call,
+  cohort: string | CohortFilter,
+  options: { asOf?: number | string; cursor?: string; limit?: number },
+): Promise<{ items: string[]; next: string | null; size: number }> {
+  const { cohorts } = c.ctx.events;
+  const group = scopedGroup(c);
+  const scope = {
+    ...(options.asOf !== undefined ? { asOf: options.asOf } : {}),
+    ...(group !== null ? { groupId: group } : {}),
+  };
+  const [page, size] = await Promise.all([
+    cohorts.members(projectOf(c), cohort, {
+      ...scope,
+      ...(options.cursor !== undefined ? { cursor: options.cursor } : {}),
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+    }),
+    cohorts.count(projectOf(c), cohort, scope),
+  ]);
+  return { ...page, size };
+}
 
 /** What a viewer grant allows (ADR 0008): its actions, on its project only. */
 export function viewerAllows(
@@ -401,7 +459,7 @@ const PAGE_QUERY: RouteQueryParam[] = [
 // ─── Routes ─────────────────────────────────────────────────────────────────────────────────
 
 const report =
-  (kind: "trends" | "funnel" | "retention") =>
+  (kind: "trends" | "funnel" | "retention" | "paths") =>
   async (c: Call): Promise<Response> => {
     const body = await c.body(reportBodySchema);
     const { project: _ignored, ...rest } = body;
@@ -414,6 +472,7 @@ const report =
     const { query } = c.ctx.events;
     if (kind === "trends") return json(await query.trends(q as unknown as TrendsQuery));
     if (kind === "funnel") return json(await query.funnel(q as unknown as FunnelQuery));
+    if (kind === "paths") return json(await query.paths(q as unknown as PathsQuery));
     // A group-scoped cohort starts at the account's first activity (person `firstSeen` is global).
     const retention = (scopedGroup(c) !== null && q.startEvent === undefined
       ? { ...q, startEvent: "$any" }
@@ -668,6 +727,155 @@ const ROUTES: ApiRoute[] = [
     body: "RetentionQuery",
     response: { status: 200, schema: "RetentionResult", description: "Cohorts" },
     handle: report("retention"),
+  },
+  {
+    method: "POST",
+    path: "/api/projects/:project/paths",
+    operationId: "paths",
+    summary: "Paths: the top events after a start event, before an end event, or from the first",
+    tag: "reports",
+    action: "events:read",
+    resource: res("events"),
+    body: "PathsQuery",
+    response: { status: 200, schema: "PathsResult", description: "Nodes and links" },
+    handle: report("paths"),
+  },
+
+  // --- Cohorts (ADR 0016) ---------------------------------------------------------------------
+  {
+    method: "GET",
+    path: "/api/projects/:project/cohorts",
+    operationId: "listCohorts",
+    summary: "A project's saved cohorts, by name",
+    tag: "cohorts",
+    action: "events:read",
+    resource: res("cohort"),
+    response: { status: 200, schema: "CohortList", description: "Saved cohorts" },
+    async handle(c) {
+      await requireProject(c);
+      return json({ cohorts: await c.ctx.events.cohorts.list(projectOf(c)) });
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/projects/:project/cohorts",
+    operationId: "createCohort",
+    summary: "Save a cohort",
+    tag: "cohorts",
+    action: "cohorts:write",
+    resource: res("cohort"),
+    body: "CreateCohort",
+    response: { status: 201, schema: "Cohort", description: "The new cohort" },
+    async handle(c) {
+      const body = await c.body(createCohortBodySchema);
+      const input = { ...body, filter: body.filter as unknown as CohortFilter };
+      return json(
+        await c.ctx.events.cohorts.create(projectOf(c), input, { actor: actorOf(c) }),
+        201,
+      );
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/projects/:project/cohorts/preview",
+    operationId: "previewCohort",
+    summary:
+      "The size of an unsaved cohort filter, and its first page of members with `persons:read`",
+    tag: "cohorts",
+    action: "events:read",
+    resource: res("cohort"),
+    body: "CohortPreview",
+    response: { status: 200, schema: "CohortMembers", description: "Size (and members)" },
+    async handle(c) {
+      const body = await c.body(cohortPreviewBodySchema);
+      const filter = body.filter as unknown as CohortFilter;
+      if (!(await can(c, "persons:read"))) {
+        const group = scopedGroup(c);
+        const size = await c.ctx.events.cohorts.count(projectOf(c), filter, {
+          ...(body.asOf !== undefined ? { asOf: body.asOf } : {}),
+          ...(group !== null ? { groupId: group } : {}),
+        });
+        return json({ items: [], next: null, size });
+      }
+      return json(await cohortPage(c, filter, body));
+    },
+  },
+  {
+    method: "GET",
+    path: "/api/projects/:project/cohorts/:id",
+    operationId: "getCohort",
+    summary: "A saved cohort",
+    tag: "cohorts",
+    action: "events:read",
+    resource: res("cohort", "id"),
+    response: { status: 200, schema: "Cohort", description: "The cohort" },
+    handle: async (c) => json(await requireCohort(c)),
+  },
+  {
+    method: "PATCH",
+    path: "/api/projects/:project/cohorts/:id",
+    operationId: "updateCohort",
+    summary: "Rename a cohort or change its filter",
+    tag: "cohorts",
+    action: "cohorts:write",
+    resource: res("cohort", "id"),
+    body: "UpdateCohort",
+    response: { status: 200, schema: "Cohort", description: "The updated cohort" },
+    async handle(c) {
+      const body = await c.body(updateCohortBodySchema);
+      const { filter, ...rest } = body;
+      const patch = { ...rest, ...(filter ? { filter: filter as unknown as CohortFilter } : {}) };
+      return json(
+        await c.ctx.events.cohorts.update(projectOf(c), c.params.id!, patch, {
+          actor: actorOf(c),
+        }),
+      );
+    },
+  },
+  {
+    method: "DELETE",
+    path: "/api/projects/:project/cohorts/:id",
+    operationId: "deleteCohort",
+    summary: "Delete a saved cohort (reports naming it then answer 404)",
+    tag: "cohorts",
+    action: "cohorts:write",
+    resource: res("cohort", "id"),
+    response: { status: 204, description: "Deleted" },
+    async handle(c) {
+      await c.ctx.events.cohorts.delete(projectOf(c), c.params.id!, { actor: actorOf(c) });
+      return noContent();
+    },
+  },
+  {
+    method: "GET",
+    path: "/api/projects/:project/cohorts/:id/members",
+    operationId: "cohortMembers",
+    summary: "A cohort's member person ids (by id, keyset-paged) and its size",
+    tag: "cohorts",
+    action: "persons:read",
+    resource: res("cohort", "id"),
+    query: [
+      { name: "cursor", type: "string", description: "From the previous page's `next`." },
+      { name: "limit", type: "integer", description: "Default 100, max 1000." },
+      { name: "asOf", type: "string", description: "ISO-8601 or epoch ms. Default now." },
+    ],
+    response: { status: 200, schema: "CohortMembers", description: "Members and size" },
+    async handle(c) {
+      if (!(await can(c, "events:read"))) {
+        return error(403, "Forbidden", { action: "events:read" });
+      }
+      await requireCohort(c);
+      const limit = intParam(c.query.get("limit"), { name: "limit" });
+      const asOf = timeOf(c, "asOf");
+      const cursor = queryOf(c, "cursor");
+      return json(
+        await cohortPage(c, c.params.id!, {
+          ...(asOf !== undefined ? { asOf } : {}),
+          ...(cursor !== undefined ? { cursor } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        }),
+      );
+    },
   },
   {
     method: "POST",

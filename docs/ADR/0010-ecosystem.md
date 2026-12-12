@@ -16,7 +16,8 @@ Event names emitted to the audit / webhooks bridges: `events.person_deleted`, `e
 `events.person_exported`, `events.project_created`, `events.key_created`, `events.key_revoked`,
 `events.tracked`. Implemented in 0.1 with three more, so every engine change is covered:
 `events.person_merge_refused`, `events.project_updated`, `events.project_deleted` (the webhooks
-bridge publishes with `webhooks.publish(application, …)`; see [ECOSYSTEM](../ECOSYSTEM.md)).
+bridge publishes with `webhooks.publish(application, …)`; see [ECOSYSTEM](../ECOSYSTEM.md)). Saved
+cohorts (ADR 0016) add `events.cohort_created`, `events.cohort_updated`, `events.cohort_deleted`.
 
 ## Amendment (0.4): the 0.2-documented bridges ship, and two extensions
 

@@ -49,15 +49,22 @@ interface EventStore {
   withProjectLock?(project, fn: (view: EventStore) => Promise<T>): Promise<T>; // when identityLocks
   reconcilePersons?(project, { graceMs }?): Promise<{ emptyPersons; danglingIdentities; unresolvedEvents }>;
   rebuildRollups?(project): Promise<{ rows; fixed }>;
+  // optional, ADR 0016 (when capabilities.paths / cohorts)
+  paths?(query): Promise<PathsResult>;
+  cohortMembers?(project, filter, { asOf?, cursor?, limit?, groupId? }): Promise<Page<string>>;
+  cohortCount?(project, filter, { asOf?, groupId? }): Promise<number>;
 }
 ```
 
 `capabilities` says what a store can do (`rollups`, `trends`, `funnels`, `retention`, `timelines`,
 `exactUniques`, `sql`, `maxFunnelSteps`, `maxRangeDays`, and from 0.2 `parquet`, `identity`,
-`timeZones`, `sampled`, then `identityLocks`, `transactions` (ADR 0015)); the engine, the API and the UI
+`timeZones`, `sampled`, then `identityLocks`, `transactions` (ADR 0015), then `unorderedFunnels`,
+`cohorts`, `paths` (ADR 0016)); the engine, the API and the UI
 adapt to it. Every bundled store reports the 0.1 defaults (`DEFAULT_CAPABILITIES`): 6 funnel steps, 366-day
-ranges, plus `timeZones: true` (the default stays `false`, so a third-party store that spreads
-`DEFAULT_CAPABILITIES` must opt in). Pass `capabilities: { … }` to any factory to lower a limit or
+ranges, plus `timeZones: true` and the three ADR 0016 flags — except Tinybird (no `cohorts`) and
+Analytics Engine (none) — (the defaults stay `false`, so a third-party store that spreads
+`DEFAULT_CAPABILITIES` must opt in). The companion wrapper (`createCompanionEventStore`) passes
+`paths` through when the backend implements it and always reports `cohorts: false`. Pass `capabilities: { … }` to any factory to lower a limit or
 turn rollups off.
 
 ### Several writers (ADR 0015)
@@ -106,6 +113,14 @@ text in PLAN.md "Report semantics" and ADR 0005):
 - **Retention.** Cohorts by `firstSeen` (default) or the first `startEvent` over all history;
   cell k counts members with a return event at or after their entry inside period k of the cohort
   (k = 0 is the cohort period). Every cohort period of the range is listed.
+- **Unordered funnels, cohorts, paths** (ADR 0016, [Reports](./REPORTS.md#saved-cohorts)).
+  `order: "unordered"`: any step anchors, a step completes at its first event in
+  `[ta, ta + window]`, step k counts units that completed ≥ k + 1 steps. A `cohort` filter
+  reaches a store already resolved to a `CohortFilter` and becomes one predicate over persons,
+  evaluated as of the report's `to`; events count when their person is a member. Paths number
+  each unit's windowed sequence after (or before) its anchor, collapse repeats, aggregate nodes and
+  links, then relabel all but the top `limit` events per step as `"$other"` (in TypeScript,
+  shared by every store).
 - **Rollup fast path.** `daily_rollups` (written in the insert transaction, decremented by
   `deletePerson`) answer trends when every series is a plain `total` without `where`, there is no
   breakdown, the time zone is UTC and `from` / `to` are UTC midnights. `fromRollups: true` says so.
@@ -630,6 +645,15 @@ db.xtandard_events_daily_rollups.find({ project: "default", count: { $gt: 0 } })
   `firstSeen`, or the first `startEvent`), grouped per person and counted in a `$facet`.
 - Breakdown values print numbers exactly as `JSON.stringify` does (`$toString` uses exponents
   sooner; the store rewrites them).
+- Unordered funnels: one `$setWindowFields` with a `[0, "unbounded"]` range window per step, the
+  completed times sorted with `$sortArray`, `$top` for each unit's deepest anchor.
+- Cohorts (ADR 0016): a pipeline can't hold a correlated subquery, so the member ids are computed
+  first — each `did` / `didNot` an aggregation over events joined to `identities`, each `traits` a
+  `find` on `persons`, `and` / `or` as set algebra in TypeScript — then reports filter distinct
+  ids with `$in`.
+- Paths: `$setWindowFields` finds each unit's anchor (`$min` of `{ t, id }`), numbers the
+  sequence with `$documentNumber` and reads neighbours with `$shift`, sorted by an embedded
+  `{ t, id }` document (one sort key); nodes and links come out of one `$facet`.
 
 ### MongoDB limits
 
@@ -638,6 +662,9 @@ db.xtandard_events_daily_rollups.find({ project: "default", count: { $gt: 0 } })
   report runs well under a second on `mongo:7` (funnel ~0.6 s, trends ~0.7 s, retention ~0.5 s).
 - Collations: the store relies on the default binary (simple) collation; don't give its
   collections a case-insensitive default collation.
+- A cohort filter's member list travels inside the report command, so it is bounded by MongoDB's
+  16 MB command size: roughly 400 000 members per cohort-filtered report. Bigger cohorts belong
+  on a SQL store.
 
 ## Companion identity
 
@@ -689,8 +716,10 @@ await store.migrate(); // checks the data source exists (Classic workspaces: cre
   workspaces `migrate()` creates it through the Data Sources API.
 - **No driver.** `fetch` only (pass `fetch` to inject one). `store.client` is the HTTP client:
   `sql(statement)` (the Query API), `append`, `deleteWhere`.
-- **Capabilities.** trends, funnels, retention, timelines, `exactUniques`, time zones; no rollups
-  (Tinybird scans are the fast path), no Parquet. Full conformance on `tinybirdco/tinybird-local`.
+- **Capabilities.** trends, funnels (ordered and unordered), retention, paths, timelines,
+  `exactUniques`, time zones; no rollups (Tinybird scans are the fast path), no Parquet, no
+  cohort filters (membership reads person traits and events together, and they live in two
+  stores). Full conformance on `tinybirdco/tinybird-local`.
 - **Writes.** The Events API, NDJSON in 8 MB chunks, with `wait=true` (default): the call returns
   once rows are readable, which dedupe and read-your-writes need. Quarantined rows are an error
   (look at `<datasource>_quarantine`).
@@ -700,7 +729,8 @@ await store.migrate(); // checks the data source exists (Classic workspaces: cre
   one ingest worker, or keep that risk (reports count the duplicate).
 - **Deletes.** GDPR erase and `deleteProject` run the Data Source delete API (a job, polled until
   done) with `project = … AND has([…ids], distinct_id)`.
-- **Reads.** Reports are the ClickHouse store's SQL (`chTrends` / `chFunnel` / `chRetention`), with
+- **Reads.** Reports are the ClickHouse store's SQL (`chTrends` / `chFunnel` / `chRetention` /
+  `chPaths`), with
   values inlined as escaped literals (the Query API has no bound parameters) and the identity map
   as `arrayJoin(CAST([…], 'Array(Tuple(String, Nullable(String)))'))`. Query size grows about 40
   bytes per alias (≈ 400 KB at the 10 000-id default, under `tinybird-local`'s 768 KB
@@ -750,6 +780,7 @@ is honest about it (`capabilities`):
 | `trends`                | ✓       | totals and sums weight each row by `_sample_interval`                                 |
 | `timelines`, `events()` | ✓       | rows newest first; at volume, sampled-out rows are missing                            |
 | `funnels`, `retention`  | —       | sampling drops a person's steps and returns: the numbers would be wrong, not rough    |
+| ADR 0016 flags          | —       | unordered funnels, paths and cohorts need whole sequences / persons: off              |
 | `exactUniques`          | `false` | uniques count the units of the rows that survived sampling                            |
 | `sampled`               | `true`  | the UI marks numbers as estimates                                                     |
 | `dedupe`                | `false` | append-only: duplicates within one batch are dropped, a retried batch is not          |

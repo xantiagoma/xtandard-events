@@ -1,6 +1,6 @@
 /**
  * `@xtandard/events/react` — data hooks for hosts that draw their own charts: trends, funnels,
- * retention, timelines, a person, the event names. Plain React (a peer), no other dependencies (no
+ * retention, paths, saved cohorts, timelines, a person, the event names. Plain React (a peer), no other dependencies (no
  * TanStack Query).
  *
  * ```tsx
@@ -38,11 +38,14 @@ import type {
   FunnelQuery,
   FunnelResult,
   Page,
+  PathsQuery,
+  PathsResult,
   RetentionQuery,
   RetentionResult,
   TrendsQuery,
   TrendsResult,
 } from "../store/contract.ts";
+import type { Cohort } from "../cohorts.ts";
 
 /* ─── Client ────────────────────────────────────────────────────────────────── */
 
@@ -395,6 +398,70 @@ export function useRetention(
   );
 }
 
+/** A paths query for a hook. */
+export type PathsInput = Omit<PathsQuery, "project"> & { project?: string };
+
+/**
+ * Paths / flows (`POST paths`, ADR 0016): `nodes` per step (top `limit` events, the rest
+ * `$other`), `links` between consecutive steps with counts and average seconds, drop-off.
+ */
+export function usePaths(
+  query: PathsInput,
+  options?: HookOptions<PathsResult>,
+): ResourceState<PathsResult> {
+  const { client } = useEventsContext();
+  const [project, body] = splitProject(query, options?.project ?? client.project);
+  return useResource(
+    stableKey(["paths", project, body]),
+    (c, signal) => c.request<PathsResult>(project, "paths", { body, signal }),
+    options,
+  );
+}
+
+/** The project's saved cohorts, by name (`GET cohorts`): for a cohort picker. */
+export function useCohorts(options?: HookOptions<Cohort[]>): ResourceState<Cohort[]> {
+  const { client } = useEventsContext();
+  const project = options?.project ?? client.project;
+  return useResource(
+    stableKey(["cohorts", project]),
+    async (c, signal) =>
+      (await c.request<{ cohorts: Cohort[] }>(project, "cohorts", { signal })).cohorts,
+    options,
+  );
+}
+
+/** One page of a cohort's members (person ids) and its size. */
+export interface CohortMembersPage extends Page<string> {
+  size: number;
+}
+
+/**
+ * A saved cohort's members and size (`GET cohorts/:id/members`; needs `persons:read`). Pass the
+ * previous page's `next` as `cursor` for the next page.
+ */
+export function useCohortMembers(
+  id: string | null | undefined,
+  page: { cursor?: string; limit?: number } = {},
+  options?: HookOptions<CohortMembersPage>,
+): ResourceState<CohortMembersPage> {
+  const { client } = useEventsContext();
+  const project = options?.project ?? client.project;
+  const q = new URLSearchParams();
+  if (page.cursor) q.set("cursor", page.cursor);
+  if (page.limit !== undefined) q.set("limit", String(page.limit));
+  const qs = q.size ? `?${q}` : "";
+  return useResource(
+    stableKey(["cohort-members", project, id ?? null, qs]),
+    (c, signal) =>
+      c.request<CohortMembersPage>(
+        project,
+        `cohorts/${encodeURIComponent(id ?? "")}/members${qs}`,
+        { signal },
+      ),
+    { ...options, enabled: (options?.enabled ?? true) && !!id },
+  );
+}
+
 /** Whose timeline {@link useTimeline} reads: a person, an account, or one distinct id. */
 export type TimelineTarget = { personId: string } | { groupId: string } | { distinctId: string };
 
@@ -516,10 +583,12 @@ export function useEventNames(
 }
 
 export type {
+  Cohort,
   EventNameStat,
   FunnelResult,
   Group,
   Page,
+  PathsResult,
   Person,
   RetentionResult,
   StoredEvent,

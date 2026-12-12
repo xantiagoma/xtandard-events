@@ -28,6 +28,8 @@ import { AccountsView } from "./views/AccountsView.tsx";
 import { AccountView } from "./views/AccountView.tsx";
 import { LiveView } from "./views/LiveView.tsx";
 import { ExperimentsView } from "./views/ExperimentsView.tsx";
+import { PathsView } from "./views/PathsView.tsx";
+import { CohortsView } from "./views/CohortsView.tsx";
 import { ProjectsView } from "./views/ProjectsView.tsx";
 import symbol from "./brand/symbol.svg?raw";
 import symbolLight from "./brand/symbol-light.svg?raw";
@@ -41,7 +43,7 @@ interface NavTab {
   /** Shown in the viewer (widget) chrome. */
   viewer: boolean;
   /** The store capability the view needs. */
-  capability?: "trends" | "funnels" | "retention" | "timelines";
+  capability?: "trends" | "funnels" | "retention" | "timelines" | "paths" | "cohorts";
 }
 
 // Insights is the index. People / accounts detail pages live under their list paths.
@@ -69,6 +71,22 @@ const NAV_TABS: NavTab[] = [
     requires: "events:read",
     viewer: true,
     capability: "retention",
+  },
+  {
+    path: "/paths",
+    label: "Paths",
+    match: (l) => l.startsWith("/paths"),
+    requires: "events:read",
+    viewer: true,
+    capability: "paths",
+  },
+  {
+    path: "/cohorts",
+    label: "Cohorts",
+    match: (l) => l.startsWith("/cohorts"),
+    requires: "events:read",
+    viewer: false,
+    capability: "cohorts",
   },
   {
     path: "/experiments",
@@ -241,6 +259,16 @@ function AppShell({
       <Route path="/retention">
         <RetentionView />
       </Route>
+      {capabilities.paths === true && (
+        <Route path="/paths">
+          <PathsView />
+        </Route>
+      )}
+      {!portal && capabilities.cohorts === true && (
+        <Route path="/cohorts">
+          <CohortsView />
+        </Route>
+      )}
       <Route path="/experiments">
         <ExperimentsView />
       </Route>

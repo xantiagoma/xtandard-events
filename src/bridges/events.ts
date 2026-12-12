@@ -19,7 +19,10 @@ export type EventsEventName =
   | "project_updated"
   | "project_deleted"
   | "key_created"
-  | "key_revoked";
+  | "key_revoked"
+  | "cohort_created"
+  | "cohort_updated"
+  | "cohort_deleted";
 
 /** `after` hook type → bridged event name. `ingest` becomes one `tracked` per stored event. */
 export const EVENT_NAMES: Readonly<Record<AfterEventType, EventsEventName>> = {
@@ -33,6 +36,9 @@ export const EVENT_NAMES: Readonly<Record<AfterEventType, EventsEventName>> = {
   "project.delete": "project_deleted",
   "key.create": "key_created",
   "key.revoke": "key_revoked",
+  "cohort.create": "cohort_created",
+  "cohort.update": "cohort_updated",
+  "cohort.delete": "cohort_deleted",
 };
 
 /** A JSON-safe copy (drops `undefined` fields). */

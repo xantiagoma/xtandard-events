@@ -65,6 +65,50 @@ test("funnels: steps produce conversion bars and a step table", async ({ page })
   await expect(page.getByRole("table", { name: "Funnel results" })).toBeVisible();
 });
 
+test("funnels: any-order steps and a saved-cohort picker (ADR 0016)", async ({ page }) => {
+  await page.goto("/funnels");
+  await pick(page, "Step 1 event", "Signed Up");
+  await pick(page, "Step 2 event", "Project Created");
+  await page.getByRole("button", { name: "Any order", exact: true }).click();
+  await expect(page).toHaveURL(/unordered/);
+  await expect(page.getByTestId("funnel-step-1")).toContainText("100%");
+  await expect(page.getByRole("combobox", { name: "Cohort" })).toBeVisible();
+});
+
+test("paths: a Sankey after an event, with a transitions table", async ({ page }) => {
+  await page.goto("/paths");
+  await expect(page.getByRole("heading", { name: "Paths" })).toBeVisible();
+  await pick(page, "Anchor event", "Signed Up");
+  await expect(page.getByRole("img", { name: /Paths after Signed Up/ })).toBeVisible();
+  await expect(page.getByTestId("sankey-node").first()).toBeVisible();
+  await expect(page.getByRole("table", { name: "Path transitions" })).toBeVisible();
+  await page.getByRole("button", { name: "Before", exact: true }).click();
+  await expect(page.getByRole("img", { name: /Paths before Signed Up/ })).toBeVisible();
+});
+
+test("cohorts: build, size, save, members, pick in a report, delete", async ({ page }) => {
+  await page.goto("/cohorts");
+  await expect(page.getByRole("heading", { name: "Cohorts" })).toBeVisible();
+  await page.getByRole("button", { name: "New cohort" }).click();
+  await page.getByLabel("Name").fill("E2E buyers");
+  await pick(page, "Condition 1 event", "Order Completed");
+  await pick(page, "Condition 1 time window", "ever");
+  await expect(page.getByTestId("cohort-size")).toContainText(/\d+ (people|person) today/);
+  await page.getByRole("button", { name: "Save cohort" }).click();
+  await expect(page.getByRole("list", { name: "Saved cohorts" })).toContainText("E2E buyers");
+  await expect(page.getByRole("list", { name: "Cohort members" })).toBeVisible();
+
+  await page.goto("/");
+  await pick(page, "Cohort", "E2E buyers");
+  await expect(page).toHaveURL(/coh_/);
+
+  await page.goto("/cohorts");
+  await page.getByRole("button", { name: /E2E buyers/ }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Delete cohort" }).click();
+  await expect(page.getByRole("list", { name: "Saved cohorts" })).toHaveCount(0);
+});
+
 test("retention: the cohort heatmap renders with an average row", async ({ page }) => {
   await page.goto("/retention");
   const table = page.getByRole("table", { name: "Retention by cohort" });
