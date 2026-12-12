@@ -30,6 +30,9 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
   every request, so dedupe and identity reads see the last insert on ClickHouse Cloud and behind
   load balancers (default `"eventual"`: nothing extra, right for one server). STORE.md no longer
   claims Cloud works as is and gives the `insert_quorum` settings for self-managed replicas.
+- **store/duckdb:** Parquet `credentials.type` / `urlStyle` are validated before any SQL is
+  built, and a DuckDB error from the temporary secret statement has every credential value
+  redacted (it used to echo the S3 secret).
 
 ## v0.4.0
 
