@@ -32,7 +32,7 @@ import {
   type NormalizedSeries,
   type NormalizedTrends,
 } from "../../reports/validate.ts";
-import { EVENT_NAME_WINDOW_MS, PROPERTY_KEY_SAMPLE } from "../shared.ts";
+import { compareEventNames, EVENT_NAME_WINDOW_MS, PROPERTY_KEY_SAMPLE } from "../shared.ts";
 import {
   NONE_VALUE,
   OTHER_VALUE,
@@ -654,10 +654,13 @@ export function retentionSql(src: ChReportSource, q: NormalizedRetention, p: ChB
     entry = `SELECT u, t FROM (SELECT ${person} AS u, min(e.timestamp) AS t FROM ${src.events} AS e ${join} WHERE e.project = ${proj} AND ${NOT_BOT} AND ${matchExpr(q.startEvent, p)} AND ${filterExpr(q.where, p)} GROUP BY u) WHERE t >= ${p.int(q.from)} AND t < ${p.int(q.to)}`;
   }
   const ret = `SELECT ${person} AS u, e.timestamp AS t, ${bucketKeyExpr("e.timestamp", grid)} AS rk FROM ${src.events} AS e ${identityJoin(src, q.project, p)} WHERE e.project = ${proj} AND ${NOT_BOT} AND ${matchExpr(q.returnEvent, p)} AND ${filterExpr(q.where, p)} AND e.timestamp >= ${p.int(grid.starts[0]!)} AND e.timestamp < ${p.int(grid.end)}`;
+  // The UNION sits in a subquery: Tinybird's Query API resolves a CTE named in a later UNION
+  // branch as a data source otherwise.
   return `WITH c AS (SELECT u, t, ${bucketKeyExpr("t", grid)} AS cs FROM (${entry})), rt AS (${ret})
+SELECT cs, k, n FROM (
 SELECT cs, toInt64(-1) AS k, count() AS n FROM c GROUP BY cs
 UNION ALL
-SELECT c.cs AS cs, toInt64(intDiv(rt.rk - c.cs, ${P})) AS k, uniqExact(c.u) AS n FROM c INNER JOIN rt ON rt.u = c.u WHERE rt.t >= c.t AND rt.rk < c.cs + ${q.periods * P} GROUP BY cs, k`;
+SELECT c.cs AS cs, toInt64(intDiv(rt.rk - c.cs, ${P})) AS k, uniqExact(c.u) AS n FROM c INNER JOIN rt ON rt.u = c.u WHERE rt.t >= c.t AND rt.rk < c.cs + ${q.periods * P} GROUP BY cs, k)`;
 }
 
 /** Retention (see `reference.ts`); every cohort bucket of the range is listed. */
@@ -803,12 +806,14 @@ export async function chScanEventNames(
     `SELECT e.event AS event, e.type AS type, count() AS n, max(e.timestamp) AS last_seen FROM ${src.events} AS e WHERE e.project = ${q.str(project)}${only} AND e.timestamp >= ${q.int(num(latest.mx) - EVENT_NAME_WINDOW_MS)} AND ${NOT_BOT} GROUP BY e.event, e.type`,
     q.params,
   );
-  return rows.map((r) => ({
-    event: String(r.event),
-    type: r.type as EventType,
-    count: num(r.n),
-    lastSeen: num(r.last_seen),
-  }));
+  return rows
+    .map((r) => ({
+      event: String(r.event),
+      type: r.type as EventType,
+      count: num(r.n),
+      lastSeen: num(r.last_seen),
+    }))
+    .sort(compareEventNames);
 }
 
 /** `propertyKeys()`: top-level `properties` keys of the latest 1000 non-bot events, sorted. */
