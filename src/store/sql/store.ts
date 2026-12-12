@@ -46,9 +46,14 @@ import {
 import {
   breakdownExpr,
   bucketExpr,
+  castText,
+  excluded,
   filterExpr,
+  idiv,
   matchExpr,
+  materialized,
   numberExpr,
+  onConflict,
   PERSON_EXPR,
   type Dialect,
 } from "./dialect.ts";
@@ -65,6 +70,8 @@ export interface SqlEventStoreOptions {
   generateId?: () => string;
   /** Clock for identity `created_at`. Default `Date.now`. */
   now?: () => number;
+  /** The statements `migrate()` runs. Default: `ddl(dialect.engine, tables)`. */
+  ddl?: readonly string[];
 }
 
 type Row = Record<string, unknown>;
@@ -82,7 +89,7 @@ const truthy = (v: unknown): boolean => v === true || v === 1 || v === "1" || v 
 const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 const EVENT_COLUMNS = sql.raw(
-  'e.id, e.project, e.message_id, e."type", e.event, e.distinct_id, e.user_id, e.anonymous_id, e.group_id, e."timestamp", e.received_at, e.sent_at, e.properties, e.traits, e.context, e.ip, e.country, e.region, e.city, e.bot',
+  "e.id, e.project, e.message_id, e.type, e.event, e.distinct_id, e.user_id, e.anonymous_id, e.group_id, e.timestamp, e.received_at, e.sent_at, e.properties, e.traits, e.context, e.ip, e.country, e.region, e.city, e.bot",
 );
 
 const toEvent = (r: Row): StoredEvent => ({
@@ -131,7 +138,8 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
     members: sql.raw(tables.groupMembers),
     rollups: sql.raw(tables.dailyRollups),
   };
-  const chunkRows = d.engine === "pg" ? 500 : 40;
+  const chunkRows = d.engine === "sqlite" ? 40 : 500;
+  const mat = materialized(d);
   const notBot = d.notBot("e");
   const identityJoin = sql`LEFT JOIN ${T.identities} i ON i.project = e.project AND i.distinct_id = e.distinct_id`;
 
@@ -217,7 +225,7 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
             : PERSON_EXPR;
     const bv =
       withBreakdown && q.breakdown ? sql`, ${breakdownExpr(d, q.breakdown.field)} AS bv` : sql``;
-    return sql`SELECT ${bucketExpr(sql`e."timestamp"`, q.interval)} AS b${bv}, ${value} AS v FROM ${T.events} e ${needPerson ? identityJoin : sql``} WHERE e.project = ${q.project} AND ${notBot} AND e."timestamp" >= ${q.from} AND e."timestamp" < ${q.to} AND ${matchExpr(s.event)} AND ${filterExpr(d, s.where)}`;
+    return sql`SELECT ${bucketExpr(sql`e.timestamp`, q.interval, d)} AS b${bv}, ${value} AS v FROM ${T.events} e ${needPerson ? identityJoin : sql``} WHERE e.project = ${q.project} AND ${notBot} AND e.timestamp >= ${q.from} AND e.timestamp < ${q.to} AND ${matchExpr(s.event)} AND ${filterExpr(d, s.where)}`;
   }
 
   const aggOf = (s: NormalizedSeries): SQL =>
@@ -347,14 +355,14 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
   ): SQL {
     const u = unit === "group" ? sql`e.group_id` : PERSON_EXPR;
     const unitCond = unit === "group" ? sql` AND e.group_id IS NOT NULL` : sql``;
-    return sql`SELECT ${u} AS u, e."timestamp" AS t${extra} FROM ${T.events} e ${unit === "person" ? identityJoin : sql``} WHERE e.project = ${project} AND ${notBot} AND ${matchExpr(event)} AND ${filterExpr(d, where)} AND ${range}${unitCond}`;
+    return sql`SELECT ${u} AS u, e.timestamp AS t${extra} FROM ${T.events} e ${unit === "person" ? identityJoin : sql``} WHERE e.project = ${project} AND ${notBot} AND ${matchExpr(event)} AND ${filterExpr(d, where)} AND ${range}${unitCond}`;
   }
 
   const store: EventStore = {
     capabilities,
 
     async migrate() {
-      for (const stmt of ddl(d.engine, tables)) await exec.all(sql.raw(stmt));
+      for (const stmt of options.ddl ?? ddl(d.engine, tables)) await exec.all(sql.raw(stmt));
     },
 
     async insertEvents(events) {
@@ -383,9 +391,25 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
             ),
             sql`, `,
           );
-          const rows = await ex.all(
-            sql`INSERT INTO ${T.events} (id, project, message_id, "type", event, distinct_id, user_id, anonymous_id, group_id, "timestamp", received_at, sent_at, properties, traits, context, ip, country, region, city, bot) VALUES ${values} ON CONFLICT (project, message_id) DO NOTHING RETURNING project, message_id`,
-          );
+          const insert = sql`INSERT INTO ${T.events} (id, project, message_id, type, event, distinct_id, user_id, anonymous_id, group_id, timestamp, received_at, sent_at, properties, traits, context, ip, country, region, city, bot) VALUES ${values} ${onConflict(d, "project, message_id", null)}`;
+          let rows: Row[];
+          if (d.returning !== false) {
+            rows = await ex.all(sql`${insert} RETURNING project, message_id`);
+          } else {
+            // No RETURNING: an event row is ours when it carries our id (ids are unique ULIDs).
+            await ex.all(insert);
+            const keys = sql.join(
+              chunk.map((e) => sql`(${e.project}, ${e.id})`),
+              sql`, `,
+            );
+            const found = await ex.all(
+              sql`SELECT project, message_id, id FROM ${T.events} WHERE (project, id) IN (${keys})`,
+            );
+            const ours = new Set(chunk.map((e) => `${e.project}\u0000${e.id}\u0000${e.messageId}`));
+            rows = found.filter((r) =>
+              ours.has(`${String(r.project)}\u0000${String(r.id)}\u0000${String(r.message_id)}`),
+            );
+          }
           for (const r of rows) keys.add(`${String(r.project)}\u0000${String(r.message_id)}`);
         }
         if (capabilities.rollups) {
@@ -411,7 +435,7 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
               sql`, `,
             );
             await ex.all(
-              sql`INSERT INTO ${T.rollups} (project, day, event, count) VALUES ${values} ON CONFLICT (project, day, event) DO UPDATE SET count = ${T.rollups}.count + excluded.count`,
+              sql`INSERT INTO ${T.rollups} (project, day, event, count) VALUES ${values} ${onConflict(d, "project, day, event", sql`count = ${T.rollups}.count + ${excluded(d, "count")}`)}`,
             );
           }
         }
@@ -445,10 +469,16 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
         const [existing] = await ex.all(select);
         if (existing) return { personId: String(existing.person_id), created: false };
         const id = newId();
-        const ins = await ex.all(
-          sql`INSERT INTO ${T.identities} (project, distinct_id, person_id, created_at) VALUES (${project}, ${distinctId}, ${id}, ${now()}) ON CONFLICT (project, distinct_id) DO NOTHING RETURNING person_id`,
-        );
-        if (ins.length === 0) {
+        const insert = sql`INSERT INTO ${T.identities} (project, distinct_id, person_id, created_at) VALUES (${project}, ${distinctId}, ${id}, ${now()}) ${onConflict(d, "project, distinct_id", null)}`;
+        let created: boolean;
+        if (d.returning !== false) {
+          created = (await ex.all(sql`${insert} RETURNING person_id`)).length > 0;
+        } else {
+          await ex.all(insert);
+          const [row] = await ex.all(select);
+          created = row !== undefined && String(row.person_id) === id;
+        }
+        if (!created) {
           const [row] = await ex.all(select);
           return { personId: String(row!.person_id), created: false };
         }
@@ -465,7 +495,7 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
           sql`SELECT person_id FROM ${T.identities} WHERE project = ${project} AND distinct_id = ${distinctId}`,
         );
         await ex.all(
-          sql`INSERT INTO ${T.identities} (project, distinct_id, person_id, created_at) VALUES (${project}, ${distinctId}, ${personId}, ${now()}) ON CONFLICT (project, distinct_id) DO UPDATE SET person_id = excluded.person_id`,
+          sql`INSERT INTO ${T.identities} (project, distinct_id, person_id, created_at) VALUES (${project}, ${distinctId}, ${personId}, ${now()}) ${onConflict(d, "project, distinct_id", sql`person_id = ${excluded(d, "person_id")}`)}`,
         );
         // Re-pointing the last id of another person leaves it empty: delete it (and memberships).
         const previous = row ? String(row.person_id) : null;
@@ -488,7 +518,7 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
           sql`UPDATE ${T.identities} SET person_id = ${into} WHERE project = ${project} AND person_id = ${from}`,
         );
         await ex.all(
-          sql`INSERT INTO ${T.members} (project, group_id, person_id, first_seen, last_seen) SELECT project, group_id, CAST(${into} AS text), first_seen, last_seen FROM ${T.members} WHERE project = ${project} AND person_id = ${from} ON CONFLICT (project, group_id, person_id) DO UPDATE SET first_seen = ${d.least(sql`${T.members}.first_seen`, sql`excluded.first_seen`)}, last_seen = ${d.greatest(sql`${T.members}.last_seen`, sql`excluded.last_seen`)}`,
+          sql`INSERT INTO ${T.members} (project, group_id, person_id, first_seen, last_seen) SELECT src.project, src.group_id, ${castText(d, sql`${into}`)}, src.first_seen, src.last_seen FROM ${T.members} src WHERE src.project = ${project} AND src.person_id = ${from} ${onConflict(d, "project, group_id, person_id", sql`first_seen = ${d.least(sql`${T.members}.first_seen`, excluded(d, "first_seen"))}, last_seen = ${d.greatest(sql`${T.members}.last_seen`, excluded(d, "last_seen"))}`)}`,
         );
         await ex.all(
           sql`DELETE FROM ${T.members} WHERE project = ${project} AND person_id = ${from}`,
@@ -592,10 +622,10 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
     async addGroupMember(project, groupId, personId, seenAt) {
       await exec.tx(async (ex) => {
         await ex.all(
-          sql`INSERT INTO ${T.groups} (project, id, traits, first_seen, last_seen) VALUES (${project}, ${groupId}, ${d.json({})}, ${seenAt}, ${seenAt}) ON CONFLICT (project, id) DO NOTHING`,
+          sql`INSERT INTO ${T.groups} (project, id, traits, first_seen, last_seen) VALUES (${project}, ${groupId}, ${d.json({})}, ${seenAt}, ${seenAt}) ${onConflict(d, "project, id", null)}`,
         );
         await ex.all(
-          sql`INSERT INTO ${T.members} (project, group_id, person_id, first_seen, last_seen) VALUES (${project}, ${groupId}, ${personId}, ${seenAt}, ${seenAt}) ON CONFLICT (project, group_id, person_id) DO UPDATE SET first_seen = ${d.least(sql`${T.members}.first_seen`, sql`excluded.first_seen`)}, last_seen = ${d.greatest(sql`${T.members}.last_seen`, sql`excluded.last_seen`)}`,
+          sql`INSERT INTO ${T.members} (project, group_id, person_id, first_seen, last_seen) VALUES (${project}, ${groupId}, ${personId}, ${seenAt}, ${seenAt}) ${onConflict(d, "project, group_id, person_id", sql`first_seen = ${d.least(sql`${T.members}.first_seen`, excluded(d, "first_seen"))}, last_seen = ${d.greatest(sql`${T.members}.last_seen`, excluded(d, "last_seen"))}`)}`,
         );
       });
     },
@@ -642,9 +672,9 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
       if (q.events !== null)
         conds.push(q.events.length ? sql`e.event IN (${list(q.events)})` : sql`(1 = 0)`);
       if (q.types !== null)
-        conds.push(q.types.length ? sql`e."type" IN (${list(q.types)})` : sql`(1 = 0)`);
-      if (q.from !== null) conds.push(sql`e."timestamp" >= ${q.from}`);
-      if (q.to !== null) conds.push(sql`e."timestamp" < ${q.to}`);
+        conds.push(q.types.length ? sql`e.type IN (${list(q.types)})` : sql`(1 = 0)`);
+      if (q.from !== null) conds.push(sql`e.timestamp >= ${q.from}`);
+      if (q.to !== null) conds.push(sql`e.timestamp < ${q.to}`);
       if (q.where) conds.push(filterExpr(d, q.where));
       const base = sql`FROM ${T.events} e WHERE ${sql.join(conds, sql` AND `)}`;
       if (q.after !== null) {
@@ -666,10 +696,10 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
         return { items, next: encodeCursor(last ? [last.receivedAt, last.id] : q.after) };
       }
       const seek = q.cursor
-        ? sql` AND (e."timestamp" < ${q.cursor[0]} OR (e."timestamp" = ${q.cursor[0]} AND e.id < ${q.cursor[1]}))`
+        ? sql` AND (e.timestamp < ${q.cursor[0]} OR (e.timestamp = ${q.cursor[0]} AND e.id < ${q.cursor[1]}))`
         : sql``;
       const rows = await exec.all(
-        sql`SELECT ${EVENT_COLUMNS} ${base}${seek} ORDER BY e."timestamp" DESC, e.id DESC LIMIT ${q.limit + 1}`,
+        sql`SELECT ${EVENT_COLUMNS} ${base}${seek} ORDER BY e.timestamp DESC, e.id DESC LIMIT ${q.limit + 1}`,
       );
       const items = rows.slice(0, q.limit).map(toEvent);
       const last = items.at(-1);
@@ -696,14 +726,14 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
       q.steps.forEach((step, k) => {
         const range =
           k === 0
-            ? sql`e."timestamp" >= ${q.from} AND e."timestamp" < ${q.to}`
-            : sql`e."timestamp" > ${q.from} AND e."timestamp" < ${q.to + W}`;
+            ? sql`e.timestamp >= ${q.from} AND e.timestamp < ${q.to}`
+            : sql`e.timestamp > ${q.from} AND e.timestamp < ${q.to + W}`;
         const extra = k === 0 ? sql`, e.id AS id, ${bv} AS bv` : sql``;
         ctes.push(
-          sql`${sql.raw(`s${k}`)} AS MATERIALIZED (${stepSource(q.project, q.unit, step.event, step.where, range, extra)})`,
+          sql`${sql.raw(`s${k}`)} AS ${mat}(${stepSource(q.project, q.unit, step.event, step.where, range, extra)})`,
         );
       });
-      ctes.push(sql`c0 AS MATERIALIZED (SELECT u, t AS t0, id, bv FROM s0)`);
+      ctes.push(sql`c0 AS ${mat}(SELECT u, t AS t0, id, bv FROM s0)`);
       // Step k: the earliest step-k event strictly after t(k-1), kept when <= t0 + window. Chain
       // rows and step-k events are interleaved per unit and scanned newest first with a running
       // MIN (a frame from UNBOUNDED PRECEDING, so incremental): at equal times the chain row
@@ -714,10 +744,10 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
         const cols = carried.join(", ");
         const nulls = carried.map(() => "NULL").join(", ");
         ctes.push(
-          sql`${sql.raw(`u${k}`)} AS MATERIALIZED (SELECT u, ${sql.raw(prev)} AS tt, 1 AS kind, ${sql.raw(cols)} FROM ${sql.raw(`c${k - 1}`)} WHERE ${sql.raw(prev)} IS NOT NULL UNION ALL SELECT u, t AS tt, 0 AS kind, ${sql.raw(nulls)} FROM ${sql.raw(`s${k}`)})`,
+          sql`${sql.raw(`u${k}`)} AS ${mat}(SELECT u, ${sql.raw(prev)} AS tt, 1 AS kind, ${sql.raw(cols)} FROM ${sql.raw(`c${k - 1}`)} WHERE ${sql.raw(prev)} IS NOT NULL UNION ALL SELECT u, t AS tt, 0 AS kind, ${sql.raw(nulls)} FROM ${sql.raw(`s${k}`)})`,
         );
         ctes.push(
-          sql`${sql.raw(`c${k}`)} AS MATERIALIZED (SELECT u, ${sql.raw(cols)}, CASE WHEN nx <= t0 + ${W} THEN nx END AS ${sql.raw(`t${k}`)} FROM (SELECT ${sql.raw(`u${k}`)}.*, MIN(CASE WHEN kind = 0 THEN tt END) OVER (PARTITION BY u ORDER BY tt DESC, kind DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS nx FROM ${sql.raw(`u${k}`)}) z WHERE kind = 1 UNION ALL SELECT u, ${sql.raw(cols)}, NULL FROM ${sql.raw(`c${k - 1}`)} WHERE ${sql.raw(prev)} IS NULL)`,
+          sql`${sql.raw(`c${k}`)} AS ${mat}(SELECT u, ${sql.raw(cols)}, CASE WHEN nx <= t0 + ${W} THEN nx END AS ${sql.raw(`t${k}`)} FROM (SELECT ${sql.raw(`u${k}`)}.*, MIN(CASE WHEN kind = 0 THEN tt END) OVER (PARTITION BY u ORDER BY tt DESC, kind DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS nx FROM ${sql.raw(`u${k}`)}) z WHERE kind = 1 UNION ALL SELECT u, ${sql.raw(cols)}, NULL FROM ${sql.raw(`c${k - 1}`)} WHERE ${sql.raw(prev)} IS NULL)`,
         );
       }
       const depthCases = Array.from(
@@ -772,14 +802,14 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
       const entry =
         q.startEvent === null
           ? sql`SELECT p.id AS u, p.first_seen AS t FROM ${T.persons} p WHERE p.project = ${q.project} AND p.first_seen >= ${q.from} AND p.first_seen < ${q.to}`
-          : sql`SELECT y.u, y.t FROM (SELECT z.u, MIN(z.t) AS t FROM (SELECT ${PERSON_EXPR} AS u, e."timestamp" AS t FROM ${T.events} e ${identityJoin} WHERE e.project = ${q.project} AND ${notBot} AND ${matchExpr(q.startEvent)} AND ${filterExpr(d, q.where)}) z GROUP BY z.u) y WHERE y.t >= ${q.from} AND y.t < ${q.to}`;
-      const ret = sql`SELECT ${PERSON_EXPR} AS u, e."timestamp" AS t FROM ${T.events} e ${identityJoin} WHERE e.project = ${q.project} AND ${notBot} AND ${matchExpr(q.returnEvent)} AND ${filterExpr(d, q.where)} AND e."timestamp" >= ${starts[0]!} AND e."timestamp" < ${lastEnd}`;
+          : sql`SELECT y.u, y.t FROM (SELECT z.u, MIN(z.t) AS t FROM (SELECT ${PERSON_EXPR} AS u, e.timestamp AS t FROM ${T.events} e ${identityJoin} WHERE e.project = ${q.project} AND ${notBot} AND ${matchExpr(q.startEvent)} AND ${filterExpr(d, q.where)}) z GROUP BY z.u) y WHERE y.t >= ${q.from} AND y.t < ${q.to}`;
+      const ret = sql`SELECT ${PERSON_EXPR} AS u, e.timestamp AS t FROM ${T.events} e ${identityJoin} WHERE e.project = ${q.project} AND ${notBot} AND ${matchExpr(q.returnEvent)} AND ${filterExpr(d, q.where)} AND e.timestamp >= ${starts[0]!} AND e.timestamp < ${lastEnd}`;
       const Psql = sql.raw(String(P));
       const rows = await exec.all(
-        sql`WITH en AS MATERIALIZED (${entry}), c AS MATERIALIZED (SELECT en.u, en.t, ${bucketExpr(sql`en.t`, q.interval)} AS cs FROM en), rt AS MATERIALIZED (${ret})
+        sql`WITH en AS ${mat}(${entry}), c AS ${mat}(SELECT en.u, en.t, ${bucketExpr(sql`en.t`, q.interval, d)} AS cs FROM en), rt AS ${mat}(${ret})
 SELECT cs, -1 AS k, COUNT(*) AS n FROM c GROUP BY cs
 UNION ALL
-SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, (rt.t - c.cs) / ${Psql} AS k FROM c JOIN rt ON rt.u = c.u AND rt.t >= c.t AND rt.t < c.cs + ${q.periods * P}) z GROUP BY z.cs, z.k`,
+SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, ${idiv(d, sql`rt.t - c.cs`, Psql)} AS k FROM c JOIN rt ON rt.u = c.u AND rt.t >= c.t AND rt.t < c.cs + ${q.periods * P}) z GROUP BY z.cs, z.k`,
       );
       const index = new Map(starts.map((b, i) => [b, i]));
       const cohorts = starts.map((b) => ({
@@ -815,13 +845,13 @@ SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, (rt.t - c.cs) /
       }
       // The bounded scan: the window up to the latest non-bot event (one index lookup).
       const [latest] = await exec.all(
-        sql`SELECT MAX(e."timestamp") AS mx FROM ${T.events} e WHERE e.project = ${project} AND ${notBot}`,
+        sql`SELECT MAX(e.timestamp) AS mx FROM ${T.events} e WHERE e.project = ${project} AND ${notBot}`,
       );
       if (latest?.mx !== null && latest?.mx !== undefined) {
         const since = num(latest.mx) - EVENT_NAME_WINDOW_MS;
         const names = capabilities.rollups ? sql` AND e.event IN ${BOOKKEEPING_SQL}` : sql``;
         const rows = await exec.all(
-          sql`SELECT e.event, e."type", COUNT(*) AS n, MAX(e."timestamp") AS last_seen FROM ${T.events} e WHERE e.project = ${project}${names} AND e."timestamp" >= ${since} AND ${notBot} GROUP BY e.event, e."type"`,
+          sql`SELECT e.event, e.type, COUNT(*) AS n, MAX(e.timestamp) AS last_seen FROM ${T.events} e WHERE e.project = ${project}${names} AND e.timestamp >= ${since} AND ${notBot} GROUP BY e.event, e.type`,
         );
         for (const r of rows) {
           out.push({
@@ -839,7 +869,7 @@ SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, (rt.t - c.cs) /
       const eventCond = event === undefined ? sql`` : sql` AND e.event = ${event}`;
       const groupCond = groupId === undefined ? sql`` : sql` AND e.group_id = ${groupId}`;
       const rows = await exec.all(
-        sql`SELECT DISTINCT k.key AS key FROM (SELECT e.properties FROM ${T.events} e WHERE e.project = ${project} AND ${notBot}${eventCond}${groupCond} ORDER BY e."timestamp" DESC, e.id DESC LIMIT ${PROPERTY_KEY_SAMPLE}) s, ${d.jsonKeys(sql`s.properties`, "k")}`,
+        sql`SELECT DISTINCT k.key FROM (SELECT e.properties FROM ${T.events} e WHERE e.project = ${project} AND ${notBot}${eventCond}${groupCond} ORDER BY e.timestamp DESC, e.id DESC LIMIT ${PROPERTY_KEY_SAMPLE}) s, ${d.jsonKeys(sql`s.properties`, "k")}`,
       );
       return rows.map((r) => String(r.key)).sort(cmpStr);
     },
@@ -855,7 +885,7 @@ SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, (rt.t - c.cs) /
         );
         if (capabilities.rollups) {
           const rows = await ex.all(
-            sql`SELECT z.day, z.event, COUNT(*) AS n FROM (SELECT ${bucketExpr(sql`e."timestamp"`, "day")} AS day, e.event FROM ${T.events} e WHERE e.project = ${project} AND e.distinct_id IN ${ids} AND ${notBot} AND e."type" IN ${ACTIVITY_SQL}) z GROUP BY z.day, z.event`,
+            sql`SELECT z.day, z.event, COUNT(*) AS n FROM (SELECT ${bucketExpr(sql`e.timestamp`, "day", d)} AS day, e.event FROM ${T.events} e WHERE e.project = ${project} AND e.distinct_id IN ${ids} AND ${notBot} AND e.type IN ${ACTIVITY_SQL}) z GROUP BY z.day, z.event`,
           );
           for (const r of rows) {
             await ex.all(
@@ -883,17 +913,17 @@ SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, (rt.t - c.cs) /
       const q = normalizeExport(query);
       return (async function* () {
         const conds: SQL[] = [sql`e.project = ${q.project}`];
-        if (q.from !== null) conds.push(sql`e."timestamp" >= ${q.from}`);
-        if (q.to !== null) conds.push(sql`e."timestamp" < ${q.to}`);
+        if (q.from !== null) conds.push(sql`e.timestamp >= ${q.from}`);
+        if (q.to !== null) conds.push(sql`e.timestamp < ${q.to}`);
         if (q.personId !== null)
           conds.push(sql`e.distinct_id IN ${personIdsSub(q.project, q.personId)}`);
         let after: [number, string] | null = null;
         for (;;) {
           const seek = after
-            ? sql` AND (e."timestamp" > ${after[0]} OR (e."timestamp" = ${after[0]} AND e.id > ${after[1]}))`
+            ? sql` AND (e.timestamp > ${after[0]} OR (e.timestamp = ${after[0]} AND e.id > ${after[1]}))`
             : sql``;
           const rows = await exec.all(
-            sql`SELECT ${EVENT_COLUMNS} FROM ${T.events} e WHERE ${sql.join(conds, sql` AND `)}${seek} ORDER BY e."timestamp" ASC, e.id ASC LIMIT 500`,
+            sql`SELECT ${EVENT_COLUMNS} FROM ${T.events} e WHERE ${sql.join(conds, sql` AND `)}${seek} ORDER BY e.timestamp ASC, e.id ASC LIMIT 500`,
           );
           for (const r of rows) yield toEvent(r);
           if (rows.length < 500) return;
