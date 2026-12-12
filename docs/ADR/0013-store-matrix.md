@@ -66,5 +66,6 @@ New flags: `parquet` (export/import Parquet), `identity`, `timeZones` (ADR 0014)
   renders the same compiled AST to an `$expr` that tracks TRUE / FALSE / UNKNOWN
   (`src/store/mongo/expr.ts`). A typed, three-valued mode in the lib would let both share it.
 - **No transactions.** They need a replica set; every write is a single-document atomic operation
-  ordered so a crash leaves at worst a stale rollup count (see `docs/STORE.md`). `sql: true` means
-  "reachable for BI / agents" here: through aggregation pipelines.
+  ordered so a crash leaves at worst a stale rollup count (see `docs/STORE.md`).
+- **`sql: false`.** The data is reachable for BI / agents through aggregation pipelines, not SQL;
+  `docs/STORE.md` documents the pipelines.

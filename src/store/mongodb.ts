@@ -315,6 +315,8 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
   const names = mongoCollectionNames(options.collectionPrefix);
   const capabilities: EventStoreCapabilities = {
     ...DEFAULT_CAPABILITIES,
+    // Reachable through aggregation pipelines (docs/STORE.md), not SQL.
+    sql: false,
     ...options.capabilities,
   };
   const newId = options.generateId ?? newPersonId;

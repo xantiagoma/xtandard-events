@@ -444,9 +444,9 @@ const events = createEvents({ store, storage: store.kv() }); // config in the sa
   it; a borrowed client is never closed).
 - **Versions.** MongoDB 6.0+ (`$setWindowFields` range windows, `$getField`, `$top`); CI and local
   tests run `mongo:7`. Standalone servers work: the store needs no replica set.
-- **Capabilities.** Everything: rollups, trends, funnels, retention, timelines, `exactUniques`.
-  `sql` stays `true` in the sense of the flag (the data is reachable for BI / agents), through
-  aggregation pipelines rather than SQL ([MongoDB query access](#mongodb-query-access)).
+- **Capabilities.** Rollups, trends, funnels, retention, timelines, `exactUniques`. `sql` is
+  `false`: BI tools and agents read the collections through aggregation pipelines instead
+  ([MongoDB query access](#mongodb-query-access)).
 - `collectionPrefix` (default `xtandard_events_`) names the collections; `store.collections` lists
   them. `store.kv()` is the kit MongoDB KV storage on the same database (`<prefix>kv`).
 
