@@ -596,6 +596,51 @@ export function runEventStoreConformance(
             }),
           ),
         ).toBe("ValidationError");
+        // Text filter values: at most 256 characters, no NUL (a long LIKE pattern is a regex on
+        // Mongo; a NUL breaks it), on every store and every filter position.
+        const text = (operator: string, value: unknown) =>
+          errorName(() =>
+            s.events({
+              project: p,
+              where: [
+                {
+                  field: "properties.plan",
+                  filter: {
+                    kind: "text",
+                    operator,
+                    ...(Array.isArray(value) ? { values: value } : { value }),
+                  } as never,
+                },
+              ],
+            }),
+          );
+        expect(await text("eq", "x".repeat(257))).toBe("ValidationError");
+        expect(await text("like", `${"%a".repeat(128)}%`)).toBe("ValidationError");
+        expect(await text("inArray", ["ok", "y".repeat(257)])).toBe("ValidationError");
+        expect(await text("contains", "a\0b")).toBe("ValidationError");
+        expect(await text("eq", "x".repeat(256))).toBe("none");
+        expect(
+          await errorName(() =>
+            s.trends({
+              project: p,
+              from: 0,
+              to: 86_400_000,
+              interval: "day",
+              series: [
+                {
+                  event: "$any",
+                  math: "total",
+                  where: [
+                    {
+                      field: "properties.plan",
+                      filter: { kind: "text", operator: "ne", value: "z".repeat(300) },
+                    },
+                  ],
+                },
+              ],
+            }),
+          ),
+        ).toBe("ValidationError");
         // Out-of-range or fractional times / cursor positions never reach the database.
         const cursor = (key: unknown) =>
           btoa(JSON.stringify(key)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");

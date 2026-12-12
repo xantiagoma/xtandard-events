@@ -40,6 +40,9 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
 - **store/analytics-engine:** plain trend series in a non-UTC zone group by local day in SQL (the
   offset per row with `if()`) instead of by 15-minute slot, so uniques read days × units rows as in
   UTC instead of hitting `maxRows` about 4× sooner.
+- **reports:** text filter values (in reports, event lists, cohorts and bridge filters) are capped
+  at 256 characters and may not contain NUL (`ValidationError`), on every store; MongoDB collapses
+  runs of `%` in LIKE patterns, bounding regex backtracking.
 
 ## v0.4.0
 
