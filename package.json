@@ -441,6 +441,26 @@
         "default": "./dist/entry-bridges-flags.cjs"
       }
     },
+    "./bridges/entitlements": {
+      "import": {
+        "types": "./dist/entry-bridges-entitlements.d.mts",
+        "default": "./dist/entry-bridges-entitlements.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-bridges-entitlements.d.cts",
+        "default": "./dist/entry-bridges-entitlements.cjs"
+      }
+    },
+    "./bridges/links": {
+      "import": {
+        "types": "./dist/entry-bridges-links.d.mts",
+        "default": "./dist/entry-bridges-links.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-bridges-links.d.cts",
+        "default": "./dist/entry-bridges-links.cjs"
+      }
+    },
     "./react": {
       "import": {
         "types": "./dist/entry-react.d.mts",
