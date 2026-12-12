@@ -18,6 +18,8 @@ export default defineConfig(
       "src/entry-store-duckdb.ts",
       "src/entry-store-clickhouse.ts",
       "src/entry-store-mongodb.ts",
+      "src/entry-store-tinybird.ts",
+      "src/entry-store-analytics-engine.ts",
       "src/entry-hooks-log.ts",
       "src/entry-bridges-audit.ts",
       "src/entry-bridges-webhooks.ts",

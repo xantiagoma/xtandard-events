@@ -2,7 +2,8 @@ name: Stores
 
 # Event stores whose servers the kit's reusable CI doesn't provide (ADR 0013): each job starts the
 # server as a service container and runs only that store's conformance file (and its example
-# demo). MySQL 8 runs in the main CI (the kit's mysql service sets MYSQL_URL).
+# demo). MySQL 8 runs in the main CI (the kit's mysql service sets MYSQL_URL), and so does the
+# Analytics Engine store (its fake SQL API runs on the kit's ClickHouse service).
 on:
   push:
     branches: [main]
@@ -71,3 +72,36 @@ jobs:
         run: bunx vp test run test/store-timescale.test.ts test/multiwriter.test.ts
       - name: Example demo (TimescaleDB)
         run: bun run examples:timescale --demo
+
+  # Tinybird: the tinybird-local image (a Forward workspace). The test deploys the data source
+  # (`/v1/deploy`) and reads the workspace token from `/tokens`. Analytics Engine runs in the main
+  # CI: its fake SQL API executes on the kit's ClickHouse service (CLICKHOUSE_URL).
+  tinybird:
+    runs-on: ubuntu-latest
+    services:
+      tinybird:
+        image: tinybirdco/tinybird-local:latest
+        ports:
+          - 7181:7181
+    env:
+      TINYBIRD_URL: http://localhost:7181
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Wait for tinybird-local
+        run: |
+          for i in $(seq 1 90); do
+            token=$(curl -sf "$TINYBIRD_URL/tokens" | jq -r .workspace_admin_token 2>/dev/null || true)
+            if [ -n "$token" ] && curl -sf -o /dev/null -H "Authorization: Bearer $token" \
+              "$TINYBIRD_URL/v0/sql?q=SELECT%201%20FORMAT%20JSON"; then exit 0; fi
+            sleep 2
+          done
+          echo "tinybird-local did not start"; exit 1
+      - name: Conformance (tinybird-local, memory companion)
+        run: bunx vp test run test/store-tinybird.test.ts
+      - name: Example demo (Tinybird)
+        run: bun run examples:tinybird --demo

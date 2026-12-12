@@ -83,6 +83,14 @@ export const EXAMPLES: Record<string, ExampleConfig> = {
     "mongodb",
     "the MongoDB store on MONGO_URL: migrate, ingest, every report, an aggregation pipeline, a GDPR erase (skips without it)",
   ),
+  tinybird: script(
+    "tinybird",
+    "the Tinybird store (Events + Query APIs) with a companion for identities: every report, plain SQL, a GDPR erase (skips without TINYBIRD_URL)",
+  ),
+  "analytics-engine": script(
+    "analytics-engine",
+    "the Workers Analytics Engine store, emulated on CLICKHOUSE_URL (or read-only on a live dataset): sampled trends, timelines (skips without either)",
+  ),
   ecosystem: script(
     "ecosystem",
     "webhooks destinations, usage metering, audit of a GDPR erase, an A/B test with significance, link clicks as events (in-memory fakes)",

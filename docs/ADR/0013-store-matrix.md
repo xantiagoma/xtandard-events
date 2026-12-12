@@ -69,3 +69,30 @@ New flags: `parquet` (export/import Parquet), `identity`, `timeZones` (ADR 0014)
   ordered so a crash leaves at worst a stale rollup count (see `docs/STORE.md`).
 - **`sql: false`.** The data is reachable for BI / agents through aggregation pipelines, not SQL;
   `docs/STORE.md` documents the pipelines.
+
+## Amendment (0.3, Tinybird and Analytics Engine)
+
+- **Companion identity is a wrapper.** `createCompanionEventStore(backend, { companion })`
+  (`src/store/companion.ts`) delegates every identity primitive, persons / groups lists and
+  `withProjectLock` to the companion; the backend keeps events and runs reports. A report reads the
+  distinct ids it touches, resolves them through the companion (bounded by `maxDistinctIds`,
+  default 10 000, else `ReportLimitError`) and counts a person as its smallest distinct id, so only
+  aliases travel with the query. The conformance suite runs the wrapper with memory and Postgres
+  companions (`test/store-companion.test.ts`) and both stores with a memory companion.
+- **Two new capability flags, default `true`.** `dedupe: false` means `insertEvents` drops only
+  duplicates within one batch (append-only backends); `deletes: false` means `deletePerson` throws
+  `UnsupportedError` and `deleteProject` clears only the companion. The conformance suite skips by
+  flag (also `trends`, `funnels`, `retention`, `timelines`), and checks that a store without
+  funnels / retention throws `UnsupportedError`.
+- **Tinybird Forward creates data sources only through deployments.** `migrate()` can't deploy (a
+  deployment replaces the whole project), so it checks the data source exists, creates it on
+  Classic workspaces, and otherwise points at `tinybirdDatasource()` + `tb deploy`. Dedupe is the
+  ClickHouse store's read-before-insert, so writes use `wait=true`. The Query API resolves a CTE
+  named in a later `UNION ALL` branch as a data source: the shared retention SQL wraps its union in
+  a subquery (same result on ClickHouse).
+- **Analytics Engine reports run partly in TypeScript.** Its SQL has no JSON functions, joins or
+  window functions. Plain trends aggregate `SUM(_sample_interval)` in SQL; everything reading JSON
+  fetches rows (at most `maxRows`, default 100 000) and runs the reference, weighting each row by
+  `_sample_interval`. Funnels and retention stay off: sampling drops steps of single persons, so
+  the numbers would be wrong rather than approximate. No local SQL API exists, so CI runs the
+  conformance suite on a fake that executes the store's SQL on ClickHouse.

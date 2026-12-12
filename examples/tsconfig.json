@@ -22,6 +22,8 @@
       "@xtandard/events/store/duckdb": ["../src/entry-store-duckdb.ts"],
       "@xtandard/events/store/clickhouse": ["../src/entry-store-clickhouse.ts"],
       "@xtandard/events/store/mongodb": ["../src/entry-store-mongodb.ts"],
+      "@xtandard/events/store/tinybird": ["../src/entry-store-tinybird.ts"],
+      "@xtandard/events/store/analytics-engine": ["../src/entry-store-analytics-engine.ts"],
       "@xtandard/events/storage/memory": ["../src/entry-storage-memory.ts"],
       "@xtandard/events/storage/file": ["../src/entry-storage-file.ts"],
       "@xtandard/events/storage/redis": ["../src/entry-storage-redis.ts"],

@@ -15,7 +15,7 @@
  */
 
 import { escapeLike } from "@xtandard/lib/filters";
-import { ACTIVITY_TYPES, type EventType, type JsonObject, type StoredEvent } from "../../schema.ts";
+import { ACTIVITY_TYPES, type JsonObject, type StoredEvent } from "../../schema.ts";
 import { decodeCursor, encodeCursor } from "../../reports/cursor.ts";
 import { listLimit, normalizeEventList, normalizeExport } from "../../reports/list.ts";
 import { dayStart, weekStart } from "../../reports/time.ts";
@@ -40,7 +40,6 @@ import {
   type EventStore,
   type EventStoreCapabilities,
   type Group,
-  type Page,
   type Person,
   type TrendsLine,
 } from "../contract.ts";
@@ -49,31 +48,31 @@ import {
   canUseRollups,
   compareEventNames,
   diffRollups,
-  EVENT_NAME_WINDOW_MS,
+  keyedMutex,
   newPersonId,
   NON_ACTIVITY_EVENTS,
-  PROPERTY_KEY_SAMPLE,
   REPORTS_0_2,
 } from "../shared.ts";
 import { createClickhouseHttp, type ClickhouseHttp, type ClickhouseHttpOptions } from "./http.ts";
 import { clickhouseSchema, clickhouseTableNames, type ClickhouseTableNames } from "./schema.ts";
 import {
   bucketExpr,
+  chEvents,
+  chExport,
   chFunnel,
   chPaths,
+  chPropertyKeys,
   chRetention,
+  chScanEventNames,
   cohortPredicate,
   chTrends,
   EVENT_COLUMNS,
-  EVENT_SELECT,
-  eventListWhere,
   eventRow,
   jsonText,
   NOT_BOT,
   num,
   paramBinder,
   tableRef,
-  toStoredEvent,
   truthy,
   type ChBinder,
   type ChReportSource,
@@ -102,23 +101,6 @@ export interface ClickhouseEventStore extends EventStore {
 
 const parse = (v: unknown): JsonObject =>
   v === null || v === undefined || v === "" ? {} : (JSON.parse(String(v)) as JsonObject);
-const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
-/** A per-key async mutex (writes of one project run one at a time in this process). */
-function keyedMutex() {
-  const tails = new Map<string, Promise<unknown>>();
-  return async function lock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const prev = tails.get(key) ?? Promise.resolve();
-    const run = prev.then(fn, fn);
-    const tail = run.catch(() => undefined);
-    tails.set(key, tail);
-    try {
-      return await run;
-    } finally {
-      if (tails.get(key) === tail) tails.delete(key);
-    }
-  };
-}
 
 const IDENTITY_COLUMNS = [
   "project",
@@ -776,44 +758,7 @@ export function createClickhouseEventStore(
       return { items: pg.rows.map((r) => toGroup(q.project, r)), next: pg.next };
     },
 
-    async events(query): Promise<Page<StoredEvent>> {
-      const q = normalizeEventList(query);
-      const p = paramBinder();
-      const base = `FROM ${T.events} AS e WHERE ${eventListWhere(src, q, p)}`;
-      if (q.after !== null) {
-        if (q.after === "now") {
-          const [last] = await select(
-            `SELECT e.received_at AS received_at, e.id AS id ${base} ORDER BY e.received_at DESC, e.id DESC LIMIT 1`,
-            p,
-          );
-          return {
-            items: [],
-            next: encodeCursor(last ? [num(last.received_at), String(last.id)] : [0, ""]),
-          };
-        }
-        const [r, id] = q.after;
-        const rows = await select(
-          `SELECT ${EVENT_SELECT} ${base} AND (e.received_at > ${p.int(r)} OR (e.received_at = ${p.int(r)} AND e.id > ${p.str(id)})) ORDER BY e.received_at ASC, e.id ASC LIMIT ${q.limit}`,
-          p,
-        );
-        const items = rows.map(toStoredEvent);
-        const last = items.at(-1);
-        return { items, next: encodeCursor(last ? [last.receivedAt, last.id] : q.after) };
-      }
-      const seek = q.cursor
-        ? ` AND (e.timestamp < ${p.int(q.cursor[0])} OR (e.timestamp = ${p.int(q.cursor[0])} AND e.id < ${p.str(q.cursor[1])}))`
-        : "";
-      const rows = await select(
-        `SELECT ${EVENT_SELECT} ${base}${seek} ORDER BY e.timestamp DESC, e.id DESC LIMIT ${q.limit + 1}`,
-        p,
-      );
-      const items = rows.slice(0, q.limit).map(toStoredEvent);
-      const last = items.at(-1);
-      return {
-        items,
-        next: rows.length > q.limit && last ? encodeCursor([last.timestamp, last.id]) : null,
-      };
-    },
+    events: (query) => chEvents(src, normalizeEventList(query)),
 
     async trends(query) {
       const q = validateTrends(query, capabilities);
@@ -872,43 +817,17 @@ export function createClickhouseEventStore(
         }
       }
       // The bounded scan: the window up to the latest non-bot event.
-      const p = paramBinder();
-      const [latest] = await select(
-        `SELECT count() AS c, max(e.timestamp) AS mx FROM ${T.events} AS e WHERE e.project = ${p.str(project)} AND ${NOT_BOT}`,
-        p,
+      out.push(
+        ...(await chScanEventNames(
+          src,
+          project,
+          capabilities.rollups ? NON_ACTIVITY_EVENTS : null,
+        )),
       );
-      if (latest && num(latest.c) > 0) {
-        const q = paramBinder();
-        const names = capabilities.rollups
-          ? ` AND has(${q.strs(NON_ACTIVITY_EVENTS)}, e.event)`
-          : "";
-        const rows = await select(
-          `SELECT e.event AS event, e.type AS type, count() AS n, max(e.timestamp) AS last_seen FROM ${T.events} AS e WHERE e.project = ${q.str(project)}${names} AND e.timestamp >= ${q.int(num(latest.mx) - EVENT_NAME_WINDOW_MS)} AND ${NOT_BOT} GROUP BY e.event, e.type`,
-          q,
-        );
-        for (const r of rows) {
-          out.push({
-            event: String(r.event),
-            type: r.type as EventType,
-            count: num(r.n),
-            lastSeen: num(r.last_seen),
-          });
-        }
-      }
       return out.sort(compareEventNames);
     },
 
-    async propertyKeys(project, event, groupId) {
-      const p = paramBinder();
-      const conds = [`e.project = ${p.str(project)}`, NOT_BOT];
-      if (event !== undefined) conds.push(`e.event = ${p.str(event)}`);
-      if (groupId !== undefined) conds.push(`e.group_id = ${p.str(groupId)}`);
-      const rows = await select(
-        `SELECT DISTINCT arrayJoin(JSONExtractKeys(s.properties)) AS key FROM (SELECT e.properties AS properties FROM ${T.events} AS e WHERE ${conds.join(" AND ")} ORDER BY e.timestamp DESC, e.id DESC LIMIT ${PROPERTY_KEY_SAMPLE}) AS s`,
-        p,
-      );
-      return rows.map((r) => String(r.key)).sort(cmpStr);
-    },
+    propertyKeys: (project, event, groupId) => chPropertyKeys(src, project, event, groupId),
 
     deletePerson(project, personId) {
       return lock(project, async () => {
@@ -971,26 +890,7 @@ export function createClickhouseEventStore(
       });
     },
 
-    exportEvents(query) {
-      const q = normalizeExport(query);
-      return (async function* () {
-        let after: [number, string] | null = null;
-        for (;;) {
-          const p = paramBinder();
-          const seek = after
-            ? ` AND (e.timestamp > ${p.int(after[0])} OR (e.timestamp = ${p.int(after[0])} AND e.id > ${p.str(after[1])}))`
-            : "";
-          const rows = await select(
-            `SELECT ${EVENT_SELECT} FROM ${T.events} AS e WHERE ${eventListWhere(src, q, p)}${seek} ORDER BY e.timestamp ASC, e.id ASC LIMIT 500`,
-            p,
-          );
-          for (const r of rows) yield toStoredEvent(r);
-          if (rows.length < 500) return;
-          const last = toStoredEvent(rows.at(-1)!);
-          after = [last.timestamp, last.id];
-        }
-      })();
-    },
+    exportEvents: (query) => chExport(src, normalizeExport(query)),
 
     deleteProject(project) {
       return lock(project, async () => {

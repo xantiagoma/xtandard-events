@@ -5,6 +5,11 @@
  * Every case uses its own fresh project ids, so `makeStore` may return the same (migrated) store
  * for every case; it is called once per case.
  *
+ * Cases skip by capability flag, never by store: `funnels` / `retention` / `timelines` /
+ * `timeZones` off skip those reports (and check `UnsupportedError`), `dedupe: false` skips the
+ * cross-batch duplicate case, `deletes: false` the erase cases, `identityLocks` /
+ * `transactions` / `parquet` off their sections.
+ *
  * @module
  */
 
@@ -176,6 +181,7 @@ export function runEventStoreConformance(
   describe(options.name ?? "EventStore conformance", () => {
     describe("insertEvents", () => {
       test("inserts and skips duplicates by messageId (in a batch and across batches)", async (s) => {
+        if (s.capabilities.dedupe === false) return;
         const p = freshProject("ins");
         const a = makeEvent(p, { messageId: "a" });
         const b = makeEvent(p, { messageId: "b" });
@@ -478,6 +484,7 @@ export function runEventStoreConformance(
       });
 
       test("person timeline spans every mapped distinct id (after a merge)", async (s) => {
+        if (!s.capabilities.timelines) return;
         const { p, anon, user, events } = await seed(s);
         await s.mergePersons(p, anon, user);
         const rows = await allPages((cursor) =>
@@ -697,6 +704,7 @@ export function runEventStoreConformance(
 
     describe("data rights", () => {
       test("deletePerson removes events of every mapped id, identities, memberships; rollups follow", async (s) => {
+        if (s.capabilities.deletes === false) return;
         const p = freshProject("del");
         const ids = await loadReportFixtures(s, p);
         const before = await collect(s.exportEvents({ project: p }));
@@ -772,6 +780,7 @@ export function runEventStoreConformance(
       });
 
       test("deleteProject drops the project and nothing else", async (s) => {
+        if (s.capabilities.deletes === false) return;
         const p = freshProject("dp");
         const other = freshProject("dp");
         await loadReportFixtures(s, p);
@@ -1005,6 +1014,7 @@ export function runEventStoreConformance(
     describe("reports (hand-computed fixtures)", () => {
       for (const c of reportFixtures.trends) {
         test(`trends: ${c.name}`, async (s) => {
+          if (!s.capabilities.trends) return;
           const p = freshProject("tr");
           await loadReportFixtures(s, p);
           await loadReportFixtures(s, freshProject("noise"));
@@ -1048,6 +1058,7 @@ export function runEventStoreConformance(
 
       for (const c of reportFixtures.funnels) {
         test(`funnel: ${c.name}`, async (s) => {
+          if (!s.capabilities.funnels) return;
           const p = freshProject("fn");
           await loadReportFixtures(s, p);
           await loadReportFixtures(s, freshProject("noise"));
@@ -1059,6 +1070,7 @@ export function runEventStoreConformance(
 
       for (const c of reportFixtures.retention) {
         test(`retention: ${c.name}`, async (s) => {
+          if (!s.capabilities.retention) return;
           const p = freshProject("rt");
           await loadReportFixtures(s, p);
           await loadReportFixtures(s, freshProject("noise"));
@@ -1133,6 +1145,22 @@ export function runEventStoreConformance(
             }),
           ),
         ).toBe("ValidationError");
+        if (!s.capabilities.funnels || !s.capabilities.retention) {
+          // the store answers UnsupportedError for the reports it lacks
+          if (!s.capabilities.funnels) {
+            expect(
+              await errorName(() =>
+                s.funnel({ ...range, steps: [{ event: "A" }, { event: "B" }] }),
+              ),
+            ).toBe("UnsupportedError");
+          }
+          if (!s.capabilities.retention) {
+            expect(await errorName(() => s.retention({ ...range, interval: "week" }))).toBe(
+              "UnsupportedError",
+            );
+          }
+          return;
+        }
         const steps = Array.from({ length: s.capabilities.maxFunnelSteps + 1 }, () => ({
           event: "A",
         }));
@@ -1175,34 +1203,38 @@ export function runEventStoreConformance(
           breakdown: { field: "country" },
         });
         expect(t.lines).toEqual([]);
-        const f = await s.funnel({
-          project: p,
-          from: "2026-01-05",
-          to: "2026-01-08",
-          steps: [{ event: "A" }, { event: "B" }],
-        });
-        expect(
-          f.overall.steps.map((x) => [
-            x.count,
-            x.conversion,
-            x.stepConversion,
-            x.avgSecondsFromPrevious,
-          ]),
-        ).toEqual([
-          [0, 0, 1, null],
-          [0, 0, 0, null],
-        ]);
-        const r = await s.retention({
-          project: p,
-          from: "2026-01-05",
-          to: "2026-01-07",
-          interval: "day",
-          periods: 2,
-        });
-        expect(r.cohorts).toEqual([
-          { at: "2026-01-05T00:00:00.000Z", size: 0, counts: [0, 0] },
-          { at: "2026-01-06T00:00:00.000Z", size: 0, counts: [0, 0] },
-        ]);
+        if (s.capabilities.funnels) {
+          const f = await s.funnel({
+            project: p,
+            from: "2026-01-05",
+            to: "2026-01-08",
+            steps: [{ event: "A" }, { event: "B" }],
+          });
+          expect(
+            f.overall.steps.map((x) => [
+              x.count,
+              x.conversion,
+              x.stepConversion,
+              x.avgSecondsFromPrevious,
+            ]),
+          ).toEqual([
+            [0, 0, 1, null],
+            [0, 0, 0, null],
+          ]);
+        }
+        if (s.capabilities.retention) {
+          const r = await s.retention({
+            project: p,
+            from: "2026-01-05",
+            to: "2026-01-07",
+            interval: "day",
+            periods: 2,
+          });
+          expect(r.cohorts).toEqual([
+            { at: "2026-01-05T00:00:00.000Z", size: 0, counts: [0, 0] },
+            { at: "2026-01-06T00:00:00.000Z", size: 0, counts: [0, 0] },
+          ]);
+        }
         const plain = await s.trends({
           project: p,
           from: "2026-01-05T12:00:00Z",
@@ -1239,7 +1271,7 @@ export function runEventStoreConformance(
 
       for (const c of zoneFixtures.retention) {
         test(`retention: ${c.name}`, async (s) => {
-          if (!s.capabilities.timeZones) return;
+          if (!s.capabilities.timeZones || !s.capabilities.retention) return;
           const p = freshProject("tzr");
           await loadZoneFixtures(s, p);
           await loadZoneFixtures(s, freshProject("noise"));
@@ -1278,6 +1310,7 @@ export function runEventStoreConformance(
         expect(await errorName(() => s.trends({ ...base, timeZone: "+05:30" }))).toBe(
           "ValidationError",
         );
+        if (!s.capabilities.retention) return;
         expect(
           await errorName(() => s.retention({ ...base, timeZone: "Europe/Berlin", periods: 2 })),
         ).toBe(s.capabilities.timeZones ? "none" : "ReportLimitError");
