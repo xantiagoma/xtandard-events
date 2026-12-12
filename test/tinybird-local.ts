@@ -27,6 +27,16 @@ export async function deployTinybirdDatasource(
   file: string,
 ): Promise<void> {
   const auth = { Authorization: `Bearer ${token}` };
+  // The API answers 502 for a while after the container starts.
+  for (let i = 0; ; i++) {
+    const ping = await fetch(new URL("/v0/sql?q=SELECT%201%20FORMAT%20JSON", url), {
+      headers: auth,
+    });
+    await ping.text();
+    if (ping.ok) break;
+    if (i === 60) throw new Error(`tinybird-local is not ready (${ping.status})`);
+    await new Promise((r) => setTimeout(r, 2000));
+  }
   const head = await fetch(new URL(`/v0/datasources/${name}`, url), { headers: auth });
   await head.text();
   if (head.ok) return;
@@ -36,8 +46,10 @@ export async function deployTinybirdDatasource(
     await fetch(new URL("/v1/deploy", url), { method: "POST", headers: auth, body }),
     "tinybird deploy",
   );
-  const deployment = created.deployment as { id: string; errors?: unknown[] };
-  if (deployment.errors?.length) throw new Error(`deploy: ${JSON.stringify(deployment.errors)}`);
+  const deployment = created.deployment as { id: string; feedback?: { message: string }[] };
+  if (created.result === "failed") {
+    throw new Error(`deploy failed: ${deployment.feedback?.map((f) => f.message).join("; ")}`);
+  }
   for (let i = 0; ; i++) {
     const got = await json(
       await fetch(new URL(`/v1/deployments/${deployment.id}`, url), { headers: auth }),

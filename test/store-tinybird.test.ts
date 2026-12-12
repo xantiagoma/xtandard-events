@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { createMemoryEventStore } from "../src/entry-store-memory.ts";
 import {
   createTinybirdClient,
+  DEFAULT_TINYBIRD_DATASOURCE,
   createTinybirdEventStore,
   TINYBIRD_COLUMNS,
   tinybirdDatasource,
@@ -215,7 +216,9 @@ describe("tinybird data source and client (mocked fetch)", () => {
 const url = process.env.TINYBIRD_URL;
 
 describe.skipIf(!url)("tinybird (live TINYBIRD_URL)", () => {
-  const datasource = "xe_conformance_events";
+  // The default data source, shared with the example demo: a tinybird-local deployment replaces
+  // the whole project, so both deploy the same one (projects keep their rows apart).
+  const datasource = DEFAULT_TINYBIRD_DATASOURCE;
   let ready: Promise<string> | undefined;
   const token = () =>
     (ready ??= (async () => {
