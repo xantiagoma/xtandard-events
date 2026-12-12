@@ -58,12 +58,52 @@ interface LinksEventBaseLike {
   slug: string;
 }
 
+/** A JSON value (mirrors `@xtandard/links`' `JsonValue`). */
+export type LinksJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | LinksJsonValue[]
+  | { [key: string]: LinksJsonValue };
+
+/** A JSON object (mirrors `@xtandard/links`' `JsonObject`): lead / sale metadata. */
+export type LinksJsonObject = { [key: string]: LinksJsonValue };
+
+/** A device class (mirrors `@xtandard/links`' `DeviceType`). */
+export type LinksDeviceType =
+  | "desktop"
+  | "mobile"
+  | "tablet"
+  | "tv"
+  | "console"
+  | "bot"
+  | "unknown";
+
+const DEVICE_TYPES: ReadonlySet<string> = new Set<LinksDeviceType>([
+  "desktop",
+  "mobile",
+  "tablet",
+  "tv",
+  "console",
+  "bot",
+  "unknown",
+]);
+
+/** A stored device value back as a {@link LinksDeviceType} (anything else is `"unknown"`). */
+const deviceOf = (value: unknown): LinksDeviceType | undefined =>
+  typeof value !== "string"
+    ? undefined
+    : DEVICE_TYPES.has(value)
+      ? (value as LinksDeviceType)
+      : "unknown";
+
 /** Click dimensions copied onto leads and sales. */
 interface LinksDimensionsLike {
   country?: string;
   continent?: string;
   city?: string;
-  device?: string;
+  device?: LinksDeviceType;
   os?: string;
   browser?: string;
   referrerHost?: string;
@@ -78,7 +118,7 @@ export interface LinksClickLike extends LinksEventBaseLike, LinksDimensionsLike 
   destination: string;
   ruleId?: string;
   region?: string;
-  device: string;
+  device: LinksDeviceType;
   os: string;
   browser: string;
   language?: string;
@@ -97,7 +137,7 @@ export interface LinksLeadLike extends LinksEventBaseLike, LinksDimensionsLike {
   clickId: string;
   customerId: string;
   name: string;
-  metadata?: JsonObject;
+  metadata?: LinksJsonObject;
 }
 
 /** A sale (structural subset of `@xtandard/links`' `SaleEvent`). */
@@ -110,7 +150,7 @@ export interface LinksSaleLike extends LinksEventBaseLike, LinksDimensionsLike {
   amount: number;
   currency: string;
   invoiceId?: string;
-  metadata?: JsonObject;
+  metadata?: LinksJsonObject;
 }
 
 /** Any links analytics event. */
@@ -348,7 +388,7 @@ export function fromLinksStoredEvent(
   assign("country", str(p.country));
   assign("continent", str(p.continent));
   assign("city", str(p.city));
-  assign("device", str(p.device));
+  assign("device", deviceOf(p.device));
   assign("os", str(p.os));
   assign("browser", str(p.browser));
   assign("referrerHost", str(p.referrer_host));
@@ -396,7 +436,9 @@ export function fromLinksStoredEvent(
     clickId: str(p.click_id) ?? "",
     customerId: str(p.customer_id) ?? "",
     name: str(p.name) ?? "",
-    ...(p.metadata && typeof p.metadata === "object" ? { metadata: p.metadata as JsonObject } : {}),
+    ...(p.metadata && typeof p.metadata === "object"
+      ? { metadata: p.metadata as LinksJsonObject }
+      : {}),
   };
   if (stored.event === names.lead) {
     return { type: "lead", id: str(p.lead_id) ?? "", ...conversion };

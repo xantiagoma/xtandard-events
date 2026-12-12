@@ -14,6 +14,9 @@ export {
   linksEventProperties,
 } from "./bridges/links.ts";
 export type {
+  LinksDeviceType,
+  LinksJsonObject,
+  LinksJsonValue,
   LinksAnalyticsEventLike,
   LinksAnalyticsQueryLike,
   LinksAnalyticsResultLike,

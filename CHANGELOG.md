@@ -20,6 +20,11 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
 
 ### 🩹 Fixes
 
+- **bridges/links:** `linksAnalyticsSink()` is assignable to the real `@xtandard/links` 0.4
+  `AnalyticsSink` with no cast (`createLinksCore({ analytics: linksAnalyticsSink(events) })`): clicks'
+  `device` is links' `DeviceType` union (`LinksDeviceType`; an unexpected stored value reads back as
+  `"unknown"`) and lead / sale `metadata` is links' JSON object (`LinksJsonObject`). A type test
+  checks it against the real package (test-only dependency).
 - **react/embed, elysia2:** one copy of each type. The `tsc`-emitted declarations of these two
   entries carried their own copy of the engine, schema and store types, so a root-created engine
   (for example one typed by a catalog) was not assignable to the `/elysia2` API ("Two different
