@@ -63,6 +63,10 @@ export const EXAMPLES: Record<string, ExampleConfig> = {
     "postgres",
     "the Drizzle Postgres store on PGlite: migrate, ingest, every report, plain SQL, a GDPR erase",
   ),
+  duckdb: script(
+    "duckdb",
+    "the DuckDB store: every report on a DuckDB file, plain SQL, a Parquet export queried directly and re-imported",
+  ),
   ecosystem: script(
     "ecosystem",
     "webhooks destinations, usage metering, audit of a GDPR erase, an A/B test from flag exposures (in-memory fakes)",

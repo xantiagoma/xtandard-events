@@ -46,3 +46,12 @@
   confirmed no file overlap), then switch events and open the links PR (agent t3k).
 - Known gap closed: the Next example runs under real `next dev` (Next 16.5.1, Turbopack): ingest
   `POST /events/v1/batch` → 200, `/api/checkout` in-process track, panel and `/config` 200.
+
+## 2026-12-11 — store/duckdb (worker events-duckdb)
+
+- `store/duckdb` on `@duckdb/node-api` (Node and Bun; conformance green on DuckDB 2.0.1 and 1.4.5
+  LTS): the shared SQL layer gains a `duckdb` engine (DDL branch) and a DuckDB JSON dialect; SQL is
+  rendered by Drizzle's Postgres dialect and bound natively. Parquet export / import on the port
+  (optional methods, gated conformance cases), the engine (`exportParquet` / `importParquet`) and
+  the CLI (`--store duckdb:<file>`, `export --format parquet` for any store, `import --format
+parquet`). No `kv()` on DuckDB (no kit DuckDB KV driver): the CLI keeps config in the file driver.

@@ -208,6 +208,7 @@ instead of people. → [Identity](./docs/IDENTITY.md)
 | --------------------------------- | ---------------------------------- | ------------------------------------------------------------------------ |
 | `@xtandard/events/store/postgres` | `createPostgresEventStore({ db })` | any Drizzle `pg-core` db: node-postgres, postgres.js, PGlite, Bun SQL    |
 | `@xtandard/events/store/sqlite`   | `createSqliteEventStore({ db })`   | any Drizzle `sqlite-core` db: bun:sqlite, better-sqlite3, libsql / Turso |
+| `@xtandard/events/store/duckdb`   | `createDuckdbEventStore({ path })` | in-process DuckDB (`@duckdb/node-api`), Parquet export / import          |
 | `@xtandard/events/store/memory`   | `createMemoryEventStore()`         | tests, demos — the reference implementation                              |
 
 `migrate()` creates the tables (or take the Drizzle schemas into drizzle-kit); `store.kv()` keeps
