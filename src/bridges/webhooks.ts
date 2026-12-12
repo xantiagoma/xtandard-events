@@ -258,11 +258,17 @@ function describe(event: Exclude<AfterEvent, { type: "ingest" }>): {
     }
     case "cohort.create":
     case "cohort.update":
-    case "cohort.delete":
+    case "cohort.delete": {
+      // Never the filter: its values may hold trait data (e.g. an email).
+      const { id, project, name, createdAt, updatedAt } = event.cohort;
       return {
-        payload: toJson({ cohort: event.cohort, actor: event.actor?.id ?? null }),
-        what: `${event.project}.${event.cohort.id}.${event.cohort.updatedAt}`,
+        payload: toJson({
+          cohort: { id, project, name, createdAt, updatedAt },
+          actor: event.actor?.id ?? null,
+        }),
+        what: `${project}.${id}.${updatedAt}`,
       };
+    }
   }
 }
 
