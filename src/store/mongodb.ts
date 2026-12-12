@@ -1606,13 +1606,17 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
     const c = await locks();
     const deadline = Date.now() + lockTimeoutMs;
     for (let attempt = 0; ; attempt++) {
+      const take = [{ $set: { owner, expiresAt: { $add: ["$$NOW", leaseMs] } } }];
+      // Take over a lapsed lease (atomic per document: one taker wins).
+      const lapsed = await c.updateOne(
+        { _id: project, $expr: { $lte: ["$expiresAt", "$$NOW"] } },
+        take,
+      );
+      if (lapsed.modifiedCount === 1) return owner;
       try {
-        // Matches only a lapsed lease; otherwise the upsert's insert hits the `_id` and fails.
-        await c.updateOne(
-          { _id: project, $expr: { $lte: ["$expiresAt", "$$NOW"] } },
-          [{ $set: { owner, expiresAt: { $add: ["$$NOW", leaseMs] } } }],
-          { upsert: true },
-        );
+        // Or create it: the filter never matches a held lease, so the upsert inserts — and the
+        // insert fails on `_id` while another process holds it.
+        await c.updateOne({ _id: project, owner: "" }, take, { upsert: true });
         return owner;
       } catch (error) {
         if (!isDuplicateKey(error)) throw error;

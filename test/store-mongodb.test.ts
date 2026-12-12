@@ -16,6 +16,30 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 120_000 });
 
 const MONGO_URL = process.env.MONGO_URL;
 
+/** A plain track event `n` of project `p` on 2026-01-05 (UTC). */
+const fixtureEvent = (p: string, n: number): StoredEvent => ({
+  id: `ev${String(n).padStart(6, "0")}`,
+  project: p,
+  messageId: `m${n}`,
+  type: "track",
+  event: "Clicked",
+  distinctId: "d1",
+  userId: null,
+  anonymousId: "d1",
+  groupId: null,
+  timestamp: Date.UTC(2026, 0, 5) + n,
+  receivedAt: Date.UTC(2026, 0, 5) + n,
+  sentAt: null,
+  properties: {},
+  traits: null,
+  context: {},
+  ip: null,
+  country: null,
+  region: null,
+  city: null,
+  bot: false,
+});
+
 test("likeToRegex: anchored, escapes, wildcards over code points", () => {
   expect(likeToRegex("Pro%")).toBe("^Pro.*$");
   expect(likeToRegex("Pro\\_x")).toBe("^Pro_x$");
@@ -291,6 +315,63 @@ describe.skipIf(!MONGO_URL)("mongodb (live)", () => {
           { field: "properties.v", filter: { kind: "text", operator: "eq", value: "$v" } },
         ]),
       ).toEqual([]);
+    });
+  });
+
+  describe("mongodb multi-writer (ADR 0015)", () => {
+    const project = () => `mw_${Math.random().toString(36).slice(2, 10)}`;
+
+    test("a lapsed lease is taken over; a held one times out", async () => {
+      const s = await make();
+      const p = project();
+      const locks = conn()
+        .db(dbName)
+        .collection<{ _id: string; owner: string; expiresAt: Date }>(s.collections.locks);
+      await locks.insertOne({ _id: p, owner: "crashed", expiresAt: new Date(Date.now() - 1000) });
+      expect(await s.withProjectLock!(p, async () => "ran")).toBe("ran");
+      expect(await locks.countDocuments({ _id: p })).toBe(0); // released
+
+      await locks.insertOne({ _id: p, owner: "alive", expiresAt: new Date(Date.now() + 60_000) });
+      const impatient = createMongoEventStore({ db: conn().db(dbName), lockTimeoutMs: 200 });
+      await expect(impatient.withProjectLock!(p, async () => "ran")).rejects.toThrow(/timed out/);
+      await locks.deleteOne({ _id: p });
+    });
+
+    test("reconcilePersons and rebuildRollups repair a crash's leftovers", async () => {
+      const s = await make();
+      const p = project();
+      const db = conn().db(dbName);
+      const { personId } = await s.ensurePerson(p, "d1", 1000);
+      await s.insertEvents([
+        { ...fixtureEvent(p, 1), distinctId: "d1" },
+        { ...fixtureEvent(p, 2), distinctId: "d2" },
+      ]);
+      // A crash between creating a person and claiming its id; an identity without a person;
+      // a rollup increment that never happened.
+      await db.collection(s.collections.persons).insertOne({
+        project: p,
+        id: "prs_orphan",
+        traits: {},
+        identified: false,
+        firstSeen: 1,
+        lastSeen: 1,
+        createdAt: 1,
+      });
+      await db
+        .collection(s.collections.identities)
+        .insertOne({ project: p, distinctId: "d2", personId: "prs_lost", createdAt: 1 });
+      await db.collection(s.collections.dailyRollups).deleteMany({ project: p });
+
+      expect(await s.reconcilePersons!(p, { graceMs: 0 })).toEqual({
+        emptyPersons: 1,
+        danglingIdentities: 1,
+        unresolvedEvents: 0,
+      });
+      expect(await s.getPerson(p, "prs_orphan")).toBeNull();
+      expect((await s.getPerson(p, "prs_lost"))?.distinctIds).toEqual(["d2"]);
+      expect((await s.getPerson(p, personId))?.distinctIds).toEqual(["d1"]);
+      expect(await s.rebuildRollups!(p)).toEqual({ rows: 1, fixed: 1 });
+      expect(await s.rebuildRollups!(p)).toEqual({ rows: 1, fixed: 0 });
     });
   });
 
