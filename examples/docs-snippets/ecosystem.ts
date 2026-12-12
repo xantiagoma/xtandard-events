@@ -1,11 +1,17 @@
-// ECOSYSTEM and README "Ecosystem bridges": the audit, webhooks and flags bridges.
+// ECOSYSTEM and README "Ecosystem bridges": the audit, webhooks, flags, entitlements and links bridges.
 import { createEvents } from "@xtandard/events";
 import { auditHooks, projectOf, type AuditRecorderLike } from "@xtandard/events/bridges/audit";
 import {
+  entitlementsMeter,
+  type EntitlementsConsumerLike,
+} from "@xtandard/events/bridges/entitlements";
+import {
   experimentFunnel,
+  experimentReport,
   flagsExposureTracker,
   type FlagEvaluationLike,
 } from "@xtandard/events/bridges/flags";
+import { linksAnalyticsSink, type LinksAnalyticsSinkLike } from "@xtandard/events/bridges/links";
 import {
   EVENTS_EVENT_TYPES,
   webhooksHooks,
@@ -63,3 +69,66 @@ const readout = await experimentFunnel(events, {
   to: "2026-12-15", // exposures in [from, to); conversions within windowMs (default 14 days)
 });
 readout.variants.map((v) => [v.variant, v.exposed, v.converted, v.conversion]);
+
+// … with significance.
+const report = await experimentReport(events, {
+  flag: "new-checkout",
+  conversion: "Order Completed", // or a step: { event, where }
+  from: "2026-12-01",
+  to: "2026-12-15",
+});
+report.variants.map((v) => [v.variant, v.rate, v.interval, v.comparison?.pValue ?? null]);
+export const needed = report.sampleSize?.perVariant;
+
+// Webhooks destinations.
+export const withDestinations = createEvents({
+  store,
+  hooks: webhooksHooks(webhooks, {
+    application: "my-app",
+    destinations: [
+      {
+        name: "crm",
+        eventType: "crm.events",
+        types: ["identify", "track"],
+        events: ["$identify", "Signed Up"],
+        where: [
+          { field: "properties.plan", filter: { kind: "text", operator: "ne", value: "free" } },
+        ],
+        format: "segment",
+        transform: (msg, stored) => ({ ...(msg as object), source: stored.project }),
+      },
+      { name: "warehouse", format: "segment", batch: { maxSize: 500 } }, // → events.batch
+      { name: "debug", sample: 0.1 },
+    ],
+  }),
+});
+
+// Entitlements metering (`createEntitlements(...)` from @xtandard/entitlements).
+declare const entitlements: EntitlementsConsumerLike;
+declare const log: { warn(message: string): void };
+export const metered = createEvents({
+  store,
+  hooks: entitlementsMeter(entitlements, {
+    meters: {
+      "api.calls": { event: "API Called", subject: (e) => e.groupId },
+      messages: {
+        event: ["Message Sent", "SMS Sent"],
+        subject: (e) => e.groupId,
+        quantity: (e) => Number(e.properties.count ?? 1),
+        where: [{ field: "properties.test", filter: { kind: "boolean", operator: "isNull" } }],
+      },
+    },
+    onDenied: ({ meter, subject }) => log.warn(`${subject} is over ${meter}`),
+  }),
+});
+
+// Links: `createLinks({ storage, analytics })` from @xtandard/links.
+declare function createLinks(options: {
+  storage: unknown;
+  analytics: LinksAnalyticsSinkLike;
+}): unknown;
+declare const linksStorage: unknown;
+export const links = createLinks({
+  storage: linksStorage,
+  analytics: linksAnalyticsSink(events, { project: "links" }),
+});

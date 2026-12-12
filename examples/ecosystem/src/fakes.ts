@@ -61,12 +61,24 @@ export function fakeFlags(options: { onEvaluation: (e: FlagEvaluationLike) => un
   };
 }
 
-/** `@xtandard/entitlements`: `consume(customer, feature, amount)` on in-memory counters. */
+/**
+ * `@xtandard/entitlements`: `consume(customer, feature, amount, { idempotencyKey })` on in-memory
+ * counters; a repeated idempotency key consumes nothing (`duplicate: true`).
+ */
 export function fakeEntitlements() {
   const usage = new Map<string, number>();
+  const claimed = new Set<string>();
   return {
     usage,
-    async consume(customer: string, feature: string, amount = 1) {
+    async consume(
+      customer: string,
+      feature: string,
+      amount = 1,
+      options: { idempotencyKey?: string } = {},
+    ) {
+      const claim = options.idempotencyKey && `${customer}/${options.idempotencyKey}`;
+      if (claim && claimed.has(claim)) return { allowed: true, duplicate: true };
+      if (claim) claimed.add(claim);
       const key = `${customer}:${feature}`;
       usage.set(key, (usage.get(key) ?? 0) + amount);
       return { allowed: true };

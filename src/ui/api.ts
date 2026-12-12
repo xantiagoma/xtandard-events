@@ -32,6 +32,7 @@ import type {
   WriteKey,
 } from "./types.ts";
 import { EventsApiError } from "./types.ts";
+import type { ExperimentReport, ExperimentReportOptions } from "../bridges/flags.ts";
 
 /**
  * The client (`@xtandard/kit/ui` `createApiClient`): relative paths by default, `same-origin`
@@ -237,4 +238,14 @@ export function downloadBlob(blob: Blob, filename: string): void {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
+/* ─── Experiments (the flags bridge's readout) ──────────────────────────────── */
+
+/** `POST experiments`: a flag's per-variant conversion, lift against the control, p-values. */
+export function experimentReport(
+  project: string,
+  body: Omit<ExperimentReportOptions, "project">,
+): Promise<ExperimentReport> {
+  return req<ExperimentReport>(`${p(project)}/experiments`, send("POST", body));
 }

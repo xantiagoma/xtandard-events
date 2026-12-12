@@ -27,6 +27,7 @@ import { PersonView } from "./views/PersonView.tsx";
 import { AccountsView } from "./views/AccountsView.tsx";
 import { AccountView } from "./views/AccountView.tsx";
 import { LiveView } from "./views/LiveView.tsx";
+import { ExperimentsView } from "./views/ExperimentsView.tsx";
 import { ProjectsView } from "./views/ProjectsView.tsx";
 import symbol from "./brand/symbol.svg?raw";
 import symbolLight from "./brand/symbol-light.svg?raw";
@@ -68,6 +69,14 @@ const NAV_TABS: NavTab[] = [
     requires: "events:read",
     viewer: true,
     capability: "retention",
+  },
+  {
+    path: "/experiments",
+    label: "Experiments",
+    match: (l) => l.startsWith("/experiments"),
+    requires: "events:read",
+    viewer: true,
+    capability: "funnels",
   },
   {
     path: "/people",
@@ -231,6 +240,9 @@ function AppShell({
       </Route>
       <Route path="/retention">
         <RetentionView />
+      </Route>
+      <Route path="/experiments">
+        <ExperimentsView />
       </Route>
       <Route path="/live">
         <LiveView />

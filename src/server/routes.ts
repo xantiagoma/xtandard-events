@@ -53,6 +53,7 @@ import type {
   EventListQuery,
   EventStoreCapabilities,
   FunnelQuery,
+  FunnelStep,
   RetentionQuery,
   TrendsQuery,
   Where,
@@ -64,10 +65,12 @@ import {
   VIEWER_TOKEN_PREFIX,
   verifyViewerToken,
 } from "../viewer.ts";
+import { experimentReport, type FunnelRunner } from "../bridges/flags.ts";
 import type { AnyEvents } from "./ingest.ts";
 import {
   createKeyBodySchema,
   createProjectBodySchema,
+  experimentBodySchema,
   reportBodySchema,
   updateProjectBodySchema,
   viewerTokenBodySchema,
@@ -665,6 +668,39 @@ const ROUTES: ApiRoute[] = [
     body: "RetentionQuery",
     response: { status: 200, schema: "RetentionResult", description: "Cohorts" },
     handle: report("retention"),
+  },
+  {
+    method: "POST",
+    path: "/api/projects/:project/experiments",
+    operationId: "experimentReport",
+    summary:
+      "Experiment readout of a flag: per-variant conversion, lift vs control, p-values, sample size",
+    tag: "reports",
+    action: "events:read",
+    resource: res("events"),
+    body: "ExperimentQuery",
+    response: { status: 200, schema: "ExperimentReport", description: "Variants" },
+    async handle(c) {
+      const body = await c.body(experimentBodySchema);
+      const { funnel } = c.ctx.events.query;
+      // A group-scoped viewer reads its account's exposures and conversions only.
+      const runner: FunnelRunner = {
+        query: {
+          funnel: (q) => {
+            const where = scopedWhere(c, q.where);
+            return funnel({ ...q, ...(where ? { where } : {}) });
+          },
+        },
+      };
+      const { conversion, ...rest } = body;
+      return json(
+        await experimentReport(runner, {
+          ...rest,
+          conversion: conversion as string | FunnelStep,
+          project: projectOf(c),
+        }),
+      );
+    },
   },
 
   // --- Events ---------------------------------------------------------------------------------

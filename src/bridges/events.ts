@@ -10,6 +10,7 @@ import type { AfterEvent, AfterEventType } from "../hooks/contract.ts";
 /** A bridged event name (without the `events.` prefix). */
 export type EventsEventName =
   | "tracked"
+  | "batch"
   | "person_merged"
   | "person_merge_refused"
   | "person_deleted"

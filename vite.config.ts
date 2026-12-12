@@ -22,6 +22,8 @@ export default defineConfig(
       "src/entry-bridges-audit.ts",
       "src/entry-bridges-webhooks.ts",
       "src/entry-bridges-flags.ts",
+      "src/entry-bridges-entitlements.ts",
+      "src/entry-bridges-links.ts",
       "src/entry-storage-memory.ts",
       "src/entry-storage-file.ts",
       "src/entry-storage-redis.ts",
