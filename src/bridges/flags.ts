@@ -14,7 +14,7 @@
  *
  * @example
  * ```ts
- * import { createOpenFeatureProvider } from "@xtandard/flags";
+ * import { createOpenFeatureProvider } from "@xtandard/flags/openfeature";
  * import { experimentFunnel, flagsExposureTracker } from "@xtandard/events/bridges/flags";
  *
  * const provider = createOpenFeatureProvider({

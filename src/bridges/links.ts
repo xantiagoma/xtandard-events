@@ -516,7 +516,7 @@ function sortRows<T extends LinksMetricsLike & { key: string }>(rows: T[]): T[] 
 
 /**
  * An `@xtandard/links` analytics sink backed by events (see the module doc). Pass it as
- * `createLinks({ analytics: linksAnalyticsSink(events, { project: "links" }) })`.
+ * `createLinksCore({ analytics: linksAnalyticsSink(events, { project: "links" }) })`.
  */
 export function linksAnalyticsSink(
   events: LinksEventsTarget,

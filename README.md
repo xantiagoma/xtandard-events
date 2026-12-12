@@ -300,7 +300,7 @@ const report = await experimentReport(events, {
   from,
   to,
 }); // lift, intervals, p-values, sample size
-createLinks({ storage, analytics: linksAnalyticsSink(events) }); // link clicks in the same store
+createLinksCore({ storage, analytics: linksAnalyticsSink(events) }); // link clicks in the same store
 ```
 
 Structural types only — events never imports a sibling at runtime. → [Ecosystem](./docs/ECOSYSTEM.md)

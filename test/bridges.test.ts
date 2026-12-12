@@ -2,9 +2,12 @@ import { describe, expect, test } from "vitest";
 import {
   AUDITED_EVENT_TYPES,
   auditHooks,
+  EVENTS_AUDIT_ACTIONS,
+  eventsAuditActions,
   type AuditRecordInputLike,
 } from "../src/bridges/audit.ts";
-import { maskKey, projectOf } from "../src/bridges/events.ts";
+import { EVENT_NAMES, maskKey, projectOf } from "../src/bridges/events.ts";
+import { cohort } from "../src/index.ts";
 import {
   EXPOSURE_EVENT,
   experimentFunnel,
@@ -45,6 +48,54 @@ async function identityScript(events: ReturnType<typeof setup>["events"]) {
   await events.track({ userId: "u1", event: "Signed Up" });
   await events.identify({ anonymousId: "anon-1", userId: "u1", traits: { email: "u1@x.test" } });
 }
+
+describe("EVENTS_AUDIT_ACTIONS", () => {
+  test("covers every audited hook type, exactly; the prefix is configurable", () => {
+    const names = AUDITED_EVENT_TYPES.map((t) => `events.${EVENT_NAMES[t]}`).sort();
+    expect(Object.keys(EVENTS_AUDIT_ACTIONS).sort()).toEqual(names);
+    // Every after-hook type but ingest is audited.
+    expect([...AUDITED_EVENT_TYPES].sort()).toEqual(
+      (Object.keys(EVENT_NAMES) as (keyof typeof EVENT_NAMES)[])
+        .filter((t) => t !== "ingest")
+        .sort(),
+    );
+    expect(Object.keys(eventsAuditActions("analytics."))).toContain("analytics.person_deleted");
+    for (const spec of Object.values(EVENTS_AUDIT_ACTIONS)) {
+      expect(spec).toMatchObject({ description: expect.any(String), group: "Analytics" });
+    }
+  });
+
+  test("every action the bridge emits is in the catalog, with its target types", async () => {
+    const recorded: AuditRecordInputLike[] = [];
+    const audit = { record: (input: AuditRecordInputLike) => void recorded.push(input) };
+    const { events } = setup({ hooks: auditHooks(audit) });
+    await events.track({ anonymousId: "a", event: "Viewed" });
+    await events.identify({ anonymousId: "a", userId: "u1" }); // merge
+    await events.identify({ userId: "u2" });
+    await events.identify({ anonymousId: "b", userId: "u3" });
+    await events.alias({ previousId: "u2", userId: "u1" }); // explicit merge
+    await events.identify({ anonymousId: "b", userId: "u1" }); // refused: b's person is identified
+    const person = (await events.persons.byDistinctId("default", "u1"))!;
+    for await (const _ of (await events.persons.export("default", person.id, { actor })).events);
+    await events.persons.delete("default", person.id, { actor });
+    const project = await events.projects.create({ id: "ios", name: "iOS" }, { actor });
+    await events.projects.update(project.id, { botMode: "keep" }, { actor });
+    const key = await events.keys.create("ios", { label: "app" }, { actor });
+    await events.keys.revoke(key.key, { actor });
+    const c = await events.cohorts.create("ios", { name: "Buyers", filter: cohort.did("Paid") });
+    await events.cohorts.update("ios", c.id, { name: "Purchasers" });
+    await events.cohorts.delete("ios", c.id);
+    await events.projects.delete("ios", { actor });
+
+    const emitted = new Set(recorded.map((r) => r.action));
+    expect([...emitted].sort()).toEqual(Object.keys(EVENTS_AUDIT_ACTIONS).sort());
+    for (const r of recorded) {
+      const spec = EVENTS_AUDIT_ACTIONS[r.action as keyof typeof EVENTS_AUDIT_ACTIONS];
+      expect(spec, r.action).toBeDefined();
+      for (const t of r.targets ?? []) expect(spec.targets).toContain(t.type);
+    }
+  });
+});
 
 describe("auditHooks", () => {
   test("records merges, erase, export, project and key changes; never ingest", async () => {

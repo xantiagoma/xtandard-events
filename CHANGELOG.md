@@ -3,6 +3,21 @@
 All notable changes to `@xtandard/events`. Versions follow ZeroVer (`0.x`); entries are generated
 from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)).
 
+## Unreleased
+
+### 🚀 Enhancements
+
+- **bridges/audit:** `EVENTS_AUDIT_ACTIONS` (and `eventsAuditActions(prefix)`) — the bridge's
+  action catalog, shaped like `@xtandard/audit`'s action specs, for
+  `defineActions({ ...mine, ...EVENTS_AUDIT_ACTIONS })`; a test checks every emitted action is in
+  it. Cohort changes are now audited by default.
+
+### 📖 Documentation
+
+- Sibling API names in the README, ECOSYSTEM.md and snippets match their current exports:
+  `createAuditCore`, `createLinksCore`, `createOpenFeatureProvider` from `@xtandard/flags/openfeature`,
+  `webhooks.publish`.
+
 ## v0.4.0
 
 [compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.3.0...v0.4.0)
