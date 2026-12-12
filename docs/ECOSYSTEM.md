@@ -92,7 +92,9 @@ const events = createEvents({
   `properties`, `traits`, `context`, the stored `ip` (hashed by default), geo, `bot`. The message
   `timestamp` is the event's time.
 - **Idempotency.** `events.tracked.<project>.<messageId>`: a client retry, a re-import or a
-  re-delivered hook publishes once.
+  re-delivered hook publishes once. Webhooks keys allow `a-z A-Z 0-9 . _ -` up to 256 characters:
+  a key with anything else (a space, non-ASCII) or longer gets its sanitized prefix plus a hash of
+  the raw key, so distinct messageIds never share a key.
 - **Order and failures.** A batch is published in order; one failed publish doesn't stop the rest,
   and the failures are rethrown together (an `AggregateError`) to `onHookError`.
 - **Engine changes.** The same bridge publishes `events.person_merged`, `.person_merge_refused`,

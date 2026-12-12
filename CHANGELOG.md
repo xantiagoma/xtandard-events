@@ -49,6 +49,10 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
   (`events:<len>:<project>:<len>:<messageId>:<meter>`): `(m.api, "calls")` and `(m, "api.calls")`
   no longer share a key (the second consume was dropped as a duplicate). Keys change on upgrade: a
   replay within entitlements' `idempotencyTtl` of an event metered before it is metered again.
+- **bridges/webhooks:** an idempotency key that isn't already key-safe (spaces, non-ASCII, over
+  256 characters) gets a hash of the raw key after its sanitized prefix, so `"a b"` and `"a_b"` (or
+  two non-ASCII ids of one length) are no longer delivered once between them. Safe keys are
+  unchanged.
 
 ## v0.4.0
 

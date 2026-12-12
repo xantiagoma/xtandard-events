@@ -188,6 +188,24 @@ describe("webhooksHooks", () => {
     });
   });
 
+  test("idempotency keys stay distinct when messageIds aren't key-safe or are long", async () => {
+    const { published, webhooks } = publisher();
+    const { events } = setup({ hooks: webhooksHooks(webhooks, { application: "app" }) });
+    const long = "x".repeat(199); // ingest caps messageIds at 200
+    const ids = ["a b", "a_b", "é1", "ü1", `${long}1`, `${long}2`, "plain-id.1"];
+    for (const messageId of ids) await events.track({ userId: "u1", event: "E", messageId });
+    const keys = published
+      .filter((p) => p.input.eventType === "events.tracked")
+      .map((p) => p.input.idempotencyKey!);
+    expect(keys).toHaveLength(ids.length);
+    expect(new Set(keys).size).toBe(ids.length);
+    for (const k of keys) expect(k).toMatch(/^[\w.-]{1,256}$/);
+    // Already safe keys are unchanged.
+    expect(keys.at(-1)).toBe("events.tracked.default.plain-id.1");
+    expect(keys[1]).toBe("events.tracked.default.a_b");
+    expect(keys[0]).toMatch(/^events\.tracked\.default\.a_b\.[0-9a-f]{16}$/);
+  });
+
   test("predicate filter, bots skipped unless included, types filter", async () => {
     const bot = "Googlebot/2.1 (+http://www.google.com/bot.html)";
     for (const includeBots of [false, true]) {
