@@ -14,6 +14,7 @@ export default defineConfig(
       "src/entry-store-postgres.ts",
       "src/entry-store-sqlite.ts",
       "src/entry-store-mysql.ts",
+      "src/entry-store-timescale.ts",
       "src/entry-hooks-log.ts",
       "src/entry-bridges-audit.ts",
       "src/entry-bridges-webhooks.ts",
