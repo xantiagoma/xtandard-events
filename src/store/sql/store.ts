@@ -141,6 +141,7 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
   const capabilities: EventStoreCapabilities = {
     ...DEFAULT_CAPABILITIES,
     identityLocks: projectLock !== undefined,
+    transactions: projectLock !== undefined,
     ...options.capabilities,
   };
   const newId = options.generateId ?? newPersonId;

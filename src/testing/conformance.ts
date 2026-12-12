@@ -778,6 +778,109 @@ export function runEventStoreConformance(
       });
     });
 
+    describe("multi-writer (ADR 0015)", () => {
+      test("withProjectLock is present iff capabilities.identityLocks; writes through the view persist", async (s) => {
+        expect(typeof s.withProjectLock === "function").toBe(s.capabilities.identityLocks === true);
+        if (!s.capabilities.identityLocks || !s.withProjectLock) return;
+        const p = freshProject("lock");
+        const out = await s.withProjectLock(p, async (view) => {
+          const { personId } = await view.ensurePerson(p, "d1", BASE);
+          await view.linkIdentity(p, "d2", personId);
+          await view.insertEvents([makeEvent(p, { distinctId: "d2" })]);
+          // reads through the view see the transaction's own writes
+          expect((await view.resolve(p, ["d1", "d2"])).size).toBe(2);
+          return personId;
+        });
+        const resolved = await s.resolve(p, ["d1", "d2"]);
+        expect(resolved.get("d1")).toBe(out);
+        expect(resolved.get("d2")).toBe(out);
+        expect((await s.events({ project: p, personId: out })).items.length).toBe(1);
+      });
+
+      test("withProjectLock: holders of one project run one at a time", async (s) => {
+        if (!s.capabilities.identityLocks || !s.withProjectLock) return;
+        const p = freshProject("lock_seq");
+        const log: string[] = [];
+        const hold = (tag: string, ms: number) =>
+          s.withProjectLock!(p, async (view) => {
+            log.push(`${tag}<`);
+            await view.ensurePerson(p, tag, BASE);
+            await new Promise((r) => setTimeout(r, ms));
+            log.push(`>${tag}`);
+          });
+        await Promise.all([hold("a", 60), hold("b", 1), hold("c", 1)]);
+        for (let i = 0; i < log.length; i += 2) {
+          expect(log[i + 1]).toBe(`>${log[i]!.slice(0, -1)}`);
+        }
+        expect((await s.resolve(p, ["a", "b", "c"])).size).toBe(3);
+      });
+
+      test("withProjectLock: a throw rolls back the view's writes (capabilities.transactions)", async (s) => {
+        if (!s.capabilities.identityLocks || !s.capabilities.transactions || !s.withProjectLock) {
+          return;
+        }
+        const p = freshProject("lock_rb");
+        let threw = false;
+        try {
+          await s.withProjectLock(p, async (view) => {
+            await view.ensurePerson(p, "d1", BASE);
+            await view.insertEvents([makeEvent(p)]);
+            throw new Error("boom");
+          });
+        } catch {
+          threw = true;
+        }
+        expect(threw).toBe(true);
+        expect((await s.resolve(p, ["d1"])).size).toBe(0);
+        expect((await s.events({ project: p })).items.length).toBe(0);
+        // the lock is free again
+        await s.withProjectLock(p, async (view) => void (await view.ensurePerson(p, "d1", BASE)));
+        expect((await s.resolve(p, ["d1"])).size).toBe(1);
+      });
+
+      test("reconcilePersons: a consistent project is unchanged; unmapped non-bot events are counted", async (s) => {
+        if (!s.reconcilePersons) return;
+        const p = freshProject("rec");
+        const { personId } = await s.ensurePerson(p, "d1", BASE);
+        await s.linkIdentity(p, "d2", personId);
+        await s.insertEvents([
+          makeEvent(p, { distinctId: "d1" }),
+          makeEvent(p, { distinctId: "x" }),
+          makeEvent(p, { distinctId: "x" }),
+          makeEvent(p, { distinctId: "y", bot: true }),
+        ]);
+        const before = await s.getPerson(p, personId);
+        expect(await s.reconcilePersons(p, { graceMs: 0 })).toEqual({
+          emptyPersons: 0,
+          danglingIdentities: 0,
+          unresolvedEvents: 2,
+        });
+        expect(await s.getPerson(p, personId)).toEqual(before);
+        expect((await s.reconcilePersons(p, { graceMs: 0 })).emptyPersons).toBe(0);
+      });
+
+      test("rebuildRollups: correct rollups need no fix; trends still answer from rollups", async (s) => {
+        if (!s.rebuildRollups) return;
+        expect(s.capabilities.rollups).toBe(true);
+        const p = freshProject("rr");
+        const ids = await loadReportFixtures(s, p);
+        const q = {
+          project: p,
+          from: "2026-03-02",
+          to: "2026-03-23",
+          interval: "day" as const,
+          series: [{ event: "$any", math: "total" as const }],
+        };
+        const before = await s.trends(q);
+        const first = await s.rebuildRollups(p);
+        expect(first.fixed).toBe(0);
+        expect(first.rows > 0).toBe(true);
+        await s.deletePerson(p, ids.u1!);
+        expect((await s.rebuildRollups(p)).fixed).toBe(0);
+        expect((await s.trends(q)).lines[0]!.total).toBe(before.lines[0]!.total - 7);
+      });
+    });
+
     describe("parquet (capabilities.parquet)", () => {
       /** A temp directory (Node / Bun file system), removed after `fn`. */
       async function inTempDir(fn: (dir: string) => Promise<void>): Promise<void> {

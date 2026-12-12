@@ -59,6 +59,11 @@ export interface EventStoreCapabilities {
    * process are serialized (the engine's in-process mutex). Default `false`.
    */
   identityLocks?: boolean;
+  /**
+   * `withProjectLock()` runs in one transaction: its writes commit or roll back together (the
+   * SQL stores). `false` for a lock without rollback (MongoDB's lease). Default `false`.
+   */
+  transactions?: boolean;
 }
 
 /** The 0.1 defaults every bundled store reports (stores may lower them). */
@@ -77,6 +82,7 @@ export const DEFAULT_CAPABILITIES: EventStoreCapabilities = {
   timeZones: false,
   sampled: false,
   identityLocks: false,
+  transactions: false,
 };
 
 // ─── Shared query pieces ────────────────────────────────────────────────────────────────────
