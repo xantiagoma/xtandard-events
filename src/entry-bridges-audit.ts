@@ -5,7 +5,13 @@
  *
  * @module bridges/audit
  */
-export { AUDITED_EVENT_TYPES, auditHooks } from "./bridges/audit.ts";
+export {
+  AUDITED_EVENT_TYPES,
+  auditHooks,
+  EVENTS_AUDIT_ACTIONS,
+  SYSTEM_ACTOR,
+  eventsAuditActions,
+} from "./bridges/audit.ts";
 export type {
   AuditActorLike,
   AuditedEvent,
@@ -15,5 +21,7 @@ export type {
   AuditRecorderLike,
   AuditRecordInputLike,
   AuditTargetLike,
+  EventsAuditAction,
+  EventsAuditActionSpec,
 } from "./bridges/audit.ts";
 export { EVENT_NAMES, maskKey, projectOf, type EventsEventName } from "./bridges/events.ts";

@@ -14,10 +14,10 @@
  *
  * @example
  * ```ts
- * import { createAudit } from "@xtandard/audit";
+ * import { createAuditCore } from "@xtandard/audit";
  * import { auditHooks } from "@xtandard/events/bridges/audit";
  *
- * const audit = createAudit({ storage });
+ * const audit = createAuditCore({ storage });
  * const events = createEvents({ store, hooks: auditHooks(audit, { tenant: "acme" }) });
  * // events.persons.delete(…) → audit event "events.person_deleted"
  * ```
@@ -64,10 +64,18 @@ export interface AuditRecordInputLike {
   description?: string;
 }
 
-/** Anything with an `@xtandard/audit`-compatible `record`. */
+/**
+ * Anything with an `@xtandard/audit`-compatible `record`. The parameter is `never` so a typed
+ * `AuditCore<typeof actions>` (whose `record` only accepts its catalog's actions) is assignable;
+ * the bridge passes an {@link AuditRecordInputLike} whose actions are in
+ * {@link EVENTS_AUDIT_ACTIONS} — merge that into your catalog.
+ */
 export interface AuditRecorderLike {
-  record(input: AuditRecordInputLike): unknown;
+  record(input: never): unknown;
 }
+
+/** The actor recorded for changes no operator made (merges during ingest, unattributed calls). */
+export const SYSTEM_ACTOR: Readonly<AuditActorLike> = { id: "system:events", type: "system" };
 
 /** The `after` hook types the audit bridge records (every type but `ingest`). */
 export type AuditedEventType = Exclude<AfterEventType, "ingest">;
@@ -83,7 +91,70 @@ export const AUDITED_EVENT_TYPES: readonly AuditedEventType[] = [
   "project.delete",
   "key.create",
   "key.revoke",
+  "cohort.create",
+  "cohort.update",
+  "cohort.delete",
 ];
+
+/**
+ * One action of the audit bridge, shaped like `@xtandard/audit`'s `ActionSpec` (structurally
+ * compatible, so it goes straight into `defineActions`). No metadata validator: the metadata is
+ * a compact JSON summary.
+ */
+export interface EventsAuditActionSpec {
+  description: string;
+  group: string;
+  /** Target types the action carries. */
+  targets: string[];
+}
+
+const ACTION_SPECS: Readonly<Record<AuditedEventType, Omit<EventsAuditActionSpec, "group">>> = {
+  "person.merge": { description: "Two persons were merged", targets: ["person"] },
+  "person.merge_refused": {
+    description: "A merge of two identified persons was refused",
+    targets: ["person"],
+  },
+  "person.delete": { description: "A person was erased (GDPR)", targets: ["person"] },
+  "person.export": { description: "A person's data was exported (GDPR)", targets: ["person"] },
+  "project.create": { description: "A project was created", targets: ["project"] },
+  "project.update": { description: "A project was updated", targets: ["project"] },
+  "project.delete": {
+    description: "A project and all its data were deleted",
+    targets: ["project"],
+  },
+  "key.create": { description: "A write key was created", targets: ["project", "write_key"] },
+  "key.revoke": { description: "A write key was revoked", targets: ["project", "write_key"] },
+  "cohort.create": { description: "A saved cohort was created", targets: ["project", "cohort"] },
+  "cohort.update": { description: "A saved cohort was updated", targets: ["project", "cohort"] },
+  "cohort.delete": { description: "A saved cohort was deleted", targets: ["project", "cohort"] },
+};
+
+/** The action names the audit bridge emits with the default `events.` prefix. */
+export type EventsAuditAction = `events.${(typeof EVENT_NAMES)[AuditedEventType]}`;
+
+/**
+ * The audit bridge's action catalog for a given prefix (default `"events."`, the bridge's default):
+ * merge it into your `defineActions` catalog so the bridge's events are accepted.
+ *
+ * ```ts
+ * const actions = defineActions({ ...mine, ...eventsAuditActions("analytics.") });
+ * ```
+ */
+export function eventsAuditActions(prefix = "events."): Record<string, EventsAuditActionSpec> {
+  const out: Record<string, EventsAuditActionSpec> = {};
+  for (const type of Object.keys(ACTION_SPECS) as AuditedEventType[]) {
+    out[`${prefix}${EVENT_NAMES[type]}`] = { ...ACTION_SPECS[type], group: "Analytics" };
+  }
+  return out;
+}
+
+/**
+ * Every action the audit bridge can emit (default prefix), for `@xtandard/audit`'s
+ * `defineActions({ ...mine, ...EVENTS_AUDIT_ACTIONS })`.
+ */
+export const EVENTS_AUDIT_ACTIONS = eventsAuditActions() as Readonly<
+  Record<EventsAuditAction, EventsAuditActionSpec>
+>;
 
 /** An `after` event the audit bridge records. */
 export type AuditedEvent = Exclude<AfterEvent, { type: "ingest" }>;
@@ -99,6 +170,12 @@ export interface AuditHooksOptions {
   actionPrefix?: string;
   /** Only record these hook event types. Default: {@link AUDITED_EVENT_TYPES}. */
   events?: readonly AuditedEventType[];
+  /**
+   * The actor of changes without an operator (identity merges during ingest, calls without
+   * `{ actor }`): `@xtandard/audit` rejects actor-less events. Default {@link SYSTEM_ACTOR}
+   * (`{ id: "system:events", type: "system" }`); `false` leaves the actor out.
+   */
+  systemActor?: AuditActorLike | false;
 }
 
 const actorOf = (actor: Actor | null): AuditActorLike | undefined => {
@@ -226,9 +303,12 @@ export function auditHooks(audit: AuditRecorderLike, options: AuditHooksOptions 
       };
       const tenant = typeof options.tenant === "function" ? options.tenant(event) : options.tenant;
       if (tenant) input.tenant = tenant;
-      const actor = "actor" in event ? actorOf(event.actor) : undefined;
+      const system = options.systemActor === undefined ? SYSTEM_ACTOR : options.systemActor;
+      const actor =
+        ("actor" in event ? actorOf(event.actor) : undefined) ??
+        (system ? { ...system } : undefined);
       if (actor) input.actor = actor;
-      await audit.record(input);
+      await (audit.record as (input: AuditRecordInputLike) => unknown)(input);
     },
   };
 }
