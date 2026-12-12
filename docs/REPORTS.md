@@ -1,7 +1,9 @@
 # Reports
 
-Four questions, answered on the database you already run: **how much** (trends), **how far**
-(funnels), **who comes back** (retention) and **what exactly happened** (timelines). They are
+Five questions, answered on the database you already run: **how much** (trends), **how far**
+(funnels, in order or any order), **who comes back** (retention), **what happens next**
+(paths) and **what exactly happened** (timelines) — each narrowable to a
+[saved cohort](#saved-cohorts). They are
 `events.query.*` and `events.persons.*` / `events.groups.*` in-process, the same calls behind the
 HTTP API (`POST /api/projects/:project/trends`, …), the admin panel, the widget and the React
 hooks (ADR 0005).
@@ -145,6 +147,29 @@ Ana bought a day after signing up; Ben never bought; Cleo bought 16 days later �
   `result.breakdown`). That is how the [flags bridge](./ECOSYSTEM.md#flags--bridgesflags) reads an
   experiment out by variant.
 
+### Any order
+
+`order: "unordered"` asks "how many did at least k of these steps, in any order?" (ADR 0016):
+
+```ts
+await events.query.funnel({
+  project: "default",
+  from: "2026-03-01",
+  to: "2026-04-01",
+  steps: [{ event: "Purchased" }, { event: "Signed Up" }],
+  order: "unordered",
+});
+// counts: [3, 1] — everyone did one of them, only Ana did both within 14 days
+// (in order, the same steps give [2, 0]: nobody signed up after buying)
+```
+
+- **Any step anchors.** Every in-range event matching any step starts a candidate chain at `ta`; a
+  step is completed by its first matching event in `[ta, ta + windowMs]`.
+- **`count` at step k** = units that completed at least k + 1 steps. Labels stay the query's.
+- **`avgSecondsFromPrevious`** is the gap between the k-th and (k+1)-th completed step times.
+- **Breakdown** reads the anchor event. Stores without `capabilities.unorderedFunnels` answer
+  `ReportLimitError`.
+
 ## Retention
 
 Of the people who started in a given week, how many came back in each week after?
@@ -175,6 +200,89 @@ week after.
 - **`where`** filters the start event (with `startEvent`) and the return events.
 - **`timeZone`** — cohorts and periods are local days / weeks of the zone; period k is the k-th
   local day or week after the cohort's (not k × 24 h), see [Time zones](#time-zones).
+
+## Saved cohorts
+
+A saved cohort is a named filter over persons — "bought twice", "on the pro plan and active this
+week" — that every report can be narrowed to (ADR 0016). It lives in the project's config storage
+(`evt/cohorts/{project}/{id}`), never as rows: membership is computed when a report runs, so a
+cohort is always current.
+
+```ts
+import { cohort } from "@xtandard/events";
+
+const buyers = await events.cohorts.create("default", {
+  name: "Repeat buyers",
+  filter: cohort.did("Purchased", { atLeast: 2 }),
+});
+await events.cohorts.count("default", buyers.id); // 1 (Ana)
+await events.cohorts.members("default", buyers.id); // { items: ["prs_…"], next: null }
+
+await events.query.trends({
+  project: "default",
+  from: "2026-03-01",
+  to: "2026-04-01",
+  interval: "week",
+  series: [{ event: "Purchased", math: "total" }],
+  cohort: buyers.id, // or an inline filter
+}); // total 2: Ana's purchases; Cleo's doesn't count
+```
+
+| Builder                                         | A person matches when                                                                             |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `cohort.did(event, { atLeast, within, where })` | at least `atLeast` (default 1) matching events (`"$any"`: any activity) in the last `within` days |
+| `cohort.didNot(event, { within, where })`       | none of those events                                                                              |
+| `cohort.traits(where)`                          | their **person** traits match (`traits.<path>` fields only)                                       |
+| `cohort.and(...filters)` / `cohort.or(...)`     | all / any match                                                                                   |
+
+- **Universe.** The project's persons. Events count for their person through the identities
+  table; ids that map to no person count for no one. A person with no events matches `didNot`.
+- **`within`** is whole days before `asOf` (1 to `maxRangeDays`); without it, all history.
+- **As a report filter**, `cohort` (a saved id or an inline filter) is accepted by trends,
+  funnels, retention and [paths](#paths). An event counts only when its person is a member, and
+  membership is evaluated **as of the report's `to`**, so a closed range reads the same tomorrow.
+  An unknown id is a `NotFoundError`.
+- **Limits.** 20 nodes, depth 4, `atLeast` ≤ 10 000, 500 cohorts per project, names ≤ 200
+  characters. Members page by person id (default 100, max 1000); `groupId` keeps one account's.
+- **Hooks** `cohort.create` / `cohort.update` / `cohort.delete`. Deleting a project deletes its
+  cohorts. Stores without `capabilities.cohorts` refuse cohort filters (`ReportLimitError`) and
+  member lists (`UnsupportedError`).
+
+## Paths
+
+What do people do right after an event — or right before it? (ADR 0016)
+
+```ts
+await events.query.paths({
+  project: "default",
+  from: "2026-03-01",
+  to: "2026-04-01",
+  end: "Purchased",
+  steps: 3,
+  windowMs: 30 * 86_400_000,
+});
+// { direction: "before", units: 2,
+//   nodes: [{ step: 0, event: "Purchased", count: 2, dropOff: 0 },
+//           { step: 1, event: "Signed Up", count: 2, dropOff: 1 },
+//           { step: 2, event: "$page", count: 1, dropOff: 0 }],
+//   links: [{ step: 0, from: "Purchased", to: "Signed Up", count: 2, avgSeconds: 734400 },
+//           { step: 1, from: "Signed Up", to: "$page", count: 1, avgSeconds: 3600 }] }
+```
+
+Ana and Cleo bought; both had signed up before, and Ana had viewed the pricing page before that.
+
+- **Anchor.** `start: "X"` — each unit's first X in `[from, to)`, read forward. `end: "X"` — the
+  first X in range, read backward. Neither — each unit's first activity in range, forward.
+- **Sequence.** The anchor, then the unit's activity events (`track` / `page` / `screen`, matching
+  `where`, not in `exclude`) within `windowMs` (default 1 day, max 30 days) in time order — newest
+  first when reading backward — cut to `steps` (2–6, default 4). `collapseRepeats` drops an event
+  equal to the previous one.
+- **Nodes** `{ step, event, count, dropOff }` and **links** `{ step, from, to, count, avgSeconds }`.
+  `dropOff` = units whose path ends at that node.
+- **Top N.** Per step the `limit` (default 10, max 50) most common events keep their name; the rest
+  merge into one `"$other"` node. Counts are conserved: a node equals its incoming links, and
+  its outgoing links plus `dropOff` equal its count — so the Sankey adds up.
+- **`unit: "group"`** follows accounts; **`cohort`** keeps members' events only.
 
 ## Time zones
 
@@ -241,16 +349,19 @@ does).
 
 ## Limits and errors
 
-| Limit                 | Default | Error              |
-| --------------------- | ------- | ------------------ |
-| range                 | 366 d   | `ReportLimitError` |
-| trends series         | 5       | `ReportLimitError` |
-| funnel steps          | 2–6     | `ReportLimitError` |
-| funnel window         | 90 d    | `ReportLimitError` |
-| retention periods     | 1–26    | `ReportLimitError` |
-| breakdown `limit`     | 50      | `ReportLimitError` |
-| malformed query       | —       | `ValidationError`  |
-| store can't answer it | —       | `UnsupportedError` |
+| Limit                 | Default           | Error              |
+| --------------------- | ----------------- | ------------------ |
+| range                 | 366 d             | `ReportLimitError` |
+| trends series         | 5                 | `ReportLimitError` |
+| funnel steps          | 2–6               | `ReportLimitError` |
+| funnel window         | 90 d              | `ReportLimitError` |
+| retention periods     | 1–26              | `ReportLimitError` |
+| breakdown `limit`     | 50                | `ReportLimitError` |
+| path steps / window   | 2–6, 30 d         | `ReportLimitError` |
+| path `limit`          | 50                | `ReportLimitError` |
+| cohort filter         | 20 nodes, depth 4 | `ValidationError`  |
+| malformed query       | —                 | `ValidationError`  |
+| store can't answer it | —                 | `UnsupportedError` |
 
 Over HTTP the first two are `400` responses with the error's `name`, `UnsupportedError` is `501`. A store may lower the limits through
 its `capabilities`.

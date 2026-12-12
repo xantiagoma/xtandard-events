@@ -101,3 +101,17 @@ parquet`). No `kv()` on DuckDB (no kit DuckDB KV driver): the CLI keeps config i
   entitlements metering, links sink) released from CI.
 - In progress: cohorts / paths / unordered funnels (t12r, ADR 0016), Tinybird + Analytics Engine
   (t12s, companion identity).
+
+## 2026-12-11 — cohorts, paths, unordered funnels (worker events-reports, ADR 0016)
+
+- Hand-computed fixtures (28 conformance cases) → reference → every store: memory, Postgres,
+  SQLite / libsql, DuckDB, MySQL / MariaDB, Timescale (shared Drizzle layer,
+  `src/store/sql/reports2.ts`), ClickHouse (string SQL, `lagInFrame` / `leadInFrame`) and MongoDB
+  (`$setWindowFields`; cohort members as set algebra, then `$in`). Flags `unorderedFunnels`,
+  `cohorts`, `paths`.
+- Saved cohorts on kit KV (`evt/cohorts/{project}/{id}`), `events.cohorts.*`, hooks
+  `cohort.create|update|delete` (bridges: event names, audit, webhooks without the filter),
+  `cohorts:write` (analyst, admin), routes + OpenAPI, `usePaths` / `useCohorts` /
+  `useCohortMembers`.
+- Panel: Paths (hand-written SVG Sankey), Cohorts (builder, live size, members), a cohort picker in
+  Insights / Funnels / Retention / Paths, an any-order switch on Funnels.

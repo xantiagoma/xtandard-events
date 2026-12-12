@@ -41,6 +41,10 @@ behind your own gateway, never on the internet.
 | `keys:read`           | list write keys                                                              |          |
 | `keys:write`          | create and revoke write keys                                                 | ✓        |
 | `viewer-token:create` | mint viewer tokens for the widget                                            | ✓        |
+| `cohorts:write`       | create, update and delete saved cohorts (ADR 0016)                           | ✓        |
+
+Reading cohort definitions and sizes is `events:read`; a cohort's member list enumerates persons,
+so it needs `persons:read` too. `cohorts:write` can't be granted to viewer tokens.
 
 Mutating actions answer `423` on a read-only panel (`readonly: true`) and are removed from
 `/config`'s `allowed` there, so the UI hides those buttons.
@@ -75,11 +79,11 @@ They are the kit's providers, typed with this package's actions and resources.
 
 `rolesAuthorization()` without a policy uses `DEFAULT_ROLE_POLICY`:
 
-| Role      | Actions                                                        |
-| --------- | -------------------------------------------------------------- |
-| `viewer`  | `events:read`, `persons:read`, `projects:read`, `keys:read`    |
-| `analyst` | viewer + `persons:export`, `export:run`, `viewer-token:create` |
-| `admin`   | everything (`"*"`)                                             |
+| Role      | Actions                                                                         |
+| --------- | ------------------------------------------------------------------------------- |
+| `viewer`  | `events:read`, `persons:read`, `projects:read`, `keys:read`                     |
+| `analyst` | viewer + `persons:export`, `export:run`, `viewer-token:create`, `cohorts:write` |
+| `admin`   | everything (`"*"`)                                                              |
 
 Only `admin` may delete projects (`projects:delete` is in no other default role), so a policy can
 let an operator edit projects (`projects:write`) without letting it wipe one. Pass your own

@@ -23,16 +23,18 @@ Served under the panel's `basePath`. It talks to the HTTP API (`/config`, `/api/
 Report state (series, steps, filters, range, breakdown) lives in the URL (`?q=`), so every report
 is a link you can share; the project is `?project=`.
 
-| View        | What it shows / does                                                                                                                                                                                                                                                                  |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Insights    | up to five series (an event from the project's event names, or **Any event**, × total / unique people / unique accounts / sum of a property), day or week, one breakdown field, property filters, a date range, a time zone; line or bar chart + table                                |
-| Funnels     | ordered steps, a conversion window, people or accounts, breakdown, filters; bars with conversion % and the median-free average time between steps, and a step table                                                                                                                   |
-| Retention   | a start event (or first seen) and a return event, day or week, number of periods, a time zone; the cohort heatmap with an average row                                                                                                                                                 |
-| Experiments | the flags seen in `Experiment Viewed` exposures; for a flag, a conversion event and a window: each variant's rate with its 95 % interval (bars + table), lift against the control, p-value, significance and the sample size needed ([Ecosystem](./ECOSYSTEM.md#flags--bridgesflags)) |
-| People      | search by trait or distinct id; a person: traits, distinct ids, accounts, the timeline (infinite scroll), **Export data** (GDPR, JSON) and **Delete** (confirmed by typing the person id)                                                                                             |
-| Accounts    | search; an account: traits, members and the account's timeline                                                                                                                                                                                                                        |
-| Live        | new events as they arrive (polls `events?after=` every 2 s), pause / resume, filter by event, expand an event to see every field                                                                                                                                                      |
-| Projects    | create a project; its settings (name, IP handling, bots, accounts from write keys, report time zone), write keys (create, copy, revoke), install snippets (analytics.js, analytics-node, HTTP), widget tokens and an NDJSON export                                                    |
+| View        | What it shows / does                                                                                                                                                                                                                                                                                     |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Insights    | up to five series (an event from the project's event names, or **Any event**, × total / unique people / unique accounts / sum of a property), day or week, one breakdown field, property filters, a date range, a time zone; line or bar chart + table                                                   |
+| Funnels     | steps **in order** or **in any order**, a conversion window, people or accounts, breakdown, filters, a saved cohort; bars with conversion % and the median-free average time between steps, and a step table                                                                                             |
+| Retention   | a start event (or first seen) and a return event, day or week, number of periods, a time zone, a saved cohort; the cohort heatmap with an average row                                                                                                                                                    |
+| Paths       | after or before an event (or from each person's first event), 2–6 steps, a window, events per step, keep or collapse repeats, excluded events, filters, people or accounts, a saved cohort; a hand-drawn SVG Sankey (hover a node for its drop-off, a band for the average time) and a transitions table |
+| Cohorts     | saved cohorts; a builder of "all of" / "any of" conditions — did an event at least N times in the last D days, did not, has person traits — with a live size; save, edit, delete (`cohorts:write`); a saved cohort's members, linked to their person pages (`persons:read`)                              |
+| Experiments | the flags seen in `Experiment Viewed` exposures; for a flag, a conversion event and a window: each variant's rate with its 95 % interval (bars + table), lift against the control, p-value, significance and the sample size needed ([Ecosystem](./ECOSYSTEM.md#flags--bridgesflags))                    |
+| People      | search by trait or distinct id; a person: traits, distinct ids, accounts, the timeline (infinite scroll), **Export data** (GDPR, JSON) and **Delete** (confirmed by typing the person id)                                                                                                                |
+| Accounts    | search; an account: traits, members and the account's timeline                                                                                                                                                                                                                                           |
+| Live        | new events as they arrive (polls `events?after=` every 2 s), pause / resume, filter by event, expand an event to see every field                                                                                                                                                                         |
+| Projects    | create a project; its settings (name, IP handling, bots, accounts from write keys, report time zone), write keys (create, copy, revoke), install snippets (analytics.js, analytics-node, HTTP), widget tokens and an NDJSON export                                                                       |
 
 **Time zones** (ADR 0014). Reports bucket by the project's **report time zone**, set in the project
 settings card (default UTC). Insights and Retention have a **Time zone** select. Its first option,
@@ -41,6 +43,11 @@ in the URL. Date ranges count local days of the zone in use: "Last 7 days" ends 
 midnight, and custom ranges are local dates. Funnels use the project's zone for their range. Axis
 and tooltip labels show each bucket's local date. A store without `capabilities.timeZones` hides
 the select and locks the setting to UTC.
+
+**Cohorts** (ADR 0016). Insights, Funnels, Retention and Paths have a **Cohort** field listing the
+project's saved cohorts; picking one counts only its members' events, membership as of the end of
+the range. The choice is kept in the URL. Paths, Cohorts, the field and Funnels' **Step order**
+switch appear only when the store reports `capabilities.paths`, `cohorts` and `unorderedFunnels`.
 
 ![Funnels](./assets/screenshots/ui-funnels-light.png)
 ![Retention](./assets/screenshots/ui-retention-dark.png)
@@ -54,15 +61,15 @@ with the project's first write key, pointed at this panel.
 
 `GET /config` reports the principal and the actions it may run (`allowed`): `events:read`,
 `persons:read`, `persons:write`, `persons:export`, `export:run`, `projects:read`, `projects:write`,
-`projects:delete`, `keys:read`, `keys:write`, `viewer-token:create`. The SPA hides the tabs and controls the principal
-can't use — People and Accounts need `persons:read`, Projects `projects:read`, Delete
-`persons:write`, Export `persons:export`, a project's Delete `projects:delete`. `readonly: true` hides every write (the API answers
+`projects:delete`, `keys:read`, `keys:write`, `viewer-token:create`, `cohorts:write`. The SPA hides the tabs and controls the principal
+can't use — People and Accounts need `persons:read`, Projects `projects:read`, saving a cohort
+`cohorts:write`, a cohort's member list `persons:read`, Delete `persons:write`, Export `persons:export`, a project's Delete `projects:delete`. `readonly: true` hides every write (the API answers
 `423`). `capabilities` hides what the store can't do.
 
 ### Viewer mode
 
 When `/config` reports a `viewer` (`{ project, group? }`, from a viewer token), the SPA drops to
-reduced chrome: Insights, Funnels, Retention, Experiments and Live for the token's project — and, with `group`,
+reduced chrome: Insights, Funnels, Retention, Paths, Experiments and Live for the token's project — and, with `group`,
 only that account's events. No project switcher, no people, no keys. Open the panel with
 `?token=evt_…` or mount [`<EventsWidget>`](./WIDGET.md).
 

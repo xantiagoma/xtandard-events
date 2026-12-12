@@ -40,15 +40,20 @@ interface EventStore {
   withProjectLock?(project, fn: (view: EventStore) => Promise<T>): Promise<T>; // when identityLocks
   reconcilePersons?(project, { graceMs }?): Promise<{ emptyPersons; danglingIdentities; unresolvedEvents }>;
   rebuildRollups?(project): Promise<{ rows; fixed }>;
+  // optional, ADR 0016 (when capabilities.paths / cohorts)
+  paths?(query): Promise<PathsResult>;
+  cohortMembers?(project, filter, { asOf?, cursor?, limit?, groupId? }): Promise<Page<string>>;
+  cohortCount?(project, filter, { asOf?, groupId? }): Promise<number>;
 }
 ```
 
 `capabilities` says what a store can do (`rollups`, `trends`, `funnels`, `retention`, `timelines`,
 `exactUniques`, `sql`, `maxFunnelSteps`, `maxRangeDays`, and from 0.2 `parquet`, `identity`,
-`timeZones`, `sampled`, then `identityLocks`, `transactions` (ADR 0015)); the engine, the API and the UI
+`timeZones`, `sampled`, then `identityLocks`, `transactions` (ADR 0015), then `unorderedFunnels`,
+`cohorts`, `paths` (ADR 0016)); the engine, the API and the UI
 adapt to it. Every bundled store reports the 0.1 defaults (`DEFAULT_CAPABILITIES`): 6 funnel steps, 366-day
-ranges, plus `timeZones: true` (the default stays `false`, so a third-party store that spreads
-`DEFAULT_CAPABILITIES` must opt in). Pass `capabilities: { … }` to any factory to lower a limit or
+ranges, plus `timeZones: true` and the three ADR 0016 flags (the defaults stay `false`, so a
+third-party store that spreads `DEFAULT_CAPABILITIES` must opt in). Pass `capabilities: { … }` to any factory to lower a limit or
 turn rollups off.
 
 ### Several writers (ADR 0015)
@@ -96,6 +101,14 @@ text in PLAN.md "Report semantics" and ADR 0005):
 - **Retention.** Cohorts by `firstSeen` (default) or the first `startEvent` over all history;
   cell k counts members with a return event at or after their entry inside period k of the cohort
   (k = 0 is the cohort period). Every cohort period of the range is listed.
+- **Unordered funnels, cohorts, paths** (ADR 0016, [Reports](./REPORTS.md#saved-cohorts)).
+  `order: "unordered"`: any step anchors, a step completes at its first event in
+  `[ta, ta + window]`, step k counts units that completed ≥ k + 1 steps. A `cohort` filter
+  reaches a store already resolved to a `CohortFilter` and becomes one predicate over persons,
+  evaluated as of the report's `to`; events count when their person is a member. Paths number
+  each unit's windowed sequence after (or before) its anchor, collapse repeats, aggregate nodes and
+  links, then relabel all but the top `limit` events per step as `"$other"` (in TypeScript,
+  shared by every store).
 - **Rollup fast path.** `daily_rollups` (written in the insert transaction, decremented by
   `deletePerson`) answer trends when every series is a plain `total` without `where`, there is no
   breakdown, the time zone is UTC and `from` / `to` are UTC midnights. `fromRollups: true` says so.
@@ -609,6 +622,15 @@ db.xtandard_events_daily_rollups.find({ project: "default", count: { $gt: 0 } })
   `firstSeen`, or the first `startEvent`), grouped per person and counted in a `$facet`.
 - Breakdown values print numbers exactly as `JSON.stringify` does (`$toString` uses exponents
   sooner; the store rewrites them).
+- Unordered funnels: one `$setWindowFields` with a `[0, "unbounded"]` range window per step, the
+  completed times sorted with `$sortArray`, `$top` for each unit's deepest anchor.
+- Cohorts (ADR 0016): a pipeline can't hold a correlated subquery, so the member ids are computed
+  first — each `did` / `didNot` an aggregation over events joined to `identities`, each `traits` a
+  `find` on `persons`, `and` / `or` as set algebra in TypeScript — then reports filter distinct
+  ids with `$in`.
+- Paths: `$setWindowFields` finds each unit's anchor (`$min` of `{ t, id }`), numbers the
+  sequence with `$documentNumber` and reads neighbours with `$shift`, sorted by an embedded
+  `{ t, id }` document (one sort key); nodes and links come out of one `$facet`.
 
 ### MongoDB limits
 
@@ -617,6 +639,9 @@ db.xtandard_events_daily_rollups.find({ project: "default", count: { $gt: 0 } })
   report runs well under a second on `mongo:7` (funnel ~0.6 s, trends ~0.7 s, retention ~0.5 s).
 - Collations: the store relies on the default binary (simple) collation; don't give its
   collections a case-insensitive default collation.
+- A cohort filter's member list travels inside the report command, so it is bounded by MongoDB's
+  16 MB command size: roughly 400 000 members per cohort-filtered report. Bigger cohorts belong
+  on a SQL store.
 
 ## Table layout
 

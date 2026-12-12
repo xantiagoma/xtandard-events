@@ -103,6 +103,14 @@ Every `/api/*` route is authorized with an action and a resource `{ type, projec
 | `POST /api/projects/:p/trends`              | `events:read`         | `TrendsResult` ([STORE.md](./STORE.md))                                                      |
 | `POST /api/projects/:p/funnel`              | `events:read`         | `FunnelResult`; `501` when the store has no funnels                                          |
 | `POST /api/projects/:p/retention`           | `events:read`         | `RetentionResult`                                                                            |
+| `POST /api/projects/:p/paths`               | `events:read`         | `PathsResult` ([REPORTS.md](./REPORTS.md#paths)); `501` when the store has no paths          |
+| `GET /api/projects/:p/cohorts`              | `events:read`         | `{ cohorts }` by name ([REPORTS.md](./REPORTS.md#saved-cohorts))                             |
+| `POST /api/projects/:p/cohorts`             | `cohorts:write`       | `201` the `Cohort`. Body `{ name, description?, filter }`                                    |
+| `POST /api/projects/:p/cohorts/preview`     | `events:read`         | `{ items, next, size }` of an unsaved `{ filter, asOf?, limit? }`; ids need `persons:read`   |
+| `GET /api/projects/:p/cohorts/:id`          | `events:read`         | The `Cohort`                                                                                 |
+| `PATCH /api/projects/:p/cohorts/:id`        | `cohorts:write`       | The `Cohort`. Body `{ name?, description?, filter? }` (`description: ""` clears it)          |
+| `DELETE /api/projects/:p/cohorts/:id`       | `cohorts:write`       | `204`                                                                                        |
+| `GET /api/projects/:p/cohorts/:id/members`  | `persons:read`        | `{ items, next, size }` person ids; `cursor`, `limit` (≤ 1000), `asOf`; also `events:read`   |
 | `POST /api/projects/:p/experiments`         | `events:read`         | `ExperimentReport` of a flag ([ECOSYSTEM.md](./ECOSYSTEM.md#flags--bridgesflags))            |
 | `GET /api/projects/:p/events`               | `events:read`         | `{ items, next }` newest first, or the live stream (`after`)                                 |
 | `GET /api/projects/:p/event-names`          | `events:read`         | `{ events: [{ event, type, count, lastSeen }] }` (bounded, cached 10 s)                      |
