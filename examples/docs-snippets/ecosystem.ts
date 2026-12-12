@@ -19,7 +19,7 @@ import {
 } from "@xtandard/events/bridges/webhooks";
 import { createMemoryEventStore } from "@xtandard/events/store/memory";
 
-// `createAudit(...)` from @xtandard/audit and `createWebhooksCore(...)` from @xtandard/webhooks.
+// `createAuditCore(...)` from @xtandard/audit and `createWebhooksCore(...)` from @xtandard/webhooks.
 declare const audit: AuditRecorderLike;
 declare const webhooks: WebhooksPublisherLike & {
   upsertEventType(input: {
@@ -28,7 +28,7 @@ declare const webhooks: WebhooksPublisherLike & {
     groupName: string;
   }): Promise<unknown>;
 };
-// `createOpenFeatureProvider` from @xtandard/flags (its `onEvaluation` listener, structurally).
+// `createOpenFeatureProvider` from @xtandard/flags/openfeature (its `onEvaluation` listener, structurally).
 declare function createOpenFeatureProvider(options: {
   storage: unknown;
   onEvaluation?: (event: FlagEvaluationLike) => void | Promise<void>;
@@ -122,13 +122,13 @@ export const metered = createEvents({
   }),
 });
 
-// Links: `createLinks({ storage, analytics })` from @xtandard/links.
-declare function createLinks(options: {
+// Links: `createLinksCore({ storage, analytics })` from @xtandard/links.
+declare function createLinksCore(options: {
   storage: unknown;
   analytics: LinksAnalyticsSinkLike;
 }): unknown;
 declare const linksStorage: unknown;
-export const links = createLinks({
+export const links = createLinksCore({
   storage: linksStorage,
   analytics: linksAnalyticsSink(events, { project: "links" }),
 });
