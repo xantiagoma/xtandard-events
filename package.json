@@ -497,6 +497,7 @@
     "examples:browser": "bun scripts/example.ts browser",
     "examples:widget": "bun scripts/example.ts widget",
     "examples:clickhouse": "bun scripts/example.ts clickhouse",
+    "examples:mongodb": "bun scripts/example.ts mongodb",
     "examples:postgres": "bun scripts/example.ts postgres",
     "examples:mysql": "bun scripts/example.ts mysql",
     "examples:timescale": "bun scripts/example.ts timescale",
