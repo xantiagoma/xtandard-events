@@ -76,7 +76,7 @@ text in PLAN.md "Report semantics" and ADR 0005):
   `at` labels and the zone's offset spans over the range. The reference buckets by the last
   boundary `<=` the timestamp. SQL groups by the **key**
   `bucketExpr(timestamp + CASE WHEN timestamp < until₁ THEN off₀ … ELSE offₙ END)` (shared
-  `bucketKeyExpr` / `localExpr`; ClickHouse uses `multiIf`) and maps keys back with
+  `bucketKeyExpr` / `localExpr`; ClickHouse uses `multiIf`, MongoDB nested `$cond`) and maps keys back with
   `q.grid.indexOfKey`. A retention period is `(returnKey − cohortKey) / P`. A new store only
   has to render that one `CASE`. A store without the capability must leave the flag `false`;
   validation then rejects other zones with `ReportLimitError`.

@@ -79,7 +79,7 @@ parquet`). No `kv()` on DuckDB (no kit DuckDB KV driver): the CLI keeps config i
   `src/reports/zone.ts` builds the grid from `Intl` (boundaries, `at` labels with offsets, offset
   spans); the reference uses the boundaries, SQL stores group by `bucketExpr(t + CASE offset)` — no tz
   database anywhere. Rollups answer UTC grids only. `capabilities.timeZones: true` on memory,
-  Postgres, SQLite/libsql, DuckDB, MySQL, Timescale, ClickHouse.
+  Postgres, SQLite/libsql, DuckDB, MySQL, Timescale, ClickHouse, MongoDB.
 - Hand-computed `zoneFixtures` (New York spring/fall DST days and weeks, Kolkata +05:30, retention
   day + week) in the conformance suite; a property test checks key == boundary bucket for every
   `Intl` zone.

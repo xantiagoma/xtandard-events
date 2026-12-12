@@ -7,7 +7,7 @@
 A product team in New York reads "signups per day" as New York days. UTC buckets put every
 evening's events from 19:00 or 20:00 on into the next day's bar. 0.1 stored `Project.timezone`, fixed
 to `"UTC"`, and bucketed in UTC everywhere (ADR 0005). Seven stores now implement the reports
-(memory, Postgres, SQLite, DuckDB, MySQL, TimescaleDB, ClickHouse), and MongoDB is in progress.
+(memory, Postgres, SQLite, DuckDB, MySQL, TimescaleDB, ClickHouse, MongoDB).
 Their native time-zone support differs a lot: Postgres `AT TIME ZONE`, MySQL `CONVERT_TZ` (needs
 the server's tz tables loaded), ClickHouse `toStartOfDay(x, tz)`, DuckDB `icu`, and nothing in
 SQLite. All of them must return the same numbers as the reference.
@@ -55,7 +55,8 @@ database, and no store uses `AT TIME ZONE` or anything like it.
 2. The memory store (the reference) finds each event's bucket by binary search over the
    boundaries.
 3. SQL stores compute an event's **local wall-clock time** as
-   `timestamp + CASE WHEN timestamp < until₁ THEN off₀ … ELSE offₙ END` (ClickHouse: `multiIf`).
+   `timestamp + CASE WHEN timestamp < until₁ THEN off₀ … ELSE offₙ END` (ClickHouse: `multiIf`;
+   MongoDB: nested `$cond` in the aggregation pipeline).
    They floor it with the same UTC day / ISO-week integer arithmetic they already used, which gives
    the **key**, and `GROUP BY` the key. TypeScript maps keys back to buckets
    (`grid.indexOfKey`). Retention's period is `(returnKey − cohortKey) / P`, exact because keys are
@@ -70,8 +71,8 @@ database, and no store uses `AT TIME ZONE` or anything like it.
    `Intl` for every zone, 2010–2030, every 3 h 11 min: no mismatch.
 
 The helper is store-agnostic (`NormalizedTrends.grid`, `NormalizedRetention.grid`; the SQL pieces
-are `localExpr` / `bucketKeyExpr` in `src/store/sql/dialect.ts` and `src/store/clickhouse/sql.ts`).
-A new store, such as MongoDB with `$add` + `$switch` on the spans, needs no tz support of its own.
+are `localExpr` / `bucketKeyExpr` in `src/store/sql/dialect.ts`, `src/store/clickhouse/sql.ts` and
+`src/store/mongo/expr.ts`). A new store needs no tz support of its own.
 
 **Rollups.** The daily rollups stay UTC days. They answer a trends query only when its grid is UTC
 (every span has offset 0) and the other rollup conditions hold. Any other zone takes the slow path.
@@ -80,7 +81,7 @@ of zones queried. Hourly rollups cost 24× the rows and still miss the 30- and 4
 Both were rejected for now. `eventNames()` keeps its UTC `lastSeen` days.
 
 **Capabilities.** `timeZones: true` on memory, Postgres, SQLite/libsql, DuckDB, MySQL/MariaDB,
-TimescaleDB and ClickHouse. `DEFAULT_CAPABILITIES.timeZones` stays `false`, so a third-party store
+TimescaleDB, ClickHouse and MongoDB. `DEFAULT_CAPABILITIES.timeZones` stays `false`, so a third-party store
 that spreads the defaults doesn't claim it by accident.
 
 **Conformance.** `zoneFixtures` (`@xtandard/events/testing`) adds hand-computed cases: New York
