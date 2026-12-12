@@ -45,6 +45,10 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
   runs of `%` in LIKE patterns, bounding regex backtracking.
 - **store/timescale:** `store.pruneMessageIds({ project? })` deletes the idempotency keys whose
   events a retention policy dropped (they grew forever); STORE.md documents it with the policy.
+- **bridges/entitlements:** meter idempotency keys are length-prefixed
+  (`events:<len>:<project>:<len>:<messageId>:<meter>`): `(m.api, "calls")` and `(m, "api.calls")`
+  no longer share a key (the second consume was dropped as a duplicate). Keys change on upgrade: a
+  replay within entitlements' `idempotencyTtl` of an event metered before it is metered again.
 
 ## v0.4.0
 

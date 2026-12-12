@@ -304,7 +304,7 @@ const events = createEvents({
   }),
 });
 // after("ingest") → entitlements.consume("acme", "api.calls", 1,
-//   { idempotencyKey: "events.default.<messageId>.api.calls", metadata: { project, messageId, event } })
+//   { idempotencyKey: "events:7:default:<n>:<messageId>:api.calls", metadata: { project, messageId, event } })
 ```
 
 - **Server events only (default).** Write keys are public: they sit in browser snippets and
@@ -320,8 +320,10 @@ const events = createEvents({
   `null` / `undefined` / `""` skips the event.
 - **How much.** `quantity(event)` (default 1). `0` skips; a negative or non-finite number is an
   error (reported, nothing consumed). `where` narrows a meter with the reports' filters.
-- **Idempotent.** Each consume carries `events.<project>.<messageId>.<meter>` as its idempotency
-  key: a replayed event (a re-run hook, a re-import into another store) is applied once **within
+- **Idempotent.** Each consume carries
+  `events:<project length>:<project>:<messageId length>:<messageId>:<meter>` as its idempotency
+  key (length-prefixed: meter names have dots and messageIds are client-chosen, so a plain join
+  could collide): a replayed event (a re-run hook, a re-import into another store) is applied once **within
   entitlements' `idempotencyTtl`** (24 h by default) — at-least-once beyond it. (A client retry of
   the same `messageId` never reaches the hook: the store dedupes it.)
 - **Post-hoc.** The event already happened, so a refused consume (over quota without overage)

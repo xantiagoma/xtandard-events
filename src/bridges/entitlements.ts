@@ -4,7 +4,8 @@
  * and consumes them per subject (the customer: usually the account) — so the event stream and the
  * meter can never disagree.
  *
- * **Idempotent.** Every `consume` carries `idempotencyKey: "events.<project>.<messageId>.<meter>"`:
+ * **Idempotent.** Every `consume` carries an `idempotencyKey` per event × meter
+ * ({@link meterIdempotencyKey}, length-prefixed so it is unambiguous):
  * a re-ingested event (a client retry the store already dedupes never reaches the hook; a hook
  * re-run, a replayed import) is applied once, within entitlements' `idempotencyTtl` (24 h by
  * default). Past it, a replay meters again — delivery is at-least-once beyond the TTL.
@@ -126,9 +127,14 @@ export interface EntitlementsMeterOptions {
   onDenied?: (denial: EntitlementsDenial) => void | Promise<void>;
 }
 
-/** The idempotency key of one event × meter. */
+/**
+ * The idempotency key of one event × meter:
+ * `events:<project length>:<project>:<messageId length>:<messageId>:<meter>`. The lengths make it
+ * unambiguous: meter names contain dots and `:`, and messageIds are chosen by the client, so a
+ * plain join would let `(m.api, calls)` and `(m, api.calls)` share a key.
+ */
 export const meterIdempotencyKey = (event: StoredEvent, meter: string): string =>
-  `events.${event.project}.${event.messageId}.${meter}`;
+  `events:${event.project.length}:${event.project}:${event.messageId.length}:${event.messageId}:${meter}`;
 
 interface CompiledMeter {
   feature: string;

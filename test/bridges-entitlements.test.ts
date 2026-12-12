@@ -118,7 +118,7 @@ describe("entitlementsMeter", () => {
       amount: 1,
       metadata: { project: "default", event: "API Called" },
     });
-    expect(ent.calls[0]!.key).toMatch(/^events\.default\..+\.api\.calls$/);
+    expect(ent.calls[0]!.key).toMatch(/^events:7:default:\d+:.+:api\.calls$/);
   });
 
   test("idempotent per event × meter: a replayed event consumes once", async () => {
@@ -135,8 +135,14 @@ describe("entitlementsMeter", () => {
     expect(ent.calls[1]!.key).toBe(ent.calls[0]!.key);
     expect(ent.usage.get("acme:api.calls")).toBe(1);
     expect(meterIdempotencyKey({ project: "p", messageId: "m" } as never, "x")).toBe(
-      "events.p.m.x",
+      "events:1:p:1:m:x",
     );
+    // Meter names contain dots and messageIds are client-chosen: no two tuples share a key.
+    const key = (project: string, messageId: string, meter: string) =>
+      meterIdempotencyKey({ project, messageId } as never, meter);
+    expect(key("p", "m.api", "calls")).not.toBe(key("p", "m", "api.calls"));
+    expect(key("p", "m:1", "x")).not.toBe(key("p", "m", "1:x"));
+    expect(key("a:1", "b", "c")).not.toBe(key("a", "1:b", "c"));
   });
 
   test("denied consumes reach onDenied; errors are isolated and reported", async () => {
@@ -229,7 +235,7 @@ describe("entitlementsMeter", () => {
     );
     await events.track({ project: "ios", userId: "u", event: "API Called", ...inAcme });
     await events.track({ project: "web", userId: "u", event: "API Called", ...inAcme });
-    expect(ent.calls.map((c) => c.key?.split(".")[1])).toEqual(["web"]);
+    expect(ent.calls.map((c) => c.key?.split(":")[2])).toEqual(["web"]);
 
     const bots = fakeEntitlements();
     for (const includeBots of [false, true]) {
