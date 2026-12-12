@@ -989,12 +989,49 @@ const ROUTES: ApiRoute[] = [
     query: [
       { name: "from", type: "string", description: "ISO-8601 or epoch ms, inclusive." },
       { name: "to", type: "string", description: "ISO-8601 or epoch ms, exclusive." },
+      {
+        name: "format",
+        type: "string",
+        description:
+          "`ndjson` (default) or `parquet` (stores with `capabilities.parquet`, e.g. DuckDB; 501 otherwise).",
+      },
     ],
-    response: { status: 200, description: "`application/x-ndjson`: one StoredEvent per line" },
+    response: {
+      status: 200,
+      description:
+        "`application/x-ndjson`: one StoredEvent per line; with `format=parquet`, a Parquet file (`application/vnd.apache.parquet`)",
+    },
     async handle(c) {
       const project = (await requireProject(c)).id;
       const from = timeOf(c, "from");
       const to = timeOf(c, "to");
+      const format = c.query.get("format") ?? "ndjson";
+      if (format !== "ndjson" && format !== "parquet") {
+        throw new ValidationError([
+          {
+            path: "format",
+            message: `must be "ndjson" or "parquet", got ${JSON.stringify(format)}`,
+          },
+        ]);
+      }
+      if (format === "parquet") {
+        if (!c.ctx.events.capabilities.parquet) {
+          throw new UnsupportedError("This event store has no Parquet export");
+        }
+        const file = await parquetExportFile(c.ctx.events, {
+          project,
+          ...(from !== undefined ? { from } : {}),
+          ...(to !== undefined ? { to } : {}),
+        });
+        return new Response(file.stream, {
+          headers: {
+            "content-type": "application/vnd.apache.parquet",
+            "content-length": String(file.size),
+            "content-disposition": `attachment; filename="${project}-events.parquet"`,
+            "cache-control": "no-store",
+          },
+        });
+      }
       const stream = c.ctx.events.export({
         project,
         ...(from !== undefined ? { from } : {}),
@@ -1261,4 +1298,51 @@ export function createApiRouter(
 /** Map domain errors to HTTP responses (ADR 0007), by name across bundles. */
 export function mapError(err: unknown): Response {
   return kitMapError(err, ERRORS);
+}
+
+/**
+ * Write a Parquet export to a private temporary file and stream it back; the file (and its
+ * directory) is removed when the stream ends or is cancelled.
+ */
+async function parquetExportFile(
+  events: AnyEvents,
+  q: { project: string; from?: number | string; to?: number | string },
+): Promise<{ stream: ReadableStream<Uint8Array>; size: number }> {
+  const [{ mkdtemp, open, rm, stat }, { tmpdir }, { join }] = await Promise.all([
+    import("node:fs/promises"),
+    import("node:os"),
+    import("node:path"),
+  ]);
+  const dir = await mkdtemp(join(tmpdir(), "xtandard-events-parquet-"));
+  const path = join(dir, "events.parquet");
+  const cleanup = () => rm(dir, { recursive: true, force: true });
+  try {
+    await events.exportParquet({ ...q, path });
+    const { size } = await stat(path);
+    const handle = await open(path, "r");
+    let closed = false;
+    const finish = async () => {
+      if (closed) return;
+      closed = true;
+      await handle.close().catch(() => {});
+      await cleanup();
+    };
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const buffer = new Uint8Array(64 * 1024);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+        if (bytesRead === 0) {
+          controller.close();
+          await finish();
+        } else controller.enqueue(buffer.subarray(0, bytesRead));
+      },
+      async cancel() {
+        await finish();
+      },
+    });
+    return { stream, size };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }

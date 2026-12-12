@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
@@ -278,5 +278,48 @@ describe("engine on the duckdb store", () => {
     await expect(memory.importParquet(path)).rejects.toMatchObject({ name: "UnsupportedError" });
     const readonly = createEvents({ store: createDuckdbEventStore(), readonly: true });
     await expect(readonly.importParquet(path)).rejects.toMatchObject({ name: "ReadonlyError" });
+  });
+});
+
+describe("Parquet over HTTP (GET /api/projects/:project/export?format=parquet)", () => {
+  test("streams a Parquet file that imports back into a fresh store", async () => {
+    const { createEvents } = await import("../src/engine.ts");
+    const { createFetchHandler } = await import("../src/server/create-fetch-handler.ts");
+    const store = createDuckdbEventStore();
+    await store.migrate();
+    const events = createEvents({ store });
+    await events.ingest(
+      Array.from({ length: 25 }, (_, i) => ({
+        type: "track" as const,
+        userId: `u${i % 5}`,
+        event: i % 2 ? "Clicked" : "Viewed",
+        messageId: `m${i}`,
+        timestamp: new Date(Date.UTC(2026, 0, 1 + (i % 7))).toISOString(),
+      })),
+    );
+    const { fetch } = createFetchHandler({ events });
+    const res = await fetch(new Request("http://x/api/projects/default/export?format=parquet"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/vnd.apache.parquet");
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect(Number(res.headers.get("content-length"))).toBe(bytes.length);
+    const magic = (b: Uint8Array) => new TextDecoder().decode(b);
+    expect(magic(bytes.subarray(0, 4))).toBe("PAR1");
+    expect(magic(bytes.subarray(bytes.length - 4))).toBe("PAR1");
+
+    const dir = mkdtempSync(join(tmpdir(), "events-parquet-http-"));
+    try {
+      const path = join(dir, "back.parquet");
+      writeFileSync(path, bytes);
+      const fresh = createDuckdbEventStore();
+      await fresh.migrate();
+      await fresh.importParquet!(path);
+      const page = await fresh.events({ project: "default", limit: 100 });
+      expect(page.items).toHaveLength(25);
+      await fresh.close?.();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    await store.close?.();
   });
 });
