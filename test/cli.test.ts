@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
-import { DEFAULT_STORE, parseArgs, resolveStoreSpec, run } from "../src/cli.ts";
+import { DEFAULT_STORE, openStore, parseArgs, resolveStoreSpec, run } from "../src/cli.ts";
 import { fromJitsu, fromSegment, parseRecords } from "../src/importers.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "xtandard-events-cli-"));
@@ -47,10 +47,30 @@ describe("CLI basics", () => {
     expect(resolveStoreSpec(undefined, {})).toBe(DEFAULT_STORE);
   });
 
+  test("openStore: the network store specs (built lazily, no connection)", async () => {
+    const cases: [spec: string, description: string][] = [
+      ["mysql://u:secret@db:3306/app", "mysql:mysql://u:***@db:3306/app"],
+      ["mysql:mysql://db/app", "mysql:mysql://db/app"],
+      ["mariadb:db:3306/app", "mariadb:mysql://db:3306/app"],
+      ["timescale:postgres://u:secret@db/ev", "timescale:postgres://u:***@db/ev"],
+      ["clickhouse:http://u:secret@ch:8123/analytics", "clickhouse:http://u:***@ch:8123/analytics"],
+      ["mongodb:mongodb://u:secret@mongo:27017/ev", "mongodb:mongodb://u:***@mongo:27017/ev"],
+    ];
+    for (const [spec, description] of cases) {
+      const opened = await openStore(spec);
+      expect(opened.description).toBe(description);
+      expect(typeof opened.store.trends).toBe("function");
+      await opened.close();
+    }
+    const ch = await openStore("clickhouse:http://ch:8123");
+    expect(ch.configFallback).toBe("file");
+    await expect(openStore("mysql:")).rejects.toThrow(/needs a URL/);
+  });
+
   test("bad --store / --storage, missing flags → exit 1 with a message", async () => {
-    const store = await cli(["migrate", "--store", "mysql:x"]);
+    const store = await cli(["migrate", "--store", "oracle:x"]);
     expect(store.code).toBe(1);
-    expect(store.stderr).toContain('Unknown --store "mysql:x"');
+    expect(store.stderr).toContain('Unknown --store "oracle:x"');
     expect((await cli(["migrate", "--store", "sqlite:"])).stderr).toContain("needs a file");
     const storage = await cli(["projects", "list", "--store", "memory", "--storage", "nope"]);
     expect(storage.stderr).toContain('Unknown storage driver "nope"');
