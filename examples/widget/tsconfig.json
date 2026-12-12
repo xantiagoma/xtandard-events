@@ -13,6 +13,7 @@
       "@xtandard/events/store/postgres": ["../../src/entry-store-postgres.ts"],
       "@xtandard/events/store/sqlite": ["../../src/entry-store-sqlite.ts"],
       "@xtandard/events/store/duckdb": ["../../src/entry-store-duckdb.ts"],
+      "@xtandard/events/store/clickhouse": ["../../src/entry-store-clickhouse.ts"],
       "@xtandard/events/storage/memory": ["../../src/entry-storage-memory.ts"],
       "@xtandard/events/storage/file": ["../../src/entry-storage-file.ts"],
       "@xtandard/events/storage/redis": ["../../src/entry-storage-redis.ts"],
