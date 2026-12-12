@@ -31,7 +31,6 @@ import {
 import { compareKeyset, encodeCursor, type Keyset } from "./cursor.ts";
 import { breakdownValue, filterPredicate, numericValue, type FieldRef } from "./fields.ts";
 import type { NormalizedEventList, NormalizedExport } from "./list.ts";
-import { bucketList, bucketMs, bucketStart, iso } from "./time.ts";
 import {
   ANY_EVENT,
   type NormalizedFunnel,
@@ -94,25 +93,26 @@ function trendsLine(
   breakdown?: string,
 ): TrendsLine {
   const s = q.series[index]!;
-  const starts = bucketList(q.from, q.to, q.interval);
-  const accs = new Map<number, Acc>(starts.map((b) => [b, newAcc()]));
+  const { grid } = q;
+  const accs = Array.from({ length: grid.count }, newAcc);
   const total = newAcc();
   for (const e of events) {
-    accumulate(accs.get(bucketStart(e.timestamp, q.interval))!, s, e, data);
+    accumulate(accs[grid.indexOf(e.timestamp)]!, s, e, data);
     accumulate(total, s, e, data);
   }
   return {
     series: index,
     label: s.label,
     ...(breakdown === undefined ? {} : { breakdown }),
-    buckets: starts.map((b) => ({ at: iso(b), value: accValue(accs.get(b)!, s) })),
+    buckets: accs.map((acc, i) => ({ at: grid.labels[i]!, value: accValue(acc, s) })),
     total: accValue(total, s),
   };
 }
 
 /**
  * Trends: per series (per breakdown value) a contiguous, zero-filled bucket list over
- * `[from, to)` plus the range total (`uniques`: distinct over the range). With a breakdown, the
+ * `[from, to)` (local days / ISO weeks of `timeZone`; an event belongs to the bucket of the last
+ * boundary `<=` its timestamp, see `zone.ts`) plus the range total (`uniques`: distinct over the range). With a breakdown, the
  * values are ranked by their line total (desc, then value asc); the first `limit` get a line
  * each and the rest are computed together as one `"$other"` line. Lines sort by series, then
  * total desc, then breakdown value asc.
@@ -295,9 +295,10 @@ export const byFirstCountThenValue = (a: FunnelLine, b: FunnelLine): number =>
 /**
  * Retention. A person enters at its `firstSeen` (default) or at its first `startEvent`
  * (matching `where`, over all history); the cohort is the persons whose entry falls in
- * `[from, to)`, bucketed by `interval`. Cell k counts cohort members with at least one return
- * event (`returnEvent`, default `"$any"`, matching `where`) at or after their entry and in
- * `[cohortStart + k·P, cohortStart + (k+1)·P)` (P = one interval; k = 0 is the cohort period).
+ * `[from, to)`, bucketed by `interval` in `timeZone`. Cell k counts cohort members with at least
+ * one return event (`returnEvent`, default `"$any"`, matching `where`) at or after their entry
+ * and in the k-th local day / week after the cohort's (k = 0 is the cohort period; in UTC that
+ * is `[cohortStart + k·P, cohortStart + (k+1)·P)`, P = one interval).
  * Every cohort bucket of the range is listed, empty ones with size 0.
  */
 export function referenceRetention(q: NormalizedRetention, data: ReportData): RetentionResult {
@@ -315,27 +316,27 @@ export function referenceRetention(q: NormalizedRetention, data: ReportData): Re
   }
   for (const [u, t] of entry) if (t < q.from || t >= q.to) entry.delete(u);
 
-  const P = bucketMs(q.interval);
-  const starts = bucketList(q.from, q.to, q.interval);
-  const index = new Map(starts.map((b, i) => [b, i]));
-  const sizes = starts.map(() => 0);
-  const cells = starts.map(() => Array.from({ length: q.periods }, () => new Set<string>()));
-  for (const t of entry.values()) sizes[index.get(bucketStart(t, q.interval))!]!++;
+  const { grid } = q;
+  const sizes = Array.from({ length: grid.count }, () => 0);
+  const cells = sizes.map(() => Array.from({ length: q.periods }, () => new Set<string>()));
+  for (const t of entry.values()) sizes[grid.indexOf(t)]!++;
   for (const e of data.events) {
     if (e.bot || !matchesEvent(e, q.returnEvent) || !pass(e)) continue;
     const u = personKey(data, e);
     const t = entry.get(u);
     if (t === undefined || e.timestamp < t) continue;
-    const cstart = bucketStart(t, q.interval);
-    const k = Math.floor((e.timestamp - cstart) / P);
-    if (k < q.periods) cells[index.get(cstart)!]![k]!.add(u);
+    const j = grid.indexOf(e.timestamp);
+    if (j < 0) continue; // after the last period of the last cohort
+    const c = grid.indexOf(t);
+    const k = j - c;
+    if (k < q.periods) cells[c]![k]!.add(u);
   }
   return {
     interval: q.interval,
     periods: q.periods,
-    cohorts: starts.map((b, i) => ({
-      at: iso(b),
-      size: sizes[i]!,
+    cohorts: sizes.map((size, i) => ({
+      at: grid.labels[i]!,
+      size,
       counts: cells[i]!.map((s) => s.size),
     })),
   };

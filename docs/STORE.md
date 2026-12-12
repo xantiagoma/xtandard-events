@@ -42,7 +42,9 @@ interface EventStore {
 `capabilities` says what a store can do (`rollups`, `trends`, `funnels`, `retention`, `timelines`,
 `exactUniques`, `sql`, `maxFunnelSteps`, `maxRangeDays`, and from 0.2 `parquet`, `identity`,
 `timeZones`, `sampled`); the engine, the API and the UI adapt to it. Every bundled store reports the 0.1 defaults (`DEFAULT_CAPABILITIES`): 6 funnel steps, 366-day
-ranges. Pass `capabilities: { … }` to any factory to lower a limit or turn rollups off.
+ranges, plus `timeZones: true` (the default stays `false`, so a third-party store that spreads
+`DEFAULT_CAPABILITIES` must opt in). Pass `capabilities: { … }` to any factory to lower a limit or
+turn rollups off.
 
 ### Report semantics, in one place
 
@@ -50,8 +52,8 @@ The memory store's reports **are** the specification: `src/reports/reference.ts`
 text in PLAN.md "Report semantics" and ADR 0005):
 
 - **Common.** One project; `from` inclusive, `to` exclusive (epoch ms within ±8.64e15 — the `Date`
-  range — or ISO-8601; anything else, and a cursor outside that range, is a `ValidationError`); UTC day or ISO
-  week (Monday) buckets; bot events never count; an event's person is the person its `distinctId`
+  range — or ISO-8601; anything else, and a cursor outside that range, is a `ValidationError`); day or ISO
+  week (Monday) buckets in the report's time zone (UTC by default; see below); bot events never count; an event's person is the person its `distinctId`
   maps to now (or the distinct id itself when unmapped); `"$any"` matches `track` / `page` /
   `screen`.
 - **Trends.** Up to 5 series of `total` / `uniques` (persons, or accounts with `unit: "group"`) /
@@ -67,7 +69,17 @@ text in PLAN.md "Report semantics" and ADR 0005):
   (k = 0 is the cohort period). Every cohort period of the range is listed.
 - **Rollup fast path.** `daily_rollups` (written in the insert transaction, decremented by
   `deletePerson`) answer trends when every series is a plain `total` without `where`, there is no
-  breakdown, and `from` / `to` are UTC midnights. `fromRollups: true` says so.
+  breakdown, the time zone is UTC and `from` / `to` are UTC midnights. `fromRollups: true` says so.
+- **Time zones** (ADR 0014, `capabilities.timeZones`). Trends and retention take an IANA
+  `timeZone`; buckets are local days / ISO weeks. Stores never use the database's tz support:
+  validation builds `q.grid` (`bucketGrid` in `src/reports/zone.ts`) with the bucket boundaries,
+  `at` labels and the zone's offset spans over the range. The reference buckets by the last
+  boundary `<=` the timestamp. SQL groups by the **key**
+  `bucketExpr(timestamp + CASE WHEN timestamp < until₁ THEN off₀ … ELSE offₙ END)` (shared
+  `bucketKeyExpr` / `localExpr`; ClickHouse uses `multiIf`, MongoDB nested `$cond`) and maps keys back with
+  `q.grid.indexOfKey`. A retention period is `(returnKey − cohortKey) / P`. A new store only
+  has to render that one `CASE`. A store without the capability must leave the flag `false`;
+  validation then rejects other zones with `ReportLimitError`.
 - **Event names** (`eventNames`, the pickers) never scan the whole table: activity names come from
   `daily_rollups` (exact `count`, `lastSeen` = UTC start of the last day seen); `$identify` /
   `$group` / `$alias` — and every name when rollups are off — are counted over the 90 days up to

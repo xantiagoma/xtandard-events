@@ -183,7 +183,8 @@ await events.query.retention({
 await events.groups.timeline({ project: "default", groupId: "acme" });
 ```
 
-UTC day / ISO week buckets; `uniques` totals are distinct over the range; funnels pick each person's
+Day / ISO week buckets in any IANA time zone (per project or per query, DST-aware; UTC by
+default); `uniques` totals are distinct over the range; funnels pick each person's
 deepest chain within the window; retention cohorts by first seen or first occurrence of an event.
 The default "events per day" charts come from rollups written at ingest. → [Reports](./docs/REPORTS.md)
 

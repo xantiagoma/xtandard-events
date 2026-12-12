@@ -29,7 +29,13 @@ import { BarChart, LineChart } from "../charts/TimeChart.tsx";
 import { Legend } from "../charts/common.tsx";
 import { Sparkline } from "../charts/Sparkline.tsx";
 import { seriesColor } from "../charts/scale.ts";
-import { DateRangePicker, EventPicker, Field, FieldInput } from "../components/fields.tsx";
+import {
+  DateRangePicker,
+  EventPicker,
+  Field,
+  FieldInput,
+  TimeZonePicker,
+} from "../components/fields.tsx";
 import { FilterEditor } from "../components/FilterEditor.tsx";
 import { NoEventsYet } from "../components/Snippets.tsx";
 import { breakdownLabel, bucketLabel, eventLabel } from "../lib/format.ts";
@@ -41,7 +47,7 @@ import {
   type InsightsState,
   type MathKey,
 } from "../lib/report.ts";
-import { useShell } from "../lib/shell.tsx";
+import { useProjectZone, useShell } from "../lib/shell.tsx";
 import { useUrlState } from "../lib/url-state.ts";
 
 const LETTERS = "ABCDE";
@@ -66,7 +72,9 @@ export function InsightsView(): React.ReactElement {
   const names = useEventNames();
   const [hidden, setHidden] = React.useState<Set<string>>(new Set());
 
-  const body = trendsBody(state, eventLabel);
+  const projectZone = useProjectZone();
+  const timeZone = state.timeZone || projectZone;
+  const body = trendsBody(state, eventLabel, undefined, projectZone);
   const result = useQuery({
     queryKey: keys.report("trends", project, body),
     queryFn: () => trends(project, body!),
@@ -212,8 +220,18 @@ export function InsightsView(): React.ReactElement {
                   value={state.range}
                   onChange={(range) => set({ range })}
                   maxDays={capabilities.maxRangeDays}
+                  timeZone={timeZone}
                 />
               </Field>
+              {capabilities.timeZones && (
+                <Field label="Time zone">
+                  <TimeZonePicker
+                    value={state.timeZone}
+                    projectZone={projectZone}
+                    onChange={(tz) => set({ timeZone: tz })}
+                  />
+                </Field>
+              )}
             </div>
           </SectionCard>
 

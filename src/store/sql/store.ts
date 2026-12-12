@@ -13,7 +13,7 @@ import { decodeCursor, encodeCursor } from "../../reports/cursor.ts";
 import type { CompiledFilter } from "../../reports/fields.ts";
 import { listLimit, normalizeEventList, normalizeExport } from "../../reports/list.ts";
 import { byFirstCountThenValue, funnelSteps } from "../../reports/reference.ts";
-import { bucketList, bucketMs, dayStart, iso, weekStart } from "../../reports/time.ts";
+import { bucketMs, dayStart, weekStart } from "../../reports/time.ts";
 import {
   ANY_EVENT,
   validateFunnel,
@@ -46,6 +46,7 @@ import {
 import {
   breakdownExpr,
   bucketExpr,
+  bucketKeyExpr,
   castText,
   excluded,
   filterExpr,
@@ -133,7 +134,11 @@ const list = (values: readonly unknown[]): SQL =>
 /** Create the shared SQL {@link EventStore}. */
 export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
   const { exec, dialect: d, tables } = options;
-  const capabilities: EventStoreCapabilities = { ...DEFAULT_CAPABILITIES, ...options.capabilities };
+  const capabilities: EventStoreCapabilities = {
+    ...DEFAULT_CAPABILITIES,
+    timeZones: true,
+    ...options.capabilities,
+  };
   const newId = options.generateId ?? newPersonId;
   const now = options.now ?? Date.now;
   const T = {
@@ -233,7 +238,7 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
             : PERSON_EXPR;
     const bv =
       withBreakdown && q.breakdown ? sql`, ${breakdownExpr(d, q.breakdown.field)} AS bv` : sql``;
-    return sql`SELECT ${bucketExpr(sql`e.timestamp`, q.interval, d)} AS b${bv}, ${value} AS v FROM ${T.events} e ${needPerson ? identityJoin : sql``} WHERE e.project = ${q.project} AND ${notBot} AND e.timestamp >= ${q.from} AND e.timestamp < ${q.to} AND ${matchExpr(s.event)} AND ${filterExpr(d, s.where)}`;
+    return sql`SELECT ${bucketKeyExpr(sql`e.timestamp`, q.grid, d)} AS b${bv}, ${value} AS v FROM ${T.events} e ${needPerson ? identityJoin : sql``} WHERE e.project = ${q.project} AND ${notBot} AND e.timestamp >= ${q.from} AND e.timestamp < ${q.to} AND ${matchExpr(s.event)} AND ${filterExpr(d, s.where)}`;
   }
 
   const aggOf = (s: NormalizedSeries): SQL =>
@@ -266,16 +271,17 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
     total: number,
     breakdown?: string,
   ): TrendsLine {
-    const values = new Map<number, number>();
-    for (const r of bucketRows) values.set(num(r.b), num(r.n ?? 0));
+    const { grid } = q;
+    const values = Array.from({ length: grid.count }, () => 0);
+    for (const r of bucketRows) {
+      const i = grid.indexOfKey(num(r.b));
+      if (i >= 0 && i < grid.count) values[i] = num(r.n ?? 0);
+    }
     return {
       series: index,
       label: q.series[index]!.label,
       ...(breakdown === undefined ? {} : { breakdown }),
-      buckets: bucketList(q.from, q.to, q.interval).map((b) => ({
-        at: iso(b),
-        value: values.get(b) ?? 0,
-      })),
+      buckets: values.map((value, i) => ({ at: grid.labels[i]!, value })),
       total,
     };
   }
@@ -326,22 +332,23 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
     const rows = await exec.all(
       sql`SELECT day, event, SUM(count) AS n FROM ${T.rollups} WHERE project = ${q.project} AND day >= ${q.from} AND day < ${q.to} GROUP BY day, event`,
     );
-    const starts = bucketList(q.from, q.to, q.interval);
+    // rollups are UTC days: only a UTC grid reaches here (canUseRollups)
+    const { grid } = q;
     return q.series.map((s, index) => {
-      const values = new Map<number, number>(starts.map((b) => [b, 0]));
+      const values = Array.from({ length: grid.count }, () => 0);
       let total = 0;
       for (const r of rows) {
         if (s.event !== ANY_EVENT && String(r.event) !== s.event) continue;
         const day = num(r.day);
-        const b = q.interval === "day" ? day : weekStart(day);
+        const i = grid.indexOfKey(q.interval === "day" ? day : weekStart(day));
         const n = num(r.n);
-        values.set(b, (values.get(b) ?? 0) + n);
+        if (i >= 0) values[i]! += n;
         total += n;
       }
       return {
         series: index,
         label: s.label,
-        buckets: starts.map((b) => ({ at: iso(b), value: values.get(b) ?? 0 })),
+        buckets: values.map((value, i) => ({ at: grid.labels[i]!, value })),
         total,
       };
     });
@@ -825,30 +832,29 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
 
     async retention(query) {
       const q = validateRetention(query, capabilities);
+      const { grid } = q;
+      // keys are local wall-clock ms floored to a day / week, so period k is (key − cohort key) / P
       const P = bucketMs(q.interval);
-      const starts = bucketList(q.from, q.to, q.interval);
-      const lastEnd = starts.at(-1)! + q.periods * P;
       const entry =
         q.startEvent === null
           ? sql`SELECT p.id AS u, p.first_seen AS t FROM ${T.persons} p WHERE p.project = ${q.project} AND p.first_seen >= ${q.from} AND p.first_seen < ${q.to}`
           : sql`SELECT y.u, y.t FROM (SELECT z.u, MIN(z.t) AS t FROM (SELECT ${PERSON_EXPR} AS u, e.timestamp AS t FROM ${T.events} e ${identityJoin} WHERE e.project = ${q.project} AND ${notBot} AND ${matchExpr(q.startEvent)} AND ${filterExpr(d, q.where)}) z GROUP BY z.u) y WHERE y.t >= ${q.from} AND y.t < ${q.to}`;
-      const ret = sql`SELECT ${PERSON_EXPR} AS u, e.timestamp AS t FROM ${T.events} e ${identityJoin} WHERE e.project = ${q.project} AND ${notBot} AND ${matchExpr(q.returnEvent)} AND ${filterExpr(d, q.where)} AND e.timestamp >= ${starts[0]!} AND e.timestamp < ${lastEnd}`;
+      const ret = sql`SELECT ${PERSON_EXPR} AS u, e.timestamp AS t, ${bucketKeyExpr(sql`e.timestamp`, grid, d)} AS rk FROM ${T.events} e ${identityJoin} WHERE e.project = ${q.project} AND ${notBot} AND ${matchExpr(q.returnEvent)} AND ${filterExpr(d, q.where)} AND e.timestamp >= ${grid.starts[0]!} AND e.timestamp < ${grid.end}`;
       const Psql = sql.raw(String(P));
       const rows = await exec.all(
-        sql`WITH en AS ${mat}(${entry}), c AS ${mat}(SELECT en.u, en.t, ${bucketExpr(sql`en.t`, q.interval, d)} AS cs FROM en), rt AS ${mat}(${ret})
+        sql`WITH en AS ${mat}(${entry}), c AS ${mat}(SELECT en.u, en.t, ${bucketKeyExpr(sql`en.t`, grid, d)} AS cs FROM en), rt AS ${mat}(${ret})
 SELECT cs, -1 AS k, COUNT(*) AS n FROM c GROUP BY cs
 UNION ALL
-SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, ${idiv(d, sql`rt.t - c.cs`, Psql)} AS k FROM c JOIN rt ON rt.u = c.u AND rt.t >= c.t AND rt.t < c.cs + ${q.periods * P}) z GROUP BY z.cs, z.k`,
+SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, ${idiv(d, sql`rt.rk - c.cs`, Psql)} AS k FROM c JOIN rt ON rt.u = c.u AND rt.t >= c.t AND rt.rk < c.cs + ${q.periods * P}) z GROUP BY z.cs, z.k`,
       );
-      const index = new Map(starts.map((b, i) => [b, i]));
-      const cohorts = starts.map((b) => ({
-        at: iso(b),
+      const cohorts = grid.labels.slice(0, grid.count).map((at) => ({
+        at,
         size: 0,
         counts: Array.from({ length: q.periods }, () => 0),
       }));
       for (const r of rows) {
-        const i = index.get(num(r.cs));
-        if (i === undefined) continue;
+        const i = grid.indexOfKey(num(r.cs));
+        if (i < 0 || i >= grid.count) continue;
         const k = num(r.k);
         if (k < 0) cohorts[i]!.size = num(r.n);
         else if (k < q.periods) cohorts[i]!.counts[k] = num(r.n);

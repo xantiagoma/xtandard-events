@@ -21,11 +21,12 @@ export const NON_ACTIVITY_EVENTS: readonly string[] = [
 
 /**
  * Whether the rollup fast path answers a trends query exactly: every series is a plain `total`
- * (no `where`) of `$any` or an activity event name, there is no breakdown, and `from` / `to`
- * fall on UTC midnights (rollups are whole days).
+ * (no `where`) of `$any` or an activity event name, there is no breakdown, `from` / `to` fall
+ * on UTC midnights and the buckets are UTC days / weeks (rollups are whole UTC days; ADR 0014).
  */
 export function canUseRollups(q: NormalizedTrends): boolean {
   return (
+    q.grid.utc &&
     q.breakdown === null &&
     q.from % DAY_MS === 0 &&
     q.to % DAY_MS === 0 &&

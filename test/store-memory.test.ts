@@ -13,3 +13,11 @@ describe("memory store without rollups", () => {
     { name: "memory store (rollups off)" },
   );
 });
+
+describe("memory store reporting UTC only", () => {
+  runEventStoreConformance(
+    { describe, test, expect },
+    () => createMemoryEventStore({ capabilities: { timeZones: false } }),
+    { name: "memory store (timeZones off)" },
+  );
+});

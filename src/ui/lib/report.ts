@@ -36,6 +36,8 @@ export interface InsightsState {
   where: Where;
   range: DateRange;
   chart: "line" | "bar";
+  /** IANA zone of the buckets; `""` = the project's. */
+  timeZone: string;
 }
 
 /** The Funnels builder. */
@@ -58,6 +60,8 @@ export interface RetentionState {
   periods: number;
   where: Where;
   range: DateRange;
+  /** IANA zone of the cohorts; `""` = the project's. */
+  timeZone: string;
 }
 
 export const MATH_OPTIONS: { value: MathKey; label: string }[] = [
@@ -98,6 +102,17 @@ export function normalizeWhere(v: unknown): Where {
 
 const interval = (v: unknown): Interval => (v === "week" ? "week" : "day");
 
+/** A time-zone override from the URL: a known zone name, else `""` (the project's). */
+function zoneOf(v: unknown): string {
+  if (typeof v !== "string" || v === "") return "";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: v });
+    return v;
+  } catch {
+    return "";
+  }
+}
+
 /** Normalize Insights state from the URL. */
 export function normalizeInsights(raw: unknown, defaultEvent = "$any"): InsightsState {
   const r = isObj(raw) ? raw : {};
@@ -119,6 +134,7 @@ export function normalizeInsights(raw: unknown, defaultEvent = "$any"): Insights
     where: normalizeWhere(r.where),
     range: normalizeRange(r.range),
     chart: r.chart === "bar" ? "bar" : "line",
+    timeZone: zoneOf(r.timeZone),
   };
 }
 
@@ -155,6 +171,7 @@ export function normalizeRetention(raw: unknown): RetentionState {
     periods,
     where: normalizeWhere(r.where),
     range: normalizeRange(r.range, { preset: iv === "week" ? "90d" : "30d" }),
+    timeZone: zoneOf(r.timeZone),
   };
 }
 
@@ -173,12 +190,17 @@ export function seriesLabel(s: SeriesState, eventLabel: (e: string) => string): 
   }
 }
 
-/** The `POST trends` body; `null` while a series is incomplete. */
+/**
+ * The `POST trends` body; `null` while a series is incomplete. `projectZone` is the project's
+ * `timezone` (the default when the state names none): the range is local days of the zone used.
+ */
 export function trendsBody(
   state: InsightsState,
   eventLabel: (e: string) => string,
   now?: number,
+  projectZone = "UTC",
 ): Omit<TrendsQuery, "project"> | null {
+  const timeZone = state.timeZone || projectZone;
   const series: TrendsSeries[] = [];
   for (const s of state.series) {
     if (!s.event) return null;
@@ -198,20 +220,28 @@ export function trendsBody(
     });
   }
   return {
-    ...rangeBounds(state.range, now),
+    ...rangeBounds(state.range, now, timeZone),
     interval: state.interval,
+    timeZone,
     series,
     ...(state.breakdown.trim() ? { breakdown: { field: state.breakdown.trim() } } : {}),
     ...(state.where.length ? { where: state.where } : {}),
   };
 }
 
-/** The `POST funnel` body; `null` while fewer than two steps are picked. */
-export function funnelBody(state: FunnelsState, now?: number): Omit<FunnelQuery, "project"> | null {
+/**
+ * The `POST funnel` body; `null` while fewer than two steps are picked. The range is local days of
+ * `projectZone` (funnels have no buckets).
+ */
+export function funnelBody(
+  state: FunnelsState,
+  now?: number,
+  projectZone = "UTC",
+): Omit<FunnelQuery, "project"> | null {
   const steps = state.steps.filter(Boolean);
   if (steps.length < 2) return null;
   return {
-    ...rangeBounds(state.range, now),
+    ...rangeBounds(state.range, now, projectZone),
     steps: steps.map((event) => ({ event })),
     windowMs: state.windowMs,
     unit: state.unit,
@@ -220,14 +250,17 @@ export function funnelBody(state: FunnelsState, now?: number): Omit<FunnelQuery,
   };
 }
 
-/** The `POST retention` body. */
+/** The `POST retention` body (`projectZone`: as in {@link trendsBody}). */
 export function retentionBody(
   state: RetentionState,
   now?: number,
+  projectZone = "UTC",
 ): Omit<RetentionQuery, "project"> {
+  const timeZone = state.timeZone || projectZone;
   return {
-    ...rangeBounds(state.range, now),
+    ...rangeBounds(state.range, now, timeZone),
     interval: state.interval,
+    timeZone,
     periods: state.periods,
     returnEvent: state.returnEvent,
     ...(state.startEvent ? { startEvent: state.startEvent } : {}),

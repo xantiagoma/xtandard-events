@@ -1,7 +1,8 @@
 /**
  * The event-store conformance suite and the hand-computed report fixtures (ADR 0003):
  * `runEventStoreConformance({ describe, test, expect }, makeStore)` runs every case against a
- * store; `reportFixtures` / `loadReportFixtures` are the dataset and its expected reports.
+ * store; `reportFixtures` / `loadReportFixtures` are the dataset and its expected reports, and
+ * `zoneFixtures` / `loadZoneFixtures` the time-zone ones (ADR 0014).
  *
  * Import from `@xtandard/events/testing`.
  *
@@ -22,3 +23,4 @@ export {
   type RetentionFixture,
   type TrendsFixture,
 } from "./testing/fixtures.ts";
+export { loadZoneFixtures, zoneFixtures } from "./testing/zone-fixtures.ts";

@@ -28,6 +28,7 @@ const adrs: [file: string, label: string][] = [
   ["0011-tracking-plan.md", "0011 · Tracking plan"],
   ["0012-non-goals.md", "0012 · Non-goals"],
   ["0013-store-matrix.md", "0013 · Store matrix"],
+  ["0014-time-zones.md", "0014 · Time zones"],
 ];
 
 export const manifest = defineSiteManifest({
