@@ -67,11 +67,19 @@ The `Docker` workflow builds the image, smoke-tests it and pushes it to GHCR on 
   the raw body (beacons are `text/plain`, bodies may be gzip).
 - **Viewer tokens**: a long random `VIEWER_SECRET`; rotate by passing `[new, old]` as the secret
   while old tokens expire ([WIDGET.md](./WIDGET.md#server-setup)).
-- **One ingest writer per project.** Identity resolution and person erasure are serialized per
-  project **within a process**. Several replicas ingesting into the same project can race (an
-  erase vs an in-flight insert, two identities of one user resolved at once). Route each project's
-  ingest — `/v1/*` and in-process calls — to one instance, or put a queue with a single consumer in
-  front ([IDENTITY.md](./IDENTITY.md#concurrency)). Read-only replicas for the panel are fine.
+- **Several replicas may ingest into one project** on Postgres, TimescaleDB, MySQL / MariaDB,
+  SQLite (processes sharing the file) and MongoDB: each batch's identity steps and insert, and
+  every erase, hold the project's write lock across processes (`capabilities.identityLocks`, ADR
+  0015; [IDENTITY.md](./IDENTITY.md#concurrency)). After upgrading a MySQL / MariaDB store, run
+  `migrate()` once (it adds the `<prefix>locks` table).
+- **DuckDB and ClickHouse: one ingest writer per project.** DuckDB allows one read-write process
+  per file anyway. ClickHouse has no locks: several writers of one project can race (an erase vs
+  an in-flight insert, a merge vs a link); route a project's ingest — `/v1/*` and in-process calls
+  — to one instance or a queue with a single consumer, or run
+  `xtandard-events maintenance reconcile --project <id>` (`events.maintenance.reconcilePersons`)
+  on a schedule to repair what races leave. On ClickHouse and MongoDB a crash between an insert and
+  its rollup update leaves the trends fast path stale: `maintenance rebuild-rollups` recounts.
+  Read-only replicas for the panel are fine everywhere.
 - **Readonly replicas**: `readonly: true` on a panel blocks admin writes (`423`) but keeps ingest;
   the engine's own `readonly` blocks ingest too.
 - **Retention of data**: events are immutable and kept until a person is erased

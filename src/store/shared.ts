@@ -54,6 +54,44 @@ export const EVENT_NAME_WINDOW_MS = 90 * DAY_MS;
 export const activityTypeOf = (event: string): EventType =>
   event === SPECIAL_EVENTS.page ? "page" : event === SPECIAL_EVENTS.screen ? "screen" : "track";
 
+/** One `(day, event)` rollup count. */
+export interface RollupCount {
+  day: number;
+  event: string;
+  count: number;
+}
+
+/** A rollup row `rebuildRollups()` must change: `count` is the recounted value (0 = remove). */
+export interface RollupFix extends RollupCount {
+  /** `count` minus the stored value. */
+  delta: number;
+}
+
+/** The rows where the stored rollups (`current`) differ from a recount of the events (`fresh`). */
+export function diffRollups(
+  current: readonly RollupCount[],
+  fresh: readonly RollupCount[],
+): RollupFix[] {
+  const key = (r: { day: number; event: string }) => `${r.day}\u0000${r.event}`;
+  const stored = new Map<string, RollupCount>();
+  for (const r of current) {
+    const k = key(r);
+    const prev = stored.get(k);
+    stored.set(k, { day: r.day, event: r.event, count: (prev?.count ?? 0) + r.count });
+  }
+  const fixes: RollupFix[] = [];
+  for (const r of fresh) {
+    const k = key(r);
+    const was = stored.get(k)?.count ?? 0;
+    stored.delete(k);
+    if (was !== r.count) fixes.push({ ...r, delta: r.count - was });
+  }
+  for (const r of stored.values()) {
+    if (r.count !== 0) fixes.push({ day: r.day, event: r.event, count: 0, delta: -r.count });
+  }
+  return fixes;
+}
+
 /** `eventNames()` order: count desc, then event and type by code point. */
 export function compareEventNames(
   a: { event: string; type: string; count: number },

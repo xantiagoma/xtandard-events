@@ -36,8 +36,8 @@ jobs:
           bun-version: "1.4.4"
       - name: Install
         run: bun install --frozen-lockfile
-      - name: Conformance (MariaDB 11)
-        run: bunx vp test run test/store-mysql.test.ts
+      - name: Conformance + multi-writer (MariaDB 11)
+        run: bunx vp test run test/store-mysql.test.ts test/multiwriter.test.ts
       - name: Example demo (MariaDB)
         run: bun run examples:mysql --demo
         env:
@@ -67,7 +67,7 @@ jobs:
           bun-version: "1.4.4"
       - name: Install
         run: bun install --frozen-lockfile
-      - name: Conformance (TimescaleDB)
-        run: bunx vp test run test/store-timescale.test.ts
+      - name: Conformance + multi-writer (TimescaleDB)
+        run: bunx vp test run test/store-timescale.test.ts test/multiwriter.test.ts
       - name: Example demo (TimescaleDB)
         run: bun run examples:timescale --demo

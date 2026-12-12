@@ -23,7 +23,8 @@
  * The event's `groupId` is `context.groupId`, else the `group` call's id, else the person's most
  * recent account (denormalized on the row). Activity events widen that account's seen range.
  *
- * Steps are serialized per project with a small async mutex (in-process).
+ * Steps are serialized per project with a small async mutex (in-process) and, when the store has
+ * `identityLocks`, inside its cross-process project lock (ADR 0015).
  *
  * @module
  */
@@ -78,12 +79,25 @@ export interface IdentityHooks {
   ): Promise<void> | void;
 }
 
+/** One exclusive identity scope of a project (see {@link Identity.serialize}). */
+export interface IdentityScope {
+  /** The store to use inside the scope: bound to the project lock's transaction when held. */
+  readonly store: EventStore;
+  /** Apply the rules for one event on {@link IdentityScope.store}. */
+  apply(input: IdentityInput): Promise<IdentityOutcome>;
+}
+
 /** The identity resolver. */
 export interface Identity {
-  /** Apply the rules for one event; call inside {@link Identity.serialize}. */
+  /** Apply the rules for one event on the outer store, unlocked: prefer {@link Identity.serialize}. */
   apply(input: IdentityInput): Promise<IdentityOutcome>;
-  /** Run `fn` exclusively for `project` (in-process). */
-  serialize<T>(project: string, fn: () => Promise<T>): Promise<T>;
+  /**
+   * Run `fn` exclusively for `project`: an in-process mutex (the fast path), then, when the store
+   * has `identityLocks`, its cross-process project lock (one transaction, ADR 0015). `fn` gets the
+   * scope to work in. In a locked scope, `afterMerge` / `mergeRefused` run after the commit (and
+   * not at all when it rolls back).
+   */
+  serialize<T>(project: string, fn: (scope: IdentityScope) => Promise<T>): Promise<T>;
 }
 
 const isObject = (v: unknown): v is JsonObject =>
@@ -115,127 +129,167 @@ export function traitPatch(input: Pick<IdentityInput, "type" | "traits" | "conte
   return out;
 }
 
+/** Runs an after-the-fact hook now, or queues it until the lock's transaction commits. */
+type Notify = (fn: () => unknown) => Promise<void> | void;
+
 /** Build the identity resolver over a store. */
-export function createIdentity(store: EventStore, hooks: IdentityHooks = {}): Identity {
+export function createIdentity(outer: EventStore, hooks: IdentityHooks = {}): Identity {
   const locks = new Map<string, Promise<unknown>>();
+  const inline: Notify = async (fn) => {
+    await fn();
+  };
 
-  async function merge(event: MergeEvent): Promise<boolean> {
-    try {
-      await hooks.beforeMerge?.(event);
-    } catch {
-      await hooks.mergeRefused?.({ ...event, reason: "denied" });
-      return false;
+  /** The rules on `store`; `notify` runs (or defers) the after-the-fact hooks. */
+  function scope(store: EventStore, notify: Notify): IdentityScope {
+    async function merge(event: MergeEvent): Promise<boolean> {
+      try {
+        await hooks.beforeMerge?.(event);
+      } catch {
+        await notify(() => hooks.mergeRefused?.({ ...event, reason: "denied" }));
+        return false;
+      }
+      await store.mergePersons(event.project, event.from, event.into);
+      await notify(() => hooks.afterMerge?.(event));
+      return true;
     }
-    await store.mergePersons(event.project, event.from, event.into);
-    await hooks.afterMerge?.(event);
-    return true;
-  }
 
-  /**
-   * Tie `other` (anonymousId / previousId) to `userId`. `explicit` (alias) merges two known
-   * persons even when both are identified.
-   */
-  async function tie(
-    project: string,
-    other: string,
-    userId: string,
-    at: number,
-    explicit: boolean,
-  ): Promise<string> {
-    const known = await store.resolve(project, [other, userId]);
-    const pOther = known.get(other);
-    const pUser = known.get(userId);
-    if (!pOther && !pUser) {
-      const { personId } = await store.ensurePerson(project, userId, at);
-      await store.linkIdentity(project, other, personId);
-      return personId;
-    }
-    if (pUser && !pOther) {
-      await store.linkIdentity(project, other, pUser);
-      return pUser;
-    }
-    if (pOther && !pUser) {
+    /**
+     * Tie `other` (anonymousId / previousId) to `userId`. `explicit` (alias) merges two known
+     * persons even when both are identified.
+     */
+    async function tie(
+      project: string,
+      other: string,
+      userId: string,
+      at: number,
+      explicit: boolean,
+    ): Promise<string> {
+      const known = await store.resolve(project, [other, userId]);
+      const pOther = known.get(other);
+      const pUser = known.get(userId);
+      if (!pOther && !pUser) {
+        const { personId } = await store.ensurePerson(project, userId, at);
+        await store.linkIdentity(project, other, personId);
+        return personId;
+      }
+      if (pUser && !pOther) {
+        await store.linkIdentity(project, other, pUser);
+        return pUser;
+      }
+      if (pOther && !pUser) {
+        if (!explicit) {
+          const person = await store.getPerson(project, pOther);
+          if (person?.identified) {
+            // A shared device: `other` already belongs to another user. U gets its own person.
+            return (await store.ensurePerson(project, userId, at)).personId;
+          }
+        }
+        await store.linkIdentity(project, userId, pOther);
+        return pOther;
+      }
+      if (pOther === pUser) return pUser!;
+      const distinctIds = [other, userId];
       if (!explicit) {
-        const person = await store.getPerson(project, pOther);
+        const person = await store.getPerson(project, pOther!);
         if (person?.identified) {
-          // A shared device: `other` already belongs to another user. U gets its own person.
-          return (await store.ensurePerson(project, userId, at)).personId;
+          await notify(() =>
+            hooks.mergeRefused?.({
+              project,
+              from: pOther!,
+              into: pUser!,
+              reason: "identified",
+              distinctIds,
+            }),
+          );
+          return pUser!;
         }
       }
-      await store.linkIdentity(project, userId, pOther);
-      return pOther;
+      await merge({
+        project,
+        from: pOther!,
+        into: pUser!,
+        reason: explicit ? "alias" : "identify",
+        distinctIds,
+      });
+      return pUser!;
     }
-    if (pOther === pUser) return pUser!;
-    const distinctIds = [other, userId];
-    if (!explicit) {
-      const person = await store.getPerson(project, pOther!);
-      if (person?.identified) {
-        await hooks.mergeRefused?.({
-          project,
-          from: pOther!,
-          into: pUser!,
-          reason: "identified",
-          distinctIds,
-        });
-        return pUser!;
-      }
-    }
-    await merge({
-      project,
-      from: pOther!,
-      into: pUser!,
-      reason: explicit ? "alias" : "identify",
-      distinctIds,
-    });
-    return pUser!;
+
+    return {
+      store,
+      async apply(input) {
+        const { project, timestamp: at } = input;
+        let personId: string;
+        if (input.type === "alias" && input.previousId && input.userId) {
+          personId =
+            input.previousId === input.userId
+              ? (await store.ensurePerson(project, input.userId, at)).personId
+              : await tie(project, input.previousId, input.userId, at, true);
+        } else if (input.userId && input.anonymousId && input.userId !== input.anonymousId) {
+          personId = await tie(project, input.anonymousId, input.userId, at, false);
+        } else {
+          personId = (await store.ensurePerson(project, input.distinctId, at)).personId;
+        }
+
+        const patch: PersonPatch = { seenAt: at, ...traitPatch(input) };
+        if (input.userId) patch.identified = true;
+        await store.updatePerson(project, personId, patch);
+
+        if (input.type === "group" && input.groupId) {
+          await store.upsertGroup(project, input.groupId, {
+            seenAt: at,
+            ...(input.traits && Object.keys(input.traits).length ? { set: input.traits } : {}),
+          });
+          await store.addGroupMember(project, input.groupId, personId, at);
+        }
+
+        const groupId =
+          input.contextGroupId ??
+          (input.type === "group" ? input.groupId : await store.currentGroup(project, personId));
+        if (groupId && ACTIVITY_TYPES.includes(input.type)) {
+          await store.upsertGroup(project, groupId, { seenAt: at });
+        }
+        return { personId, groupId };
+      },
+    };
   }
 
+  /** `fn` alone for `project` in this process (FIFO). */
+  async function mutex<T>(project: string, fn: () => Promise<T>): Promise<T> {
+    const previous = locks.get(project) ?? Promise.resolve();
+    const run = previous.then(fn, fn);
+    const tail = run.catch(() => undefined);
+    locks.set(project, tail);
+    try {
+      return await run;
+    } finally {
+      if (locks.get(project) === tail) locks.delete(project);
+    }
+  }
+
+  const unlocked = scope(outer, inline);
+
   return {
-    async serialize(project, fn) {
-      const previous = locks.get(project) ?? Promise.resolve();
-      const run = previous.then(fn, fn);
-      const tail = run.catch(() => undefined);
-      locks.set(project, tail);
-      try {
-        return await run;
-      } finally {
-        if (locks.get(project) === tail) locks.delete(project);
-      }
-    },
-
-    async apply(input) {
-      const { project, timestamp: at } = input;
-      let personId: string;
-      if (input.type === "alias" && input.previousId && input.userId) {
-        personId =
-          input.previousId === input.userId
-            ? (await store.ensurePerson(project, input.userId, at)).personId
-            : await tie(project, input.previousId, input.userId, at, true);
-      } else if (input.userId && input.anonymousId && input.userId !== input.anonymousId) {
-        personId = await tie(project, input.anonymousId, input.userId, at, false);
-      } else {
-        personId = (await store.ensurePerson(project, input.distinctId, at)).personId;
-      }
-
-      const patch: PersonPatch = { seenAt: at, ...traitPatch(input) };
-      if (input.userId) patch.identified = true;
-      await store.updatePerson(project, personId, patch);
-
-      if (input.type === "group" && input.groupId) {
-        await store.upsertGroup(project, input.groupId, {
-          seenAt: at,
-          ...(input.traits && Object.keys(input.traits).length ? { set: input.traits } : {}),
+    apply: (input) => unlocked.apply(input),
+    serialize(project, fn) {
+      return mutex(project, async () => {
+        const lock =
+          outer.capabilities.identityLocks && outer.withProjectLock
+            ? outer.withProjectLock.bind(outer)
+            : null;
+        if (!lock) return fn(unlocked);
+        let pending: (() => unknown)[] = [];
+        const result = await lock(project, (view) => {
+          // A store may retry the transaction (deadlock victim): hooks of a rolled-back try drop.
+          pending = [];
+          return fn(
+            scope(view, (f) => {
+              pending.push(f);
+            }),
+          );
         });
-        await store.addGroupMember(project, input.groupId, personId, at);
-      }
-
-      const groupId =
-        input.contextGroupId ??
-        (input.type === "group" ? input.groupId : await store.currentGroup(project, personId));
-      if (groupId && ACTIVITY_TYPES.includes(input.type)) {
-        await store.upsertGroup(project, groupId, { seenAt: at });
-      }
-      return { personId, groupId };
+        for (const f of pending) await f();
+        return result;
+      });
     },
   };
 }
