@@ -3,7 +3,9 @@
 All notable changes to `@xtandard/events`. Versions follow ZeroVer (`0.x`); entries are generated
 from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)).
 
-## Unreleased
+## v0.6.0
+
+[compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.5.0...v0.6.0)
 
 ### 🚀 Enhancements
 
