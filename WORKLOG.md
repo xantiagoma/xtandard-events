@@ -115,3 +115,15 @@ parquet`). No `kv()` on DuckDB (no kit DuckDB KV driver): the CLI keeps config i
   `useCohortMembers`.
 - Panel: Paths (hand-written SVG Sankey), Cohorts (builder, live size, members), a cohort picker in
   Insights / Funnels / Retention / Paths, an any-order switch on Funnels.
+
+## 2026-12-12
+
+- 0.5.0 released from CI: cohorts / paths / unordered funnels (ADR 0016), Tinybird + Analytics
+  Engine stores (companion identity), review-2 fixes (16 findings), audit-bridge catalog
+  (`EVENTS_AUDIT_ACTIONS`, `SYSTEM_ACTOR`, typed cores and recorders accepted), declaration fixes
+  (one copy of each type in `/react/embed` and `/elysia2`, nameable schema/storage types, a
+  consumer type-check of the packed tarball in CI), links sink assignable to links 0.4,
+  `@xtandard/lib` `>=0.9.0 <1` with a `Compat` workflow against the latest lib/kit.
+- 0.6.0: Parquet export over HTTP (`export?format=parquet`). The 0.2+ scope
+  (`.briefs/0.2-scope.md`) is complete: every store in ADR 0013 except the two skipped with
+  reasons (BigQuery, Snowflake).
