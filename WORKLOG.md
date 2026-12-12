@@ -96,3 +96,8 @@ parquet`). No `kv()` on DuckDB (no kit DuckDB KV driver): the CLI keeps config i
   `events.maintenance.*`, CLI `maintenance rebuild-rollups|reconcile`.
 - Parallel-writer harness: 4 Bun processes per run, determined + chaos scenarios; green on SQLite,
   Postgres, Timescale, MySQL, MariaDB, MongoDB. With locks off the same workload breaks invariants.
+- 0.3.0 (MongoDB store, time-zone buckets ADR 0014, CLI store specs) and 0.4.0 (multi-writer
+  identity ADR 0015 + maintenance; bridges: experiment report with stats, webhooks destinations,
+  entitlements metering, links sink) released from CI.
+- In progress: cohorts / paths / unordered funnels (t12r, ADR 0016), Tinybird + Analytics Engine
+  (t12s, companion identity).
