@@ -35,6 +35,22 @@ describe("keys", () => {
 });
 
 describe("projects", () => {
+  test("timezone: any IANA zone, validated on create / update / static", async () => {
+    const { registry } = setup({ projects: [{ id: "fixed", timezone: "Asia/Kolkata" }] });
+    expect((await registry.get("fixed"))?.timezone).toBe("Asia/Kolkata");
+    const web = await registry.create({ id: "web", timezone: "America/New_York" });
+    expect(web.timezone).toBe("America/New_York");
+    const [next] = await registry.update("web", { timezone: "utc" });
+    expect(next.timezone).toBe("UTC");
+    await expect(registry.create({ id: "bad", timezone: "Mars/Olympus" })).rejects.toThrow(
+      expect.objectContaining({ name: "ValidationError" }),
+    );
+    await expect(registry.update("web", { timezone: "+05:30" })).rejects.toThrow(
+      expect.objectContaining({ name: "ValidationError" }),
+    );
+    expect(() => setup({ projects: [{ id: "x", timezone: "Nope/Nope" }] })).toThrow(/time zone/);
+  });
+
   test("create / get / list / update / delete", async () => {
     const { registry, storage, advance } = setup();
     const created = await registry.create({ id: "web", name: "Web app", ipMode: "drop" });

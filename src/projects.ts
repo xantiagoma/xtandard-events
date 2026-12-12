@@ -17,6 +17,7 @@
 
 import { ValidationError } from "@xtandard/kit/util";
 import { NotFoundError, ReadonlyError, UnknownProjectError } from "./errors.ts";
+import { normalizeTimeZone, UTC } from "./reports/zone.ts";
 import { projectKey, projectsPrefix, writeKeyKey, writeKeysPrefix } from "./keys.ts";
 import type { BotMode, ClientGroupsMode, IpMode, Project, WriteKey } from "./schema.ts";
 import type { EventsStorage } from "./storage/contract.ts";
@@ -40,6 +41,8 @@ export interface StaticProjectInput {
   botMode?: BotMode;
   /** Account data from write-key ingest (default `"trust"`). */
   clientGroups?: ClientGroupsMode;
+  /** IANA time zone of the project's reports (default `"UTC"`, ADR 0014). */
+  timezone?: string;
 }
 
 /** Input of `projects.create()`. */
@@ -50,6 +53,8 @@ export interface CreateProjectInput {
   botMode?: BotMode;
   /** Account data from write-key ingest (default `"trust"`). */
   clientGroups?: ClientGroupsMode;
+  /** IANA time zone of the project's reports (default `"UTC"`, ADR 0014). */
+  timezone?: string;
 }
 
 /** Input of `projects.update()`. */
@@ -59,6 +64,8 @@ export interface UpdateProjectInput {
   botMode?: BotMode;
   /** Account data from write-key ingest (default `"trust"`). */
   clientGroups?: ClientGroupsMode;
+  /** IANA time zone of the project's reports (ADR 0014). */
+  timezone?: string;
 }
 
 /** Input of `keys.create()`. */
@@ -86,8 +93,16 @@ function assertModes(input: {
   botMode?: unknown;
   clientGroups?: unknown;
   name?: unknown;
+  timezone?: unknown;
 }): void {
   const issues = [];
+  if (input.timezone !== undefined) {
+    try {
+      normalizeTimeZone(input.timezone, "timezone");
+    } catch {
+      issues.push({ path: "timezone", message: "must be an IANA time zone name" });
+    }
+  }
   if (input.ipMode !== undefined && !IP_MODES.includes(input.ipMode as IpMode)) {
     issues.push({ path: "ipMode", message: `must be one of ${IP_MODES.join(", ")}` });
   }
@@ -183,7 +198,7 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
       ipMode: input.ipMode ?? defaults.ipMode,
       botMode: input.botMode ?? defaults.botMode,
       clientGroups: input.clientGroups ?? "trust",
-      timezone: "UTC",
+      timezone: normalizeTimeZone(input.timezone, "timezone"),
       static: true,
       createdAt: EPOCH,
       updatedAt: EPOCH,
@@ -218,7 +233,7 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
     ipMode: defaults.ipMode,
     botMode: defaults.botMode,
     clientGroups: "trust",
-    timezone: "UTC",
+    timezone: UTC,
     createdAt: EPOCH,
     updatedAt: EPOCH,
   });
@@ -286,7 +301,7 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
         ipMode: input.ipMode ?? defaults.ipMode,
         botMode: input.botMode ?? defaults.botMode,
         clientGroups: input.clientGroups ?? "trust",
-        timezone: "UTC",
+        timezone: normalizeTimeZone(input.timezone, "timezone"),
         createdAt: at,
         updatedAt: at,
       };
@@ -309,6 +324,9 @@ export function createProjectRegistry(options: ProjectRegistryOptions): ProjectR
         ...(patch.ipMode !== undefined ? { ipMode: patch.ipMode } : {}),
         ...(patch.botMode !== undefined ? { botMode: patch.botMode } : {}),
         ...(patch.clientGroups !== undefined ? { clientGroups: patch.clientGroups } : {}),
+        ...(patch.timezone !== undefined
+          ? { timezone: normalizeTimeZone(patch.timezone, "timezone") }
+          : {}),
         updatedAt: iso(),
       };
       if (previous.createdAt === EPOCH) next.createdAt = next.updatedAt;
