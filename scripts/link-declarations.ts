@@ -202,7 +202,7 @@ function link(
   for (const statement of source.statements) {
     const spec = moduleSpecifier(statement);
     if (spec === undefined || !spec.startsWith(".")) continue;
-    if (ts.isImportDeclaration(statement) && /\.css$/.test(spec) && !statement.importClause) {
+    if (ts.isImportDeclaration(statement) && spec.endsWith(".css") && !statement.importClause) {
       edits.push({ start: statement.getFullStart(), end: statement.getEnd(), text: "" });
       continue;
     }

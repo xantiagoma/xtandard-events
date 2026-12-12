@@ -17,6 +17,28 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
 - **bridges/audit:** `AuditRecorderLike.record` takes `never`, so a typed `AuditCore<typeof actions>`
   is assignable.
 
+### 🩹 Fixes
+
+- **react/embed, elysia2:** one copy of each type. The `tsc`-emitted declarations of these two
+  entries carried their own copy of the engine, schema and store types, so a root-created engine
+  (for example one typed by a catalog) was not assignable to the `/elysia2` API ("Two different
+  types with this name exist"). A post-build step (`scripts/link-declarations.ts`) now points
+  every publicly exported type at its entry (`@xtandard/events`, `@xtandard/events/catalog`, …)
+  and drops the copies; the build fails if one is left.
+- **store/postgres, store/sqlite, store/mysql, store/timescale:** `events*Schema()` return named
+  interfaces (`EventsPgSchema`, `EventsSqliteSchema`, `EventsMysqlSchema`, `EventsTimescaleSchema`),
+  exported with `DrizzleKvTable` and `DrizzleEventsStorage` from each store entry; `store.kv()`
+  returns `DrizzleEventsStorage`. `DrizzleKvTable` is declared by events (structurally the kit's).
+  A consumer emitting declarations (`export const schema = eventsPgSchema("app_")`) with an
+  isolated install no longer hits TS2742 / TS2883 (an inferred type naming the kit's internals).
+- **storage/\*:** the same for every storage: `MemoryEventsStorage`, `FileEventsStorage`,
+  `PostgresEventsStorage`, `RedisEventsStorage`, `MongoEventsStorage`, `LibsqlEventsStorage`,
+  `SqliteEventsStorage`, `DrizzleEventsStorage` and `CloudflareKvEventsStorage` are interfaces
+  extending the kit's, and `createUnstorageStorage` returns the new `UnstorageEventsStorage`.
+- **ci:** `bun run test:consumer` (a job after `build`) type-checks a consumer of the packed tarball
+  in an isolated install: root-created engines into every adapter's `eventsPanel({ events })` and
+  `/elysia2`, the React embed beside root types, and declaration emit per entry.
+
 ### 📖 Documentation
 
 - Sibling API names in the README, ECOSYSTEM.md and snippets match their current exports:
