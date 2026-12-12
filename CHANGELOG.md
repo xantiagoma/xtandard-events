@@ -43,6 +43,8 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
 - **reports:** text filter values (in reports, event lists, cohorts and bridge filters) are capped
   at 256 characters and may not contain NUL (`ValidationError`), on every store; MongoDB collapses
   runs of `%` in LIKE patterns, bounding regex backtracking.
+- **store/timescale:** `store.pruneMessageIds({ project? })` deletes the idempotency keys whose
+  events a retention policy dropped (they grew forever); STORE.md documents it with the policy.
 
 ## v0.4.0
 

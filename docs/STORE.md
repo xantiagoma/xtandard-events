@@ -292,6 +292,10 @@ epoch-ms `timestamp`:
 
   Dropped chunks leave `daily_rollups` and persons alone: the rollup fast path (plain daily
   totals, `eventNames()`) keeps counting dropped days while the other reports no longer see them.
+  They also leave the idempotency keys of the dropped events in `<prefix>message_ids` (a plain
+  table, see below), which would grow forever: run `await store.pruneMessageIds()` after the
+  policy (a weekly job; `{ project }` for one project). It deletes the keys whose events are gone
+  and returns how many; a retry of such a message is stored again.
   Compressed chunks still serve every read; `deletePerson` on compressed chunks needs
   TimescaleDB 2.11+ (DML on compressed data).
 

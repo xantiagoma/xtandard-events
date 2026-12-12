@@ -79,6 +79,43 @@ describe("timescale layout extras (PGlite)", () => {
     expect(await keys()).toBe(before);
   });
 
+  test("pruneMessageIds drops the keys whose events are gone (after a retention policy)", async () => {
+    const s = await makeLayout();
+    const ev = (project: string, messageId: string) => ({
+      id: `evt_${project}_${messageId}`,
+      project,
+      messageId,
+      type: "track" as const,
+      event: "E",
+      distinctId: "d",
+      userId: null,
+      anonymousId: "d",
+      groupId: null,
+      timestamp: 5_000,
+      receivedAt: 5_000,
+      sentAt: null,
+      properties: {},
+      traits: null,
+      context: {},
+      ip: null,
+      country: null,
+      region: null,
+      city: null,
+      bot: false,
+    });
+    await s.insertEvents([ev("pr1", "old"), ev("pr1", "kept"), ev("pr2", "old")]);
+    // What a dropped chunk does: the events go, their keys stay.
+    await pglite.query("DELETE FROM ts_events WHERE message_id = 'old'");
+    expect(await s.insertEvents([ev("pr1", "old")])).toEqual({ inserted: [], duplicates: ["old"] });
+    expect(await s.pruneMessageIds({ project: "pr1" })).toBe(1);
+    expect(await s.pruneMessageIds()).toBe(1); // pr2's
+    expect(await s.pruneMessageIds()).toBe(0);
+    expect((await s.insertEvents([ev("pr1", "old")])).inserted).toEqual(["old"]);
+    expect((await s.insertEvents([ev("pr1", "kept")])).duplicates).toEqual(["kept"]);
+    await s.deleteProject("pr1");
+    await s.deleteProject("pr2");
+  });
+
   test("rejects a bad chunk interval", () => {
     expect(() =>
       createTimescaleEventStore({ db: drizzlePglite(pglite), chunkIntervalMs: 0 }),
