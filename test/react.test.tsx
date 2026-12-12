@@ -8,8 +8,11 @@ import {
   EventsProvider,
   EventsRequestError,
   stableKey,
+  useCohortMembers,
+  useCohorts,
   useEventNames,
   useFunnel,
+  usePaths,
   usePerson,
   useRetention,
   useTimeline,
@@ -266,6 +269,41 @@ describe("hooks", () => {
       "/api/projects/app/persons/p%201",
       "/api/projects/app/retention",
       "/api/projects/other/event-names",
+    ]);
+  });
+
+  test("usePaths, useCohorts and useCohortMembers hit their routes (ADR 0016)", async () => {
+    const { fn, calls } = mockFetch((url, init) => {
+      if (url.endsWith("/paths")) {
+        expect(JSON.parse(String(init.body))).toMatchObject({ start: "Signed Up", steps: 3 });
+        return json({ direction: "after", units: 4, nodes: [], links: [] });
+      }
+      if (url.endsWith("/cohorts")) return json({ cohorts: [{ id: "coh_1", name: "Buyers" }] });
+      return json({ items: ["p1"], next: null, size: 1 });
+    });
+    function Probe() {
+      const p = usePaths({ from: 0, to: 1, start: "Signed Up", steps: 3 });
+      const c = useCohorts();
+      const m = useCohortMembers(c.data?.[0]?.id, { limit: 10 });
+      const idle = useCohortMembers(null);
+      return (
+        <p>
+          {[p.data?.units ?? "", c.data?.[0]?.name ?? "", m.data?.size ?? "", idle.loading].join(
+            "|",
+          )}
+        </p>
+      );
+    }
+    render(
+      <EventsProvider apiBaseUrl="" project="app" fetch={fn}>
+        <Probe />
+      </EventsProvider>,
+    );
+    await screen.findByText("4|Buyers|1|false");
+    expect(calls.map((c) => c.url).sort()).toEqual([
+      "/api/projects/app/cohorts",
+      "/api/projects/app/cohorts/coh_1/members?limit=10",
+      "/api/projects/app/paths",
     ]);
   });
 
