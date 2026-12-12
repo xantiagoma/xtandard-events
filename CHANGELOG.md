@@ -17,6 +17,11 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
   zero-width at 0 % / 100 % and stays inside [-1, 1].
 - **bridges/links:** the sink queries trends in UTC, so a links project with a time zone no longer
   returns all-zero timeseries next to correct totals.
+- **bridges/entitlements:** `entitlementsMeter` meters **server events only** by default: batches
+  sent with a (public) write key — every HTTP ingest route — no longer consume meters, so a browser
+  can't bill or exhaust another account's quota. `serverWriteKeys` trusts keys only your backend
+  holds; `source: "any"` restores the old behavior. `after("ingest")` events now carry `source`
+  (`"server"` / `"write-key"`) and `writeKey`; the log hook masks write keys.
 
 ## v0.4.0
 

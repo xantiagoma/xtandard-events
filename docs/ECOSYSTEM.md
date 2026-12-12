@@ -303,6 +303,15 @@ const events = createEvents({
 //   { idempotencyKey: "events.default.<messageId>.api.calls", metadata: { project, messageId, event } })
 ```
 
+- **Server events only (default).** Write keys are public: they sit in browser snippets and
+  apps, so a batch sent with one — every HTTP ingest route — can name any `userId` and
+  `context.groupId`. Metering those would let anyone bill, or exhaust the quota of, any account
+  (`analytics.track("API Called", {}, { context: { groupId: "acme" } })` in a loop). So only
+  batches whose `after("ingest")` `source` is `"server"` are metered: in-process `track` /
+  `identify` / … and `ingest(messages, { project })` without a write key. A key only your backend
+  holds (a server-side Segment SDK posting to `/v1/batch`) can be trusted with
+  `serverWriteKeys: ["wk_…"]`; `source: "any"` meters every stored event (trusted clients only).
+  Set the project's `clientGroups: "ignore"` as well.
 - **Who.** `subject(event)` is the entitlements customer — usually the account (`e.groupId`).
   `null` / `undefined` / `""` skips the event.
 - **How much.** `quantity(event)` (default 1). `0` skips; a negative or non-finite number is an
@@ -314,7 +323,8 @@ const events = createEvents({
 - **Post-hoc.** The event already happened, so a refused consume (over quota without overage)
   records nothing; it goes to `onDenied` with the result. To _refuse_ an action over quota, call
   `entitlements.consume()` before doing it, and track it afterwards.
-- `projects` (only these), `includeBots` (default `false`). Events are metered in order; a
+- `projects` (only these), `includeBots` (default `false`), `source` (`"server"` / `"any"`),
+  `serverWriteKeys`. Events are metered in order; a
   failing consume doesn't stop the rest, and the failures reach `onHookError`.
 
 ## Links — clicks in the same store — `bridges/links`

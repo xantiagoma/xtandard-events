@@ -48,18 +48,18 @@ export const events = createEvents({
 
 ## Events
 
-| `type`                 | Phases         | Fields                                                                                                               |
-| ---------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `ingest`               | before / after | `project`, `events`; before: `meta` (without `request`); after: stored `events`, `duplicates`, `dropped`, `rejected` |
-| `person.merge`         | before / after | `project`, `from`, `into`, `reason` (`"identify"` / `"alias"`), `distinctIds`                                        |
-| `person.merge_refused` | after          | `project`, `from`, `into`, `reason` (`"identified"` / `"denied"`), `distinctIds`                                     |
-| `person.delete`        | before / after | `project`, `personId`, `actor`; after: `result` (`{ events, identities }`)                                           |
-| `person.export`        | before / after | `project`, `personId`, `actor`; after: `person`, `events` (count)                                                    |
-| `project.create`       | before / after | `project`, `actor`                                                                                                   |
-| `project.update`       | before / after | `project` (next), `previous`, `actor`                                                                                |
-| `project.delete`       | before / after | `project`, `actor`                                                                                                   |
-| `key.create`           | before / after | `key` (the full `WriteKey`), `actor`                                                                                 |
-| `key.revoke`           | before / after | `key`, `actor`                                                                                                       |
+| `type`                 | Phases         | Fields                                                                                                                                                                  |
+| ---------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ingest`               | before / after | `project`, `events`; before: `meta` (without `request`); after: stored `events`, `duplicates`, `dropped`, `rejected`, `source` (`"server"` / `"write-key"`), `writeKey` |
+| `person.merge`         | before / after | `project`, `from`, `into`, `reason` (`"identify"` / `"alias"`), `distinctIds`                                                                                           |
+| `person.merge_refused` | after          | `project`, `from`, `into`, `reason` (`"identified"` / `"denied"`), `distinctIds`                                                                                        |
+| `person.delete`        | before / after | `project`, `personId`, `actor`; after: `result` (`{ events, identities }`)                                                                                              |
+| `person.export`        | before / after | `project`, `personId`, `actor`; after: `person`, `events` (count)                                                                                                       |
+| `project.create`       | before / after | `project`, `actor`                                                                                                                                                      |
+| `project.update`       | before / after | `project` (next), `previous`, `actor`                                                                                                                                   |
+| `project.delete`       | before / after | `project`, `actor`                                                                                                                                                      |
+| `key.create`           | before / after | `key` (the full `WriteKey`), `actor`                                                                                                                                    |
+| `key.revoke`           | before / after | `key`, `actor`                                                                                                                                                          |
 
 Notes:
 

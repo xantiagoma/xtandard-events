@@ -661,6 +661,8 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         duplicates,
         dropped,
         rejected,
+        source: meta.writeKey !== undefined ? "write-key" : "server",
+        writeKey: meta.writeKey ?? null,
         at: at(),
       });
     }

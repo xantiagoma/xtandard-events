@@ -50,6 +50,7 @@ export {
   type EventsHooks,
   type EventsHooksInput,
   type HookErrorReporter,
+  type IngestSource,
   type MergeReason,
 } from "./hooks/contract.ts";
 export {

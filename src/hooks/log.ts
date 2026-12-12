@@ -19,6 +19,7 @@
  */
 
 import * as kit from "@xtandard/kit/hooks/log";
+import { maskKey } from "../bridges/events.ts";
 import type { AfterEvent, BeforeEvent, EventsHooks } from "./contract.ts";
 
 /**
@@ -41,15 +42,17 @@ function projectOf(event: BeforeEvent | AfterEvent): string {
 /**
  * `ingest` events carry whole batches: log a summary instead. The request's client IP and user
  * agent (`meta.ip`, `meta.userAgent`, `meta.context.ip`) are never logged, whatever the project's
- * `ipMode`.
+ * `ipMode`; write keys are masked (`wk_a1b2…`).
  */
 function summarize<E extends BeforeEvent | AfterEvent>(event: E): E {
   if (event.type !== "ingest") return event;
   const names = [...new Set(event.events.map((e) => e.event))];
   const { events, ...rest } = event;
   const summary: Record<string, unknown> = { ...rest, count: events.length, names };
+  if ("writeKey" in event && event.writeKey !== null) summary.writeKey = maskKey(event.writeKey);
   if ("meta" in event) {
     const { ip: _ip, userAgent: _ua, context, ...meta } = event.meta;
+    if (meta.writeKey !== undefined) meta.writeKey = maskKey(meta.writeKey);
     if (context) {
       const { ip: _contextIp, ...safeContext } = context;
       summary.meta = { ...meta, context: safeContext };

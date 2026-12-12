@@ -166,6 +166,60 @@ describe("entitlementsMeter", () => {
     ]);
   });
 
+  test("server events only by default: a write-key batch (browser, HTTP) can't bill an account", async () => {
+    const keys = { projects: [{ id: "default", writeKeys: ["wk_public", "wk_backend"] }] };
+    const msg = (messageId: string) => ({
+      type: "track",
+      userId: "attacker",
+      event: "API Called",
+      messageId,
+      ...inAcme,
+    });
+    const ent = fakeEntitlements();
+    const { events } = setup(ent, {}, keys);
+    await events.ingest([msg("w1")], { writeKey: "wk_public" });
+    await events.ingest([msg("w2")], { writeKey: "wk_backend" });
+    expect(ent.calls).toHaveLength(0);
+    await events.track({ userId: "u1", event: "API Called", messageId: "s1", ...inAcme });
+    await events.ingest([msg("s2")], { project: "default" });
+    expect(ent.calls.map((c) => c.metadata)).toMatchObject([
+      { messageId: "s1" },
+      { messageId: "s2" },
+    ]);
+
+    // A key only your backend holds (a server-side Segment SDK) can be trusted by name…
+    const trusted = fakeEntitlements();
+    const one = setup(trusted, { serverWriteKeys: ["wk_backend"] }, keys);
+    await one.events.ingest([msg("w1")], { writeKey: "wk_public" });
+    await one.events.ingest([msg("w2")], { writeKey: "wk_backend" });
+    expect(trusted.calls.map((c) => c.metadata)).toMatchObject([{ messageId: "w2" }]);
+    // …or every source metered (`source: "any"`: client-sent events bill too).
+    const any = fakeEntitlements();
+    const all = setup(any, { source: "any" }, keys);
+    await all.events.ingest([msg("w1")], { writeKey: "wk_public" });
+    expect(any.calls).toHaveLength(1);
+  });
+
+  test("the after(ingest) event says where the batch came from", async () => {
+    const seen: unknown[] = [];
+    const events = createEvents({
+      store: createMemoryEventStore(),
+      storage: createMemoryStorage(),
+      projects: [{ id: "default", writeKeys: ["wk_k"] }],
+      hooks: {
+        after: (e) => {
+          if (e.type === "ingest") seen.push([e.source, e.writeKey]);
+        },
+      },
+    });
+    await events.track({ userId: "u", event: "A" });
+    await events.ingest([{ type: "track", userId: "u", event: "B" }], { writeKey: "wk_k" });
+    expect(seen).toEqual([
+      ["server", null],
+      ["write-key", "wk_k"],
+    ]);
+  });
+
   test("projects filter, bots skipped unless included, bad meters fail fast", async () => {
     const ent = fakeEntitlements();
     const { events } = setup(
