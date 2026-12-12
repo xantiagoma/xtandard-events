@@ -85,7 +85,7 @@ export const EXAMPLES: Record<string, ExampleConfig> = {
   ),
   ecosystem: script(
     "ecosystem",
-    "webhooks destinations, usage metering, audit of a GDPR erase, an A/B test from flag exposures (in-memory fakes)",
+    "webhooks destinations, usage metering, audit of a GDPR erase, an A/B test with significance, link clicks as events (in-memory fakes)",
   ),
 };
 

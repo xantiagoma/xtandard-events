@@ -5,13 +5,13 @@ people do** — and hands the rest to them (ADR 0010). Every bridge is a plain f
 **structural types**: events never imports a sibling at runtime, so installing it pulls none of
 them in, and any object with the right method (a fake in a test, your own logger) fits.
 
-| Bridge                                  | Does                                                                                    | Ships |
-| --------------------------------------- | --------------------------------------------------------------------------------------- | ----- |
-| `@xtandard/events/bridges/audit`        | identity merges, GDPR erase / access, project and key changes → `@xtandard/audit`       | 0.1   |
-| `@xtandard/events/bridges/webhooks`     | stored events (and engine changes) → `@xtandard/webhooks` endpoints: destinations       | 0.1   |
-| `@xtandard/events/bridges/flags`        | `@xtandard/flags` evaluations → `Experiment Viewed`; the experiment readout as a funnel | 0.1   |
-| `@xtandard/events/bridges/entitlements` | usage events → `@xtandard/entitlements` meters                                          | 0.2   |
-| `@xtandard/events/bridges/links`        | `@xtandard/links` clicks → `Link Clicked` in the same store; links' analytics from it   | 0.2   |
+| Bridge                                  | Does                                                                                                       | Ships |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ----- |
+| `@xtandard/events/bridges/audit`        | identity merges, GDPR erase / access, project and key changes → `@xtandard/audit`                          | 0.1   |
+| `@xtandard/events/bridges/webhooks`     | stored events (and engine changes) → `@xtandard/webhooks` endpoints; filtered, batched destinations (0.3)  | 0.1   |
+| `@xtandard/events/bridges/flags`        | `@xtandard/flags` evaluations → `Experiment Viewed`; the readout as a funnel, with significance (0.3)      | 0.1   |
+| `@xtandard/events/bridges/entitlements` | usage events → `@xtandard/entitlements` meters, idempotent per event                                       | 0.3   |
+| `@xtandard/events/bridges/links`        | `@xtandard/links` clicks, leads, sales → `Link Clicked` / `Lead` / `Sale` here; links' analytics from them | 0.3   |
 
 The audit and webhooks bridges are `after` hooks: pass them in `createEvents({ hooks })` (an array
 composes). They run once the write is committed, and their errors are isolated and reported via
@@ -103,7 +103,65 @@ renames them all (register the renamed types too).
 
 Ingest is the hot path: publishing is a database write per event in `@xtandard/webhooks` (delivery
 happens later, in its dispatcher). For high volumes, forward only the events someone subscribes
-to, or batch them yourself in an `after("ingest")` hook.
+to, or batch them (destinations below).
+
+### Destinations
+
+`destinations` turns the single `events.tracked` stream into several, each its own filtered,
+shaped and optionally batched stream under its own event type — a CRM that wants sign-ups as
+Segment messages, a warehouse that wants every event in batches, a 10 % sample for a debugging
+endpoint:
+
+```ts
+for (const type of EVENTS_EVENT_TYPES) await webhooks.upsertEventType(type);
+await webhooks.upsertEventType({
+  name: "crm.events",
+  description: "Sign-ups",
+  groupName: "Events",
+});
+
+const events = createEvents({
+  store,
+  hooks: webhooksHooks(webhooks, {
+    application: "my-app",
+    destinations: [
+      {
+        name: "crm",
+        eventType: "crm.events",
+        types: ["identify", "track"],
+        events: ["$identify", "Signed Up"],
+        where: [
+          { field: "properties.plan", filter: { kind: "text", operator: "ne", value: "free" } },
+        ],
+        format: "segment",
+        transform: (msg, stored) => ({ ...(msg as object), source: stored.project }),
+      },
+      { name: "warehouse", format: "segment", batch: { maxSize: 500 } }, // → events.batch
+      { name: "debug", sample: 0.1 },
+    ],
+  }),
+});
+```
+
+| Option        | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | Required, `a-z A-Z 0-9 . _ -`. In every idempotency key (`<eventType>.<name>.<project>.<messageId>`), so two destinations never dedupe each other.                                                                                                                                                                                                                                                                                                          |
+| `eventType`   | What endpoints subscribe to. Default `events.tracked` (one message per event) or `events.batch` (batched); register custom ones in the webhooks catalog.                                                                                                                                                                                                                                                                                                    |
+| `application` | Per destination; default the hooks' `application`.                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `events`      | Event names (`"Signed Up"`, `"$page"`) or a predicate.                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `types`       | Call types: `track`, `page`, `screen`, `identify`, `group`, `alias`.                                                                                                                                                                                                                                                                                                                                                                                        |
+| `where`       | Property filters in the [reports' grammar](./REPORTS.md) (`@xtandard/lib/filters` column filters), validated when the hooks are built. SQL semantics: a missing property is NULL, so `ne` doesn't match it — use `isNull`.                                                                                                                                                                                                                                  |
+| `sample`      | `0`–`1`. Deterministic (a hash of the destination name and the key), so a re-delivered batch samples the same events. `sampleBy: "distinctId"` (default) keeps or drops a user's whole stream; `"messageId"` samples events independently.                                                                                                                                                                                                                  |
+| `includeBots` | Forward kept bot events. Default `false`.                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `format`      | `"stored"` (default, the `StoredEvent` as JSON) or `"segment"`: a [Segment spec](https://segment.com/docs/connections/spec/) message — `type`, `messageId`, ISO `timestamp` / `receivedAt` / `sentAt`, `userId`, `anonymousId`, `event` / `name` / `traits` / `groupId` / `previousId` per call, `properties`, and `context` with the stored `ip`, the geo as `context.location`, the account as `context.groupId`. `toSegmentMessage(stored)` is exported. |
+| `transform`   | `(payload, stored) => payload \| null`, after `format`, may be async. `null` / `undefined` skips the event.                                                                                                                                                                                                                                                                                                                                                 |
+| `batch`       | `true` or `{ maxSize = 100, maxBytes = 240 000 }`: the ingest batch's events, per application, as `{ batch: [...payloads], sentAt }` messages (Segment's batch shape), split by count and serialized size (under webhooks' 256 KiB limit). The idempotency key hashes the batch's message ids, so a re-delivered batch dedupes.                                                                                                                             |
+
+Batching works per `after("ingest")` call — one engine ingest. Server-side calls batch with
+`createEvents({ batch: true })` (100 messages / 1 s); HTTP ingest batches are the client's. The
+default destination (no `destinations`) is `events` + `includeBots` with 0.1's keys, unchanged;
+`destinations: []` publishes engine changes only. Each publish is isolated: one failing (an
+unregistered type, a full queue) doesn't stop the others, and the failures reach `onHookError`.
 
 ## Flags — `bridges/flags`
 
@@ -164,51 +222,154 @@ The result is the full `FunnelResult` (`overall`, `breakdown`) plus `flag` and `
 `project`, `windowMs`, `unit: "group"` (count accounts), `conversionWhere` (filters on the
 conversion step), `exposureEvent`, `maxVariants` (default 10). A person exposed to several variants
 counts once, under the variant of the exposure whose chain went furthest (earliest on ties — the
-funnel rule, [Reports](./REPORTS.md#funnels)). The counts are exact; significance testing is left
-to your stats tool.
+funnel rule, [Reports](./REPORTS.md#funnels)). The counts are exact.
 
-## Entitlements — metering (designed, 0.2)
-
-Usage-based plans meter things your product already tracks: API calls, exports, seats, messages
-sent. The bridge maps event names to `@xtandard/entitlements` features and consumes them per
-account, in an `after("ingest")` hook — so the event stream and the meter can never disagree.
+**Significance.** `experimentReport(events, options)` reads the same funnel and adds the
+statistics: per variant the rate with its interval, and against a control the lift, its interval,
+a p-value and whether it is significant — plus how many users the experiment needs.
 
 ```ts
-// Sketch — the 0.2 API.
-import { meteringHooks } from "@xtandard/events/bridges/entitlements";
+import { experimentReport } from "@xtandard/events/bridges/flags";
 
-createEvents({
-  store,
-  hooks: meteringHooks(entitlements, {
-    meters: {
-      "Report Exported": { feature: "exports" }, // 1 per event
-      "Message Sent": { feature: "messages", quantity: (e) => Number(e.properties.count ?? 1) },
-    },
-    customer: (e) => e.groupId, // the account; events without one are not metered
-  }),
+const report = await experimentReport(events, {
+  flag: "new-checkout",
+  conversion: "Order Completed", // or a step: { event, where }
+  from: "2026-12-01",
+  to: "2026-12-15",
+  // control: "off", windowMs, unit: "group", alpha: 0.05, minDetectableEffect: 0.1, power: 0.8
 });
-// after("ingest") → entitlements.consume(customer, feature, quantity, { idempotencyKey: messageId })
+// report.control → "off"
+// report.variants →
+// [{ variant: "on",  exposed: 1000, converted: 130, rate: 0.13, interval: { low: 0.111, high: 0.152 },
+//    control: false,
+//    comparison: { absoluteLift: 0.03, relativeLift: 0.3, interval: { low: 0.002, high: 0.058 },
+//                  z: 2.10, pValue: 0.035, significant: true } },
+//  { variant: "off", exposed: 1000, converted: 100, rate: 0.10, …, control: true, comparison: null }]
+// report.sampleSize → { baselineRate: 0.1, minDetectableEffect: 0.1, perVariant: 14751, sufficient: false, … }
 ```
 
-Until then, the same is a dozen lines of your own `after("ingest")` hook. Metering in a hook is
-**post-hoc** (the event already happened): to _refuse_ an action over quota, call
-`entitlements.consume()` before doing it, and track it afterwards.
+| Number                | Method                                                                                                                                                                      |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `interval` (a rate)   | **Wilson score** interval at 1 − α: unlike the normal approximation it stays in [0, 1] and behaves at 0 % / 100 % and small samples.                                        |
+| `pValue`, `z`         | Two-sided **two-proportion z-test**, pooled standard error. `null` when undefined (a variant without exposures, or nobody converted anywhere).                              |
+| `comparison.interval` | Of the absolute lift: the unpooled normal approximation (Wald), the textbook pairing with the pooled test. Can disagree with the test right at the α boundary.              |
+| `relativeLift`        | `absoluteLift / control.rate`; `null` when the control's rate is 0.                                                                                                         |
+| `significant`         | `pValue < alpha` (default 0.05).                                                                                                                                            |
+| `sampleSize`          | Per variant, equal groups: `n = (z₁₋α/₂·√(2p̄(1−p̄)) + z₁₋β·√(p₁(1−p₁)+p₂(1−p₂)))² / (p₂−p₁)²` with `p₂ = p₁·(1 + minDetectableEffect)`. `sufficient`: every variant has `n`. |
 
-## Links — clicks in the same store (designed, 0.2)
+The control is `control` when given, else the first of `control`, `off`, `false`, `baseline` that
+was exposed, else the most exposed variant. Each variant is compared with the control on its own —
+with many variants divide `alpha` by the number of comparisons (Bonferroni). Decide the sample
+size first and read the result once it's reached: stopping at the first significant day inflates
+false positives. The math is pure TypeScript (`normalCdf`, `normalQuantile`, `wilsonInterval`,
+`twoProportionTest`, `minSampleSize` are exported), pinned in tests against Python's
+`statistics.NormalDist`.
 
-`@xtandard/links` writes clicks, leads and sales to an `AnalyticsSink`. The links bridge is a sink
-backed by events: clicks become `Link Clicked` events (`anonymousId` = the visitor id,
-`properties`: `link`, `domain`, `referrer`, `utm_*`, `device`, `variant`; geo and bot flags carry
-over), leads and sales become `Link Lead` / `Link Sale`. Links' own dashboards query it back through
-trends with breakdowns, and the same clicks join your product funnels — _clicked the campaign link
-→ signed up → paid_ — in one place.
+Over HTTP: `POST /api/projects/:p/experiments` (`events:read`) takes the same options (without
+`project`) and returns the report; a group-scoped viewer token reads its account's exposures and
+conversions only. The panel's **Experiments** tab lists the flags seen in `Experiment Viewed` and
+draws the variant table with rate bars and their intervals.
+
+## Entitlements — metering — `bridges/entitlements`
+
+Usage-based plans meter things your product already tracks: API calls, exports, messages sent.
+`entitlementsMeter(entitlements, { meters })` is an `after("ingest")` hook that maps stored events
+to `@xtandard/entitlements` meters (numeric features) and consumes them per subject — so the event
+stream and the meter can never disagree.
 
 ```ts
-// Sketch — the 0.2 API.
+import { createEntitlements } from "@xtandard/entitlements";
+import { entitlementsMeter } from "@xtandard/events/bridges/entitlements";
+
+const entitlements = createEntitlements({ storage, catalog });
+const events = createEvents({
+  store,
+  hooks: entitlementsMeter(entitlements, {
+    meters: {
+      // feature key → which events consume it, for whom, how much
+      "api.calls": { event: "API Called", subject: (e) => e.groupId },
+      messages: {
+        event: ["Message Sent", "SMS Sent"],
+        subject: (e) => e.groupId,
+        quantity: (e) => Number(e.properties.count ?? 1),
+        where: [{ field: "properties.test", filter: { kind: "boolean", operator: "isNull" } }],
+      },
+    },
+    onDenied: ({ meter, subject }) => log.warn(`${subject} is over ${meter}`),
+  }),
+});
+// after("ingest") → entitlements.consume("acme", "api.calls", 1,
+//   { idempotencyKey: "events.default.<messageId>.api.calls", metadata: { project, messageId, event } })
+```
+
+- **Who.** `subject(event)` is the entitlements customer — usually the account (`e.groupId`).
+  `null` / `undefined` / `""` skips the event.
+- **How much.** `quantity(event)` (default 1). `0` skips; a negative or non-finite number is an
+  error (reported, nothing consumed). `where` narrows a meter with the reports' filters.
+- **Idempotent.** Each consume carries `events.<project>.<messageId>.<meter>` as its idempotency
+  key: a replayed event (a re-run hook, a re-import into another store) is applied once **within
+  entitlements' `idempotencyTtl`** (24 h by default) — at-least-once beyond it. (A client retry of
+  the same `messageId` never reaches the hook: the store dedupes it.)
+- **Post-hoc.** The event already happened, so a refused consume (over quota without overage)
+  records nothing; it goes to `onDenied` with the result. To _refuse_ an action over quota, call
+  `entitlements.consume()` before doing it, and track it afterwards.
+- `projects` (only these), `includeBots` (default `false`). Events are metered in order; a
+  failing consume doesn't stop the rest, and the failures reach `onHookError`.
+
+## Links — clicks in the same store — `bridges/links`
+
+`@xtandard/links` writes clicks, leads and sales to an `AnalyticsSink`.
+`linksAnalyticsSink(events, { project })` is one backed by events: they land next to your product
+events — _clicked the campaign link → signed up → paid_ is one funnel — and links' dashboards read
+them back.
+
+```ts
+import { createLinks } from "@xtandard/links";
 import { linksAnalyticsSink } from "@xtandard/events/bridges/links";
 
 const links = createLinks({ storage, analytics: linksAnalyticsSink(events, { project: "links" }) });
 ```
+
+**Writes.** Each links event is a `track` in `project` (default `"default"`), named `Link Clicked`,
+`Lead` or `Sale` (`eventNames` renames them), at the event's time, with `messageId`
+`lnk_<tenant>_<id>` (so a re-sent event is stored once):
+
+| Who                          | Identity                                                                                            |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- |
+| a click                      | `anonymousId` = the click's `visitor` hash; without one, a per-click id (`lnk_click_<tenant>_<id>`) |
+| a lead or sale               | `userId` = `customerId` — your own user id, so conversions join that user's person and funnels      |
+| `identify(event)` (override) | returns `{ userId?, anonymousId? }`                                                                 |
+
+Every links field is a snake_case property, so the events filter and break down like any other:
+`tenant`, `link` (the link id), `domain`, `slug`, `click_id`, `destination`, `rule_id`, `variant`,
+`country`, `continent`, `region`, `city`, `device`, `os`, `browser`, `language`, `referrer`,
+`referrer_host`, `ip` (as links' privacy mode left it), `visitor`, `user_agent`, `bot`, `qr`,
+`utm_source` / `_medium` / `_campaign` / `_term` / `_content`; leads and sales add `lead_id` /
+`sale_id`, `customer_id`, `name`, `metadata`, and sales `amount` (minor units), `currency`,
+`invoice_id`. Geo stays in properties: the event's own `country` / `city` columns come from the
+events geo resolver at ingest, which a sink call doesn't have.
+
+**Reads.** `query` answers links' `AnalyticsQuery` with trends — a dimension is its property
+(`referrer` → `properties.referrer_host`), a filter an `inArray` (`"(none)"` → `isNull`), the tenant
+and link ids filters on `properties.tenant` / `.link`; `events()` with event lists, newest first,
+`before` as the exclusive `to`. `fromLinksStoredEvent(stored)` maps a stored event back.
+
+**Bots.** Links flags bot clicks; they are stored as `Link Clicked` with `properties.bot: true`
+(links' `botClicks`, never its `clicks`) — filter `properties.bot` out of your own click reports —
+or not written at all with `bots: "drop"`.
+
+**Against links' own sinks** — the bridge runs links' sink conformance cases (ported into
+`test/bridges-links.test.ts`: links' suite isn't importable outside its repo) except those its
+capabilities rule out:
+
+- `capabilities.intervals` is `["day"]`: hourly buckets are refused.
+- Breakdowns rank the top 50 values per metric (the trends limit): beyond 50 distinct values a
+  row's leads or sales may fall into the uncounted rest; `limit` above 50 returns at most 50 rows.
+- `uniques` is the distinct persons behind the click visitors (`exactUniques` stores: exact). A
+  filter mixing `"(none)"` with values, or over 100 link ids, runs as several disjoint queries:
+  every count is exact, `uniques` is their sum (an upper bound).
+- No `deleteLink`: events are immutable (erase a person through data rights instead).
+- Ranges are bounded by the store's `maxRangeDays` (366 by default).
 
 ## See also
 
