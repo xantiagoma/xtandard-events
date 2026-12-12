@@ -14,8 +14,9 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
 - **bridges/audit:** changes without an operator (identity merges during ingest, calls without
   `{ actor }`) are recorded with `SYSTEM_ACTOR` (`{ id: "system:events", type: "system" }`) —
   `@xtandard/audit` rejects actor-less events; `systemActor` overrides it, `false` omits it.
-- **bridges/audit:** `AuditRecorderLike.record` takes `never`, so a typed `AuditCore<typeof actions>`
-  is assignable.
+- **bridges/audit:** `AuditRecorderLike.record` takes `never` and may return anything, so a typed
+  `AuditCore<typeof actions>` and a buffered `createRecorder(core)` (sync `void`) are both accepted
+  with no adapter — type-tested against `@xtandard/audit` 0.3.
 
 ### 🩹 Fixes
 
