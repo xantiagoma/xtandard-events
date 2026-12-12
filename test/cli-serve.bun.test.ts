@@ -76,8 +76,10 @@ test("ingest with the static write key lands in the SQLite store", async () => {
   expect(await r.json()).toEqual({ success: true });
   const page = (await (
     await fetch(`${base}/api/projects/web/events`, { headers: admin })
-  ).json()) as { items: { event: string }[] };
+  ).json()) as { items: { event: string; ip: string | null }[] };
   expect(page.items.map((e) => e.event).sort()).toEqual(["$identify", "Signed Up"]);
+  // The kit's startServer passes the socket address (info.ip): hashed without TRUST_PROXY.
+  for (const e of page.items) expect(e.ip).toMatch(/^[0-9a-f]{32}$/);
   const settings = (await (await fetch(`${base}/v1/projects/wk_static/settings`)).json()) as {
     integrations: Record<string, { apiHost: string }>;
   };

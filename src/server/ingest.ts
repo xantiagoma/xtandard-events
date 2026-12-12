@@ -268,8 +268,7 @@ export function createIngestHandler(options: IngestHandlerOptions): IngestHandle
   const trustProxy = options.trustProxy ?? false;
 
   const metaOf = (request: Request, info: ConnectionInfo): IngestMeta => {
-    const fallback = connectionIp(request, info);
-    const ip = clientIp(request, { trustProxy, ...(fallback ? { fallback } : {}) });
+    const ip = clientIp(request, { trustProxy, socketIp: connectionIp(request, info) });
     const userAgent = request.headers.get("user-agent");
     return {
       receivedAt: now(),

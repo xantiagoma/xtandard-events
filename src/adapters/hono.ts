@@ -1,7 +1,8 @@
 /**
  * Hono adapter. {@link eventsPanel} returns a `Hono` sub-app whose catch-all delegates to the
  * fetch handler (`app.route(path, panel)`), passing the socket IP: on Bun `c.env` is the server
- * (`requestIP`), on `@hono/node-server` `c.env.incoming` is the Node request. On Workers there is
+ * (`requestIP`), on `@hono/node-server` `c.env.incoming` is the Node request, on Deno `c.env.remoteAddr`
+ * (the kit's `honoConnectionInfo`). On Workers there is
  * no socket: use `trustProxy` (Cloudflare sets `CF-Connecting-IP`).
  *
  * ```ts
@@ -13,6 +14,7 @@
  * @module
  */
 
+import { honoConnectionInfo } from "@xtandard/kit/adapters/hono";
 import { Hono, type Context } from "hono";
 import type { Catalog } from "../catalog.ts";
 import {
@@ -29,7 +31,12 @@ export type HonoEventsPanel<C extends Catalog | undefined = Catalog | undefined>
   close: CreateFetchHandlerResult<C>["close"];
 };
 
-/** The socket IP of a Hono request (Bun or `@hono/node-server`), when the runtime has one. */
+/**
+ * The socket IP of a Hono request (Bun or `@hono/node-server`), when the runtime has one.
+ *
+ * @deprecated Use `honoConnectionInfo(c)` from `@xtandard/kit/adapters/hono` (also reads Deno's
+ * `remoteAddr`); {@link eventsPanel} does.
+ */
 export function honoConnection(c: Pick<Context, "env">): ConnectionInfo {
   const env = c.env as
     | {
@@ -50,7 +57,7 @@ export function eventsPanel<C extends Catalog | undefined = Catalog | undefined>
 ): HonoEventsPanel<C> {
   const handler = createFetchHandler(options);
   const app = new Hono();
-  app.all("*", (c) => handler.fetch(c.req.raw, honoConnection(c)));
+  app.all("*", (c) => handler.fetch(c.req.raw, honoConnectionInfo(c)));
   return Object.assign(app, {
     events: handler.events,
     openapi: handler.openapi,
