@@ -5,7 +5,9 @@
  * - **Ingest** — `ingest(messages, meta)` is the one write path (HTTP, CLI importer and the
  *   in-process `track` / `identify` / `page` / `screen` / `group` / `alias` all use it):
  *   normalize → tracking plan → bots → geo + IP mode → `before("ingest")` → identity and
- *   `store.insertEvents` (idempotent by `messageId`), serialized per project → `after("ingest")`.
+ *   `store.insertEvents` (idempotent by `messageId`), serialized per project (in-process mutex,
+ *   plus the store's cross-process `withProjectLock` when it has `identityLocks`, ADR 0015) →
+ *   `after("ingest")`.
  * - **Reads** — `query.*`, `persons.*`, `groups.*`, `export()`: validated here (limits →
  *   `ReportLimitError`, malformed → `ValidationError`, missing store capability →
  *   `UnsupportedError`), computed by the store.
@@ -580,10 +582,10 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
 
     let inserted = new Set<string>();
     if (events.length) {
-      await identity.serialize(project.id, async () => {
+      await identity.serialize(project.id, async (scope) => {
         for (const { event, message } of prepared) {
           if (event.bot) continue;
-          const outcome = await identity.apply({
+          const outcome = await scope.apply({
             project: project.id,
             type: message.type,
             distinctId: message.distinctId,
@@ -598,9 +600,10 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
           });
           event.groupId = outcome.groupId;
         }
-        // Inside the lock: identity and insert are atomic against merges and erases in this
-        // process, so an erase can't run between them and leave an orphaned event (I2).
-        const result = await store.insertEvents(events);
+        // Inside the lock: identity and insert are atomic against merges and erases (in this
+        // process; across processes too when the store has identityLocks), so an erase can't run
+        // between them and leave an orphaned event (I2).
+        const result = await scope.store.insertEvents(events);
         inserted = new Set(result.inserted);
         duplicates += result.duplicates.length;
       });
@@ -773,8 +776,8 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
           throw new NotFoundError(`Person ${JSON.stringify(personId)} not found`);
         }
         await before({ type: "person.delete", project, personId, actor });
-        const result = await identity.serialize(project, () =>
-          store.deletePerson(project, personId),
+        const result = await identity.serialize(project, (scope) =>
+          scope.store.deletePerson(project, personId),
         );
         eventNameCache.delete(project);
         await after({ type: "person.delete", project, personId, result, actor, at: at() });
@@ -848,7 +851,7 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
           throw new ReadonlyError(`Project ${JSON.stringify(id)} is declared in code (read-only)`);
         }
         await before({ type: "project.delete", project, actor });
-        await identity.serialize(id, () => store.deleteProject(id));
+        await identity.serialize(id, (scope) => scope.store.deleteProject(id));
         eventNameCache.delete(id);
         if (project.createdAt !== new Date(0).toISOString()) await registry.delete(id);
         await after({ type: "project.delete", project, actor, at: at() });

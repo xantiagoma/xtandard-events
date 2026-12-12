@@ -155,12 +155,19 @@ export interface SqliteEventStoreOptions {
   generateId?: () => string;
   /** Clock for identity ordering. Default `Date.now`. */
   now?: () => number;
+  /**
+   * `PRAGMA busy_timeout` (ms) applied when the connection has none: how long a write waits for
+   * another process holding the file's write lock. `0` leaves the connection as it is. Default
+   * 5000.
+   */
+  busyTimeoutMs?: number;
 }
 
 /**
  * Create a SQLite {@link DrizzleEventStore}. Writes are serialized in-process (SQLite has one
- * writer). With libsql, use a file or remote database: `:memory:` loses data across libsql
- * transactions (each opens a new connection).
+ * writer) and, through SQLite's write lock (`BEGIN IMMEDIATE` + a busy timeout), across processes
+ * sharing the file: `identityLocks` is true (ADR 0015). With libsql, use a file or remote
+ * database: `:memory:` loses data across libsql transactions (each opens a new connection).
  *
  * @example
  * ```ts
@@ -175,9 +182,13 @@ export interface SqliteEventStoreOptions {
 export function createSqliteEventStore(options: SqliteEventStoreOptions): DrizzleEventStore {
   const tables = tableNames(options.tablePrefix);
   const store = createSqlEventStore({
-    exec: sqliteExecutor(options.db as SqliteLikeDatabase),
+    exec: sqliteExecutor(options.db as SqliteLikeDatabase, {
+      ...(options.busyTimeoutMs === undefined ? {} : { busyTimeoutMs: options.busyTimeoutMs }),
+    }),
     dialect: sqliteDialect,
     tables,
+    // The transaction's `BEGIN IMMEDIATE` already holds the database's single write lock.
+    projectLock: async () => {},
     capabilities: options.capabilities,
     generateId: options.generateId,
     now: options.now,

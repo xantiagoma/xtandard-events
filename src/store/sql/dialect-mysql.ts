@@ -201,6 +201,32 @@ export function mysqlDdl(t: TableNames, collation: MysqlCollation = "utf8mb4_bin
   ];
 }
 
+/** The lock-row table of a table prefix (ADR 0015): `<prefix>locks`. */
+export const mysqlLocksTable = (t: TableNames): string => t.events.replace(/events$/, "locks");
+
+/** `CREATE TABLE IF NOT EXISTS` for the lock rows: one per project, locked `FOR UPDATE`-style. */
+export function mysqlLocksDdl(t: TableNames, collation: MysqlCollation = "utf8mb4_bin"): string {
+  const c = checkCollation(collation);
+  return `CREATE TABLE IF NOT EXISTS ${mysqlLocksTable(t)} (
+  project varchar(${MYSQL_KEY_LENGTH}) NOT NULL,
+  PRIMARY KEY (project)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=${c}`;
+}
+
+/**
+ * The project's write lock (ADR 0015): an upsert of its lock row, which holds the row's exclusive
+ * InnoDB lock until the transaction ends (`GET_LOCK` is session-scoped and could be released
+ * before the commit is visible). Creates the row on first use.
+ */
+export function mysqlProjectLock(t: TableNames): (exec: Executor, project: string) => Promise<void> {
+  const table = sql.raw(mysqlLocksTable(t));
+  return async (exec, project) => {
+    await exec.all(
+      sql`INSERT INTO ${table} (project) VALUES (${project}) ON DUPLICATE KEY UPDATE project = project`,
+    );
+  };
+}
+
 /** The structural slice of a Drizzle `mysql-core` database the store uses. */
 export interface MysqlLikeDatabase {
   execute(query: SQL): PromiseLike<unknown>;

@@ -53,6 +53,12 @@ export interface EventStoreCapabilities {
   timeZones?: boolean;
   /** The store samples events (counts are estimates). Default `false`. */
   sampled?: boolean;
+  /**
+   * The store implements `withProjectLock()`: identity steps and inserts of one project are
+   * serialized across processes, in one transaction (ADR 0015). Without it, only writers in one
+   * process are serialized (the engine's in-process mutex). Default `false`.
+   */
+  identityLocks?: boolean;
 }
 
 /** The 0.1 defaults every bundled store reports (stores may lower them). */
@@ -70,6 +76,7 @@ export const DEFAULT_CAPABILITIES: EventStoreCapabilities = {
   identity: "native",
   timeZones: false,
   sampled: false,
+  identityLocks: false,
 };
 
 // ─── Shared query pieces ────────────────────────────────────────────────────────────────────
@@ -420,6 +427,23 @@ export interface DeletePersonResult {
   identities: number;
 }
 
+/** Result of `reconcilePersons()` (counts of repaired rows). */
+export interface ReconcileResult {
+  /** Persons with no identity left (lost a creation race, or emptied by a racing re-point): deleted. */
+  emptyPersons: number;
+  /**
+   * Identities whose person row is missing (a link raced a merge or an erase): re-pointed to the
+   * person the missing one was merged into, or given a new person row.
+   */
+  danglingIdentities: number;
+  /**
+   * Non-bot events whose distinct id maps to no person: counted, not changed. An erase racing an
+   * insert in another process leaves these; so do events written by `insertEvents` /
+   * `importParquet` without identity steps, so they are reported for review, never deleted.
+   */
+  unresolvedEvents: number;
+}
+
 // ─── The port ───────────────────────────────────────────────────────────────────────────────
 
 /** The event-store port. Every method is scoped to one project. */
@@ -500,6 +524,26 @@ export interface EventStore {
   importParquet?(path: string, options?: ParquetImportOptions): Promise<ParquetImportResult>;
   /** Drop everything of a project. */
   deleteProject(project: string): Promise<void>;
+
+  // multi-writer (ADR 0015)
+  /**
+   * Run `fn` holding the project's write lock, across processes, inside one transaction: `fn`
+   * receives a view of this store bound to that transaction, and every write made through the
+   * view commits (or rolls back, when `fn` throws) together. Writers of other projects are not
+   * blocked. Present when `capabilities.identityLocks` is true.
+   *
+   * Use only the view inside `fn`: on a single-connection database a call on the outer store
+   * waits for the transaction that `fn` is running in. The engine wraps each ingest batch's
+   * identity steps + insert, and every `persons.delete` / `projects.delete`, in it.
+   */
+  withProjectLock?<T>(project: string, fn: (store: EventStore) => Promise<T>): Promise<T>;
+  /**
+   * Idempotent identity repair for stores without locks (`identityLocks: false`), where writers
+   * in different processes can race: deletes persons left without identities, re-points or
+   * re-creates persons for identities whose person is missing, and counts events that resolve to
+   * no person. Safe to run on a schedule while ingesting.
+   */
+  reconcilePersons?(project: string): Promise<ReconcileResult>;
   close?(): Promise<void>;
 }
 

@@ -20,7 +20,7 @@ import type { EventStoreCapabilities } from "./contract.ts";
 import type { DrizzleEventStore, TableNames } from "./drizzle-types.ts";
 import { eventsPgSchema } from "./postgres.ts";
 import { pgDialect } from "./sql/dialect.ts";
-import { pgExecutor, type PgLikeDatabase } from "./sql/exec.ts";
+import { pgExecutor, pgProjectLock, type PgLikeDatabase } from "./sql/exec.ts";
 import { DEFAULT_TABLE_PREFIX, ddl, tableNames } from "./sql/schema.ts";
 import { createSqlEventStore } from "./sql/store.ts";
 
@@ -222,6 +222,7 @@ export function createTimescaleEventStore(
       hypertable: options.hypertable,
     }),
     messageKeysTable: tables.messageIds,
+    projectLock: pgProjectLock(tables.events),
     capabilities: options.capabilities,
     generateId: options.generateId,
     now: options.now,

@@ -78,6 +78,11 @@ export interface SqlEventStoreOptions {
    * can't carry one (TimescaleDB hypertables). Needs `RETURNING`.
    */
   messageKeysTable?: string;
+  /**
+   * Take the project's cross-process write lock inside the transaction `exec` runs (held until
+   * it ends): enables `withProjectLock()` and `capabilities.identityLocks` (ADR 0015).
+   */
+  projectLock?: (exec: Executor, project: string) => Promise<void>;
 }
 
 type Row = Record<string, unknown>;
@@ -132,8 +137,12 @@ const list = (values: readonly unknown[]): SQL =>
 
 /** Create the shared SQL {@link EventStore}. */
 export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
-  const { exec, dialect: d, tables } = options;
-  const capabilities: EventStoreCapabilities = { ...DEFAULT_CAPABILITIES, ...options.capabilities };
+  const { exec, dialect: d, tables, projectLock } = options;
+  const capabilities: EventStoreCapabilities = {
+    ...DEFAULT_CAPABILITIES,
+    identityLocks: projectLock !== undefined,
+    ...options.capabilities,
+  };
   const newId = options.generateId ?? newPersonId;
   const now = options.now ?? Date.now;
   const T = {
@@ -975,5 +984,13 @@ SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, ${idiv(d, sql`r
       });
     },
   };
+  if (projectLock) {
+    store.withProjectLock = (project, fn) =>
+      exec.tx(async (ex) => {
+        await projectLock(ex, project);
+        // The same store on the transaction's executor: its own `tx()` calls nest into this one.
+        return fn(createSqlEventStore({ ...options, exec: ex, capabilities }));
+      });
+  }
   return store;
 }

@@ -23,7 +23,8 @@
  * The event's `groupId` is `context.groupId`, else the `group` call's id, else the person's most
  * recent account (denormalized on the row). Activity events widen that account's seen range.
  *
- * Steps are serialized per project with a small async mutex (in-process).
+ * Steps are serialized per project with a small async mutex (in-process) and, when the store has
+ * `identityLocks`, inside its cross-process project lock (ADR 0015).
  *
  * @module
  */
@@ -78,12 +79,25 @@ export interface IdentityHooks {
   ): Promise<void> | void;
 }
 
+/** One exclusive identity scope of a project (see {@link Identity.serialize}). */
+export interface IdentityScope {
+  /** The store to use inside the scope: bound to the project lock's transaction when held. */
+  readonly store: EventStore;
+  /** Apply the rules for one event on {@link IdentityScope.store}. */
+  apply(input: IdentityInput): Promise<IdentityOutcome>;
+}
+
 /** The identity resolver. */
 export interface Identity {
-  /** Apply the rules for one event; call inside {@link Identity.serialize}. */
+  /** Apply the rules for one event on the outer store, unlocked: prefer {@link Identity.serialize}. */
   apply(input: IdentityInput): Promise<IdentityOutcome>;
-  /** Run `fn` exclusively for `project` (in-process). */
-  serialize<T>(project: string, fn: () => Promise<T>): Promise<T>;
+  /**
+   * Run `fn` exclusively for `project`: an in-process mutex (the fast path), then, when the store
+   * has `identityLocks`, its cross-process project lock (one transaction, ADR 0015). `fn` gets the
+   * scope to work in. In a locked scope, `afterMerge` / `mergeRefused` run after the commit (and
+   * not at all when it rolls back).
+   */
+  serialize<T>(project: string, fn: (scope: IdentityScope) => Promise<T>): Promise<T>;
 }
 
 const isObject = (v: unknown): v is JsonObject =>
@@ -115,19 +129,27 @@ export function traitPatch(input: Pick<IdentityInput, "type" | "traits" | "conte
   return out;
 }
 
-/** Build the identity resolver over a store. */
-export function createIdentity(store: EventStore, hooks: IdentityHooks = {}): Identity {
-  const locks = new Map<string, Promise<unknown>>();
+/** Runs an after-the-fact hook now, or queues it until the lock's transaction commits. */
+type Notify = (fn: () => unknown) => Promise<void> | void;
 
+/** Build the identity resolver over a store. */
+export function createIdentity(outer: EventStore, hooks: IdentityHooks = {}): Identity {
+  const locks = new Map<string, Promise<unknown>>();
+  const inline: Notify = async (fn) => {
+    await fn();
+  };
+
+  /** The rules on `store`; `notify` runs (or defers) the after-the-fact hooks. */
+  function scope(store: EventStore, notify: Notify): IdentityScope {
   async function merge(event: MergeEvent): Promise<boolean> {
     try {
       await hooks.beforeMerge?.(event);
     } catch {
-      await hooks.mergeRefused?.({ ...event, reason: "denied" });
+      await notify(() => hooks.mergeRefused?.({ ...event, reason: "denied" }));
       return false;
     }
     await store.mergePersons(event.project, event.from, event.into);
-    await hooks.afterMerge?.(event);
+    await notify(() => hooks.afterMerge?.(event));
     return true;
   }
 
@@ -170,13 +192,15 @@ export function createIdentity(store: EventStore, hooks: IdentityHooks = {}): Id
     if (!explicit) {
       const person = await store.getPerson(project, pOther!);
       if (person?.identified) {
-        await hooks.mergeRefused?.({
-          project,
-          from: pOther!,
-          into: pUser!,
-          reason: "identified",
-          distinctIds,
-        });
+        await notify(() =>
+          hooks.mergeRefused?.({
+            project,
+            from: pOther!,
+            into: pUser!,
+            reason: "identified",
+            distinctIds,
+          }),
+        );
         return pUser!;
       }
     }
@@ -191,18 +215,7 @@ export function createIdentity(store: EventStore, hooks: IdentityHooks = {}): Id
   }
 
   return {
-    async serialize(project, fn) {
-      const previous = locks.get(project) ?? Promise.resolve();
-      const run = previous.then(fn, fn);
-      const tail = run.catch(() => undefined);
-      locks.set(project, tail);
-      try {
-        return await run;
-      } finally {
-        if (locks.get(project) === tail) locks.delete(project);
-      }
-    },
-
+    store,
     async apply(input) {
       const { project, timestamp: at } = input;
       let personId: string;
@@ -236,6 +249,47 @@ export function createIdentity(store: EventStore, hooks: IdentityHooks = {}): Id
         await store.upsertGroup(project, groupId, { seenAt: at });
       }
       return { personId, groupId };
+    },
+  };
+  }
+
+  /** `fn` alone for `project` in this process (FIFO). */
+  async function mutex<T>(project: string, fn: () => Promise<T>): Promise<T> {
+    const previous = locks.get(project) ?? Promise.resolve();
+    const run = previous.then(fn, fn);
+    const tail = run.catch(() => undefined);
+    locks.set(project, tail);
+    try {
+      return await run;
+    } finally {
+      if (locks.get(project) === tail) locks.delete(project);
+    }
+  }
+
+  const unlocked = scope(outer, inline);
+
+  return {
+    apply: (input) => unlocked.apply(input),
+    serialize(project, fn) {
+      return mutex(project, async () => {
+        const lock =
+          outer.capabilities.identityLocks && outer.withProjectLock
+            ? outer.withProjectLock.bind(outer)
+            : null;
+        if (!lock) return fn(unlocked);
+        let pending: (() => unknown)[] = [];
+        const result = await lock(project, (view) => {
+          // A store may retry the transaction (deadlock victim): hooks of a rolled-back try drop.
+          pending = [];
+          return fn(
+            scope(view, (f) => {
+              pending.push(f);
+            }),
+          );
+        });
+        for (const f of pending) await f();
+        return result;
+      });
     },
   };
 }
