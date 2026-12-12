@@ -799,6 +799,9 @@ describe("linksAnalyticsSink: in the events store", () => {
     expect(stored[3]!.properties).toMatchObject({ sale_id: "s2", amount: 1000, currency: "EUR" });
     expect(fromLinksStoredEvent(stored[3]!)).toEqual(f.e.s2);
     expect(fromLinksStoredEvent(stored[1]!)).toBeNull(); // renamed: pass the names
+    // A device outside links' DeviceType union (e.g. written by hand) reads back as "unknown".
+    const odd = { ...stored[0]!, properties: { ...stored[0]!.properties, device: "smartwatch" } };
+    expect(fromLinksStoredEvent(odd)).toMatchObject({ type: "click", device: "unknown" });
     expect(
       fromLinksStoredEvent(stored[1]!, { click: "Link Clicked", lead: "Signed Up", sale: "Sale" }),
     ).toEqual(f.e.l1);

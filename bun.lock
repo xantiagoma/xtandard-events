@@ -30,6 +30,7 @@
         "@vitejs/plugin-react": "^4.3.4",
         "@vitest/coverage-v8": "^4.1.6",
         "@xtandard/audit": "^0.3.0",
+        "@xtandard/links": "^0.4.0",
         "changelogen": "^0.6.2",
         "clsx": "^2.1",
         "drizzle-orm": "^0.45.2",
@@ -589,6 +590,8 @@
 
     "@xtandard/lib": ["@xtandard/lib@0.9.0", "", { "peerDependencies": { "@effective/rison": "^2.0.0", "@js-temporal/polyfill": "^0.5.1", "@tanstack/react-query": "^5.0.0", "@tanstack/react-router": "^1.0.0", "arktype": "^2.0.0", "big.js": "^7.0.1", "bignumber.js": "^11.1.4", "dataloader": "^2.2.3", "decimal.js": "^10.6.0", "dinero.js": "^2.0.2", "drizzle-orm": ">=0.45.0 || >=1.0.0-0", "effect": "^3.10.0 || ^4.0.0", "fraction.js": "^5.3.4", "ipaddr.js": "^2.4.0", "kysely": "^0.29.0", "ohash": "^2.0.11", "permix": "^4.4.0", "react": "^18.0.0 || ^19.0.0", "semver": "^7.8.5", "sonner": "^2.0.0", "typescript": "^5 || ^6 || ^7", "ulid": "^2.3.0 || ^3", "unstorage": "^1.14.4", "up-fetch": "^2.6.0", "valibot": "^1.0.0", "zod": "^4.0.0" }, "optionalPeers": ["@effective/rison", "@js-temporal/polyfill", "@tanstack/react-query", "@tanstack/react-router", "arktype", "big.js", "bignumber.js", "dataloader", "decimal.js", "dinero.js", "drizzle-orm", "effect", "fraction.js", "ipaddr.js", "kysely", "ohash", "permix", "react", "semver", "sonner", "ulid", "unstorage", "up-fetch", "valibot", "zod"] }, "sha512-VvikoNpzA3NVY/dSCQ9360VajXu45tTXGF6pL/8T+cdbs9buGgldYDdJWJ8mRGFvl3JPrkJebOtdp02hLJkSnw=="],
 
+    "@xtandard/links": ["@xtandard/links@0.4.0", "", { "dependencies": { "@xtandard/kit": "^0.1.4", "uqr": "^0.1.3", "valibot": "^1.0.0", "wouter": "^3.10.0" }, "peerDependencies": { "@libsql/client": "0.15.15", "drizzle-orm": ">=0.44.0 || >=1.0.0-0", "elysia": "^1.0.0 || ^2.0.0-0", "express": "^4.0.0 || ^5.0.0", "hono": "^4.0.0", "mongodb": "^5.0.0 || ^6.0.0", "pg": "^8.0.0", "react": "^18.0.0 || ^19.0.0", "react-dom": "^18.0.0 || ^19.0.0", "redis": "^4.0.0 || ^5.0.0", "unstorage": "^1.0.0" }, "optionalPeers": ["@libsql/client", "drizzle-orm", "elysia", "express", "hono", "mongodb", "pg", "react", "react-dom", "redis", "unstorage"], "bin": { "xtandard-links": "bin/xtandard-links.mjs" } }, "sha512-45Rt9slxiSq69HbCXpQoSfS9/5Bx5XPyHwDsdgST2McTFUv6VuHVnf5TLThlrT1kywKUs6+0MOxzf0QnhXAc5A=="],
+
     "accepts": ["accepts@2.0.0", "", { "dependencies": { "mime-types": "^3.0.0", "negotiator": "^1.0.0" } }, "sha512-5cvg6CtKwfgdmVqY1WIiXKc3Q1bkRqGLi+2W/6ao+6Y7gu/RCwRuAhGEzh5B4KlszSuTLgZYuqFqo5bImjNKng=="],
 
     "ansi-regex": ["ansi-regex@5.0.1", "", {}, "sha512-quJQXlTSUGL2LH9SUXo8VwsY4soanhgo6LNSm84E1LBcE8s3O0wpdiRzyR9z/ZZJMlMWv37qOOb9pdJlMUEKFQ=="],
@@ -1122,6 +1125,8 @@
     "unstorage": ["unstorage@1.17.6", "", { "dependencies": { "anymatch": "^3.1.3", "chokidar": "^5.0.0", "destr": "^2.0.5", "h3": "^1.15.11", "lru-cache": "^11.5.3", "node-fetch-native": "^1.6.7", "ofetch": "^1.5.1", "ufo": "^1.6.4" }, "peerDependencies": { "@azure/app-configuration": "^1.8.0", "@azure/cosmos": "^4.2.0", "@azure/data-tables": "^13.3.0", "@azure/identity": "^4.6.0", "@azure/keyvault-secrets": "^4.9.0", "@azure/storage-blob": "^12.26.0", "@capacitor/preferences": "^6 || ^7 || ^8", "@deno/kv": ">=0.9.0", "@netlify/blobs": "^6.5.0 || ^7.0.0 || ^8.1.0 || ^9.0.0 || ^10.0.0 || ^11.0.0", "@planetscale/database": "^1.19.0", "@upstash/redis": "^1.34.3", "@vercel/blob": ">=0.27.1", "@vercel/functions": "^2.2.12 || ^3.0.0", "@vercel/kv": "^1 || ^2 || ^3", "aws4fetch": "^1.0.20", "db0": ">=0.2.1", "idb-keyval": "^6.2.1", "ioredis": "^5.4.2", "uploadthing": "^7.4.4" }, "optionalPeers": ["@azure/app-configuration", "@azure/cosmos", "@azure/data-tables", "@azure/identity", "@azure/keyvault-secrets", "@azure/storage-blob", "@capacitor/preferences", "@deno/kv", "@netlify/blobs", "@planetscale/database", "@upstash/redis", "@vercel/blob", "@vercel/functions", "@vercel/kv", "aws4fetch", "db0", "idb-keyval", "ioredis", "uploadthing"] }, "sha512-gjKtcmn/KwZuJZO9o2sc0esAQnhmTw0LviDHwevTXbJMYs0dRTp8ZEEWXHU0vTpzbN3cA0yxlTeyXssMp3zDqw=="],
 
     "update-browserslist-db": ["update-browserslist-db@1.4.0", "", { "dependencies": { "escalade": "^3.2.0", "picocolors": "^1.1.1" }, "peerDependencies": { "browserslist": ">= 4.21.0" }, "bin": { "update-browserslist-db": "cli.js" } }, "sha512-WPJuOnjI9FWDct4fB+ej4Mz8opLaw5CDcZ2t44tFZ0vIQVYWzBhWR3mkixuUj/A7+vY4V9+ApOZ2YYLwdgq46w=="],
+
+    "uqr": ["uqr@0.1.3", "", {}, "sha512-0rjE8iEJe4YmT9TOhwsZtqCMRLc5DXZUI2UEYUUg63ikBkqqE5EYWaI0etFe/5KUcmcYwLih2RND1kq+hrUJXA=="],
 
     "use-sync-external-store": ["use-sync-external-store@1.7.0", "", { "peerDependencies": { "react": "^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0" } }, "sha512-6L+EeigHMQhdaIPNIFUKwfWJSwWFQ8gJbJ2DLOs5sDIegTwR9fRxvnM3uciHKjIZhFz+KAv2emhWMRvDmMcY8A=="],
 

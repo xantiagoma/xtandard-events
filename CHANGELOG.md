@@ -19,6 +19,11 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
 
 ### 🩹 Fixes
 
+- **bridges/links:** `linksAnalyticsSink()` is assignable to the real `@xtandard/links` 0.4
+  `AnalyticsSink` with no cast (`createLinksCore({ analytics: linksAnalyticsSink(events) })`): clicks'
+  `device` is links' `DeviceType` union (`LinksDeviceType`; an unexpected stored value reads back as
+  `"unknown"`) and lead / sale `metadata` is links' JSON object (`LinksJsonObject`). A type test
+  checks it against the real package (test-only dependency).
 - **store/analytics-engine:** string literals are safe whether the SQL API parses them the
   ClickHouse or the standard SQL way: quotes are doubled (`''`, never `\'`), backslashes escaped,
   and control characters refused with a `ValidationError` (`aeString`, exported).

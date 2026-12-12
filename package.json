@@ -573,6 +573,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "@vitest/coverage-v8": "^4.1.6",
     "@xtandard/audit": "^0.3.0",
+    "@xtandard/links": "^0.4.0",
     "changelogen": "^0.6.2",
     "clsx": "^2.1",
     "drizzle-orm": "^0.45.2",

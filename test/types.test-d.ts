@@ -143,3 +143,13 @@ import { EVENTS_AUDIT_ACTIONS } from "../src/bridges/audit.ts";
   const core = {} as AuditCore<typeof actions>;
   expectTypeOf(auditHooksForTypes(core)).toHaveProperty("after");
 }
+
+// The links sink plugs into the real @xtandard/links core with no cast (test-only dependency).
+import { createLinksCore } from "@xtandard/links";
+import { linksAnalyticsSink } from "../src/bridges/links.ts";
+{
+  const engine = {} as Parameters<typeof linksAnalyticsSink>[0];
+  const storage = {} as Parameters<typeof createLinksCore>[0]["storage"];
+  const core = createLinksCore({ storage, analytics: linksAnalyticsSink(engine) });
+  expectTypeOf(core).not.toBeNever();
+}
