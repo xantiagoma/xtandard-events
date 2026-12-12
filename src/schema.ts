@@ -209,8 +209,11 @@ export interface Project {
   botMode: BotMode;
   /** Account data from write-key ingest. Absent means `"trust"`. */
   clientGroups?: ClientGroupsMode;
-  /** Always `"UTC"` in 0.1 (ADR 0005). */
-  timezone: "UTC";
+  /**
+   * The IANA time zone reports bucket by when a query names none (ADR 0014): local days and ISO
+   * weeks, DST-aware. Default `"UTC"`.
+   */
+  timezone: string;
   /** Declared in code (`createEvents({ projects })`): read-only in the panel. */
   static?: boolean;
   createdAt: string;

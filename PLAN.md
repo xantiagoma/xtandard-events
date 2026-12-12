@@ -99,7 +99,7 @@ interface StoredEvent {
 
 | Key                   | Value                                                                                      |
 | --------------------- | ------------------------------------------------------------------------------------------ |
-| `evt/projects/{id}`   | `Project { id, name, ipMode, botMode, timezone:"UTC", settings, createdAt, updatedAt }`    |
+| `evt/projects/{id}`   | `Project { id, name, ipMode, botMode, timezone, settings, createdAt, updatedAt }`          |
 | `evt/keys/{writeKey}` | `WriteKey { key, project, label, createdAt, revokedAt? }` (lookup on every ingest; cached) |
 
 Projects can also be declared in code (`projects: [{ id, writeKeys }]`), which needs no storage.
@@ -167,8 +167,9 @@ interface EventStore {
 
 ## Report semantics (ADR 0005; the memory store's reference implementation is the spec)
 
-Common: always one `project`; `from` inclusive, `to` exclusive (ISO strings or epoch ms); UTC buckets
-in 0.1 (`day`, or ISO `week` starting Monday); range ≤ `maxRangeDays`. Rows with `bot` are never
+Common: always one `project`; `from` inclusive, `to` exclusive (ISO strings or epoch ms); buckets
+(`day`, or ISO `week` starting Monday) in UTC in 0.1, in the query's / project's IANA time zone from
+0.2 (ADR 0014); range ≤ `maxRangeDays`. Rows with `bot` are never
 stored when `botMode: "drop"` (default). "Any event" means `type ∈ {track, page, screen}`.
 `where` is a lib filters `FiltersRequest` (`ColumnFilter[]`, AND) over fields `event`, `type`,
 `userId`, `anonymousId`, `groupId`, `country`, `properties.<path>`, `context.<path>`; unknown fields
@@ -294,6 +295,7 @@ At most 3 workers at a time. Heavy jobs go through `/Users/santi/Projects/xtanda
 | 0011 | Tracking plan (typed event catalog)                                                            |
 | 0012 | Non-goals for 0.1                                                                              |
 | 0013 | The 0.2+ event-store matrix (built, partial, skipped)                                          |
+| 0014 | Time-zone buckets: local days / ISO weeks, boundaries computed in TS, UTC-only rollups         |
 
 ## 0.2+ scope (owner, via t1r — `.briefs/0.2-scope.md`)
 

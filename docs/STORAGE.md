@@ -92,7 +92,8 @@ interface Project {
   name: string;
   ipMode: "hash" | "drop" | "keep";
   botMode: "drop" | "keep";
-  timezone: "UTC";
+  clientGroups?: "trust" | "ignore";
+  timezone: string; // IANA zone reports bucket by (ADR 0014), default "UTC"
   static?: boolean; // declared in code
   createdAt: string; // ISO-8601
   updatedAt: string;

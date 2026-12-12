@@ -27,6 +27,10 @@ describe("@xtandard/events/react types", () => {
     expectTypeOf(useTrends).parameter(0).toHaveProperty("series");
     expectTypeOf(useTrends)
       .parameter(0)
+      .toHaveProperty("timeZone")
+      .toEqualTypeOf<string | undefined>();
+    expectTypeOf(useTrends)
+      .parameter(0)
       .toHaveProperty("project")
       .toEqualTypeOf<string | undefined>();
     // @ts-expect-error — `math` must be total | uniques | sum

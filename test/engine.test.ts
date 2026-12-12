@@ -931,3 +931,72 @@ describe("engine modes", () => {
     expect(() => createEvents({} as never)).toThrow(/store/);
   });
 });
+
+describe("time zones (ADR 0014)", () => {
+  test("reports bucket in the project's timezone unless the query names one", async () => {
+    const { events, setNow } = setup({
+      projects: [{ id: "ny", timezone: "America/New_York" }],
+    });
+    setNow(Date.UTC(2026, 2, 12));
+    // 03:30Z on Mar 9 is Mar 8, 23:30 in New York (EDT)
+    await events.track({
+      project: "ny",
+      userId: "u1",
+      event: "A",
+      timestamp: "2026-03-09T03:30:00Z",
+    });
+    await events.flush();
+    const q = {
+      project: "ny",
+      from: "2026-03-08T00:00:00-05:00",
+      to: "2026-03-10T00:00:00-04:00",
+      interval: "day" as const,
+      series: [{ event: "A", math: "total" as const }],
+    };
+    const local = await events.query.trends(q);
+    expect(local.lines[0]!.buckets).toEqual([
+      { at: "2026-03-08T00:00:00.000-05:00", value: 1 },
+      { at: "2026-03-09T00:00:00.000-04:00", value: 0 },
+    ]);
+    const utc = await events.query.trends({ ...q, timeZone: "UTC" });
+    expect(utc.lines[0]!.buckets.map((b) => b.at)).toEqual([
+      "2026-03-08T00:00:00.000Z",
+      "2026-03-09T00:00:00.000Z",
+      "2026-03-10T00:00:00.000Z",
+    ]);
+    expect(utc.lines[0]!.buckets.map((b) => b.value)).toEqual([0, 1, 0]);
+    const cohorts = await events.query.retention({
+      project: "ny",
+      from: q.from,
+      to: q.to,
+      interval: "day",
+      periods: 1,
+    });
+    expect(cohorts.cohorts.map((c) => [c.at, c.size])).toEqual([
+      ["2026-03-08T00:00:00.000-05:00", 1],
+      ["2026-03-09T00:00:00.000-04:00", 0],
+    ]);
+  });
+
+  test("a UTC-only store refuses project zones and zoned queries", async () => {
+    const store = createMemoryEventStore({ capabilities: { timeZones: false } });
+    expect(() =>
+      createEvents({ store, projects: [{ id: "ny", timezone: "America/New_York" }] }),
+    ).toThrow(/UTC only/);
+    const events = createEvents({ store, storage: createMemoryStorage() });
+    await expect(events.projects.create({ id: "web", timezone: "Europe/Berlin" })).rejects.toThrow(
+      expect.objectContaining({ name: "ValidationError" }),
+    );
+    expect((await events.projects.create({ id: "web", timezone: "UTC" })).timezone).toBe("UTC");
+    await expect(
+      events.query.trends({
+        project: "web",
+        from: 0,
+        to: 86_400_000,
+        interval: "day",
+        series: [{ event: "A", math: "total" }],
+        timeZone: "Europe/Berlin",
+      }),
+    ).rejects.toThrow(expect.objectContaining({ name: "ReportLimitError" }));
+  });
+});

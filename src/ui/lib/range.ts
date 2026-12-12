@@ -1,9 +1,12 @@
 /**
- * Date ranges for reports: presets ("last 30 days") and custom day ranges, resolved to the
- * half-open UTC `[from, to)` the API takes (ADR 0005: UTC day buckets, `to` exclusive). Pure.
+ * Date ranges for reports: presets ("last 30 days") and custom day ranges of local calendar days,
+ * resolved to the half-open `[from, to)` instants the API takes: the local midnights of the
+ * report's time zone (ADR 0014; `to` exclusive). Pure.
  *
  * @module
  */
+
+import { localWall, zonedInstant } from "../../reports/zone.ts";
 
 /** A preset length in days, or a custom inclusive day range. */
 export type RangePreset = "7d" | "14d" | "30d" | "90d" | "180d" | "365d" | "custom";
@@ -11,9 +14,9 @@ export type RangePreset = "7d" | "14d" | "30d" | "90d" | "180d" | "365d" | "cust
 /** A report's date range as the UI keeps it (and puts in the URL). */
 export interface DateRange {
   preset: RangePreset;
-  /** Custom: first day, `YYYY-MM-DD` (UTC). */
+  /** Custom: first day, `YYYY-MM-DD` (local to the report's time zone). */
   from?: string;
-  /** Custom: last day, inclusive, `YYYY-MM-DD` (UTC). */
+  /** Custom: last day, inclusive, `YYYY-MM-DD` (local to the report's time zone). */
   to?: string;
 }
 
@@ -52,18 +55,37 @@ export function parseIsoDay(day: string | undefined): number | null {
   return Number.isFinite(t) ? t : null;
 }
 
-/** The API bounds of a range: `from` inclusive, `to` exclusive, both ISO-8601 (UTC midnight). */
-export function rangeBounds(range: DateRange, now = Date.now()): { from: string; to: string } {
+/**
+ * The local days of a range in `timeZone`: `from` the first day, `to` the last (inclusive), both
+ * as midnight-as-if-UTC epoch ms (format them with {@link isoDay}). Presets end today (local).
+ */
+export function rangeDays(
+  range: DateRange,
+  now = Date.now(),
+  timeZone = "UTC",
+): { from: number; to: number } {
   if (range.preset === "custom") {
     const from = parseIsoDay(range.from);
     const to = parseIsoDay(range.to);
-    if (from !== null && to !== null && to >= from) {
-      return { from: new Date(from).toISOString(), to: new Date(to + DAY_MS).toISOString() };
-    }
+    if (from !== null && to !== null && to >= from) return { from, to };
   }
   const days = RANGE_PRESETS.find((p) => p.value === range.preset)?.days ?? 30;
-  const to = startOfUtcDay(now) + DAY_MS;
-  return { from: new Date(to - days * DAY_MS).toISOString(), to: new Date(to).toISOString() };
+  const today = startOfUtcDay(localWall(timeZone, now));
+  return { from: today - (days - 1) * DAY_MS, to: today };
+}
+
+/**
+ * The API bounds of a range: `from` inclusive, `to` exclusive, both ISO-8601 instants of local
+ * midnights in `timeZone` (default UTC).
+ */
+export function rangeBounds(
+  range: DateRange,
+  now = Date.now(),
+  timeZone = "UTC",
+): { from: string; to: string } {
+  const days = rangeDays(range, now, timeZone);
+  const at = (day: number) => new Date(zonedInstant(timeZone, day)).toISOString();
+  return { from: at(days.from), to: at(days.to + DAY_MS) };
 }
 
 /** A short label for the range picker button. */

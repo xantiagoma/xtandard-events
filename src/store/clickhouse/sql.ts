@@ -22,7 +22,8 @@ import { ACTIVITY_TYPES, type EventType, type JsonObject, type StoredEvent } fro
 import type { CompiledFilter, FieldRef } from "../../reports/fields.ts";
 import type { NormalizedEventList, NormalizedExport } from "../../reports/list.ts";
 import { byFirstCountThenValue, funnelSteps } from "../../reports/reference.ts";
-import { bucketList, bucketMs, DAY_MS, iso } from "../../reports/time.ts";
+import { bucketMs, DAY_MS } from "../../reports/time.ts";
+import type { BucketGrid, OffsetSpan } from "../../reports/zone.ts";
 import {
   ANY_EVENT,
   type NormalizedFunnel,
@@ -211,6 +212,24 @@ export function bucketExpr(expr: string, interval: Interval): string {
   // Monday of day index d: d − ((d + 3) mod 7)
   return `(${day} - ${pmod(`intDiv(${day}, ${DAY_MS}) + 3`, 7)} * ${DAY_MS})`;
 }
+
+/**
+ * The local wall-clock time of the epoch-ms `expr` (as if UTC): `expr + offset`, the offset
+ * picked from the zone's spans with `multiIf` (ADR 0014). UTC is `expr` itself. Every constant
+ * is a server-computed integer.
+ */
+export function localExpr(expr: string, spans: readonly OffsetSpan[]): string {
+  if (spans.length === 1) {
+    const off = spans[0]!.offsetMs;
+    return off === 0 ? expr : `((${expr}) + ${off})`;
+  }
+  const arms = spans.slice(0, -1).map((s) => `(${expr}) < ${s.until}, ${s.offsetMs}`);
+  return `((${expr}) + multiIf(${arms.join(", ")}, ${spans.at(-1)!.offsetMs}))`;
+}
+
+/** The bucket key of the epoch-ms `expr` in a report's grid (map back with `grid.indexOfKey`). */
+export const bucketKeyExpr = (expr: string, grid: BucketGrid): string =>
+  bucketExpr(localExpr(expr, grid.spans), grid.interval);
 
 /** Render a compiled filter, or `1 = 1` when there is none. */
 export function filterExpr(filter: CompiledFilter | null, p: ChBinder): string {
@@ -420,7 +439,7 @@ function seriesSource(
           ? "e.group_id"
           : personExpr(src);
   const bv = q.breakdown ? `, ${breakdownExpr(q.breakdown.field, p)} AS bv` : "";
-  return `SELECT ${bucketExpr("e.timestamp", q.interval)} AS b${bv}, ${v} AS v FROM ${src.events} AS e ${needPerson ? identityJoin(src, q.project, p) : ""} WHERE e.project = ${p.str(q.project)} AND ${NOT_BOT} AND e.timestamp >= ${p.int(q.from)} AND e.timestamp < ${p.int(q.to)} AND ${matchExpr(s.event, p)} AND ${filterExpr(s.where, p)}`;
+  return `SELECT ${bucketKeyExpr("e.timestamp", q.grid)} AS b${bv}, ${v} AS v FROM ${src.events} AS e ${needPerson ? identityJoin(src, q.project, p) : ""} WHERE e.project = ${p.str(q.project)} AND ${NOT_BOT} AND e.timestamp >= ${p.int(q.from)} AND e.timestamp < ${p.int(q.to)} AND ${matchExpr(s.event, p)} AND ${filterExpr(s.where, p)}`;
 }
 
 const aggOf = (s: NormalizedSeries): string =>
@@ -462,16 +481,17 @@ function lineFrom(
   total: number,
   breakdown?: string,
 ): TrendsLine {
-  const values = new Map<number, number>();
-  for (const r of rows) values.set(num(r.b), num(r.n ?? 0));
+  const { grid } = q;
+  const values = Array.from({ length: grid.count }, () => 0);
+  for (const r of rows) {
+    const i = grid.indexOfKey(num(r.b));
+    if (i >= 0 && i < grid.count) values[i] = num(r.n ?? 0);
+  }
   return {
     series: index,
     label: q.series[index]!.label,
     ...(breakdown === undefined ? {} : { breakdown }),
-    buckets: bucketList(q.from, q.to, q.interval).map((b) => ({
-      at: iso(b),
-      value: values.get(b) ?? 0,
-    })),
+    buckets: values.map((value, i) => ({ at: grid.labels[i]!, value })),
     total,
   };
 }
@@ -616,9 +636,9 @@ export async function chFunnel(src: ChReportSource, q: NormalizedFunnel): Promis
  * of cohort `cs` returning in period k.
  */
 export function retentionSql(src: ChReportSource, q: NormalizedRetention, p: ChBinder): string {
+  // keys are local wall-clock ms floored to a day / week: period k = (key − cohort key) / P
   const P = bucketMs(q.interval);
-  const starts = bucketList(q.from, q.to, q.interval);
-  const lastEnd = starts.at(-1)! + q.periods * P;
+  const { grid } = q;
   const proj = p.str(q.project);
   const join = identityJoin(src, q.project, p);
   const person = personExpr(src);
@@ -629,11 +649,11 @@ export function retentionSql(src: ChReportSource, q: NormalizedRetention, p: ChB
   } else {
     entry = `SELECT u, t FROM (SELECT ${person} AS u, min(e.timestamp) AS t FROM ${src.events} AS e ${join} WHERE e.project = ${proj} AND ${NOT_BOT} AND ${matchExpr(q.startEvent, p)} AND ${filterExpr(q.where, p)} GROUP BY u) WHERE t >= ${p.int(q.from)} AND t < ${p.int(q.to)}`;
   }
-  const ret = `SELECT ${person} AS u, e.timestamp AS t FROM ${src.events} AS e ${identityJoin(src, q.project, p)} WHERE e.project = ${proj} AND ${NOT_BOT} AND ${matchExpr(q.returnEvent, p)} AND ${filterExpr(q.where, p)} AND e.timestamp >= ${p.int(starts[0]!)} AND e.timestamp < ${p.int(lastEnd)}`;
-  return `WITH c AS (SELECT u, t, ${bucketExpr("t", q.interval)} AS cs FROM (${entry})), rt AS (${ret})
+  const ret = `SELECT ${person} AS u, e.timestamp AS t, ${bucketKeyExpr("e.timestamp", grid)} AS rk FROM ${src.events} AS e ${identityJoin(src, q.project, p)} WHERE e.project = ${proj} AND ${NOT_BOT} AND ${matchExpr(q.returnEvent, p)} AND ${filterExpr(q.where, p)} AND e.timestamp >= ${p.int(grid.starts[0]!)} AND e.timestamp < ${p.int(grid.end)}`;
+  return `WITH c AS (SELECT u, t, ${bucketKeyExpr("t", grid)} AS cs FROM (${entry})), rt AS (${ret})
 SELECT cs, toInt64(-1) AS k, count() AS n FROM c GROUP BY cs
 UNION ALL
-SELECT c.cs AS cs, toInt64(intDiv(rt.t - c.cs, ${P})) AS k, uniqExact(c.u) AS n FROM c INNER JOIN rt ON rt.u = c.u WHERE rt.t >= c.t AND rt.t < c.cs + ${q.periods * P} GROUP BY cs, k`;
+SELECT c.cs AS cs, toInt64(intDiv(rt.rk - c.cs, ${P})) AS k, uniqExact(c.u) AS n FROM c INNER JOIN rt ON rt.u = c.u WHERE rt.t >= c.t AND rt.rk < c.cs + ${q.periods * P} GROUP BY cs, k`;
 }
 
 /** Retention (see `reference.ts`); every cohort bucket of the range is listed. */
@@ -643,16 +663,15 @@ export async function chRetention(
 ): Promise<RetentionResult> {
   const p = src.binder();
   const rows = await src.select(retentionSql(src, q, p), p.params);
-  const starts = bucketList(q.from, q.to, q.interval);
-  const index = new Map(starts.map((b, i) => [b, i]));
-  const cohorts = starts.map((b) => ({
-    at: iso(b),
+  const { grid } = q;
+  const cohorts = grid.labels.slice(0, grid.count).map((at) => ({
+    at,
     size: 0,
     counts: Array.from({ length: q.periods }, () => 0),
   }));
   for (const r of rows) {
-    const i = index.get(num(r.cs));
-    if (i === undefined) continue;
+    const i = grid.indexOfKey(num(r.cs));
+    if (i < 0 || i >= grid.count) continue;
     const k = num(r.k);
     if (k < 0) cohorts[i]!.size = num(r.n);
     else if (k < q.periods) cohorts[i]!.counts[k] = num(r.n);

@@ -12,6 +12,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { ACTIVITY_TYPES } from "../../schema.ts";
 import type { CompiledFilter, FieldRef } from "../../reports/fields.ts";
 import { DAY_MS } from "../../reports/time.ts";
+import type { BucketGrid, OffsetSpan } from "../../reports/zone.ts";
 import { ANY_EVENT } from "../../reports/validate.ts";
 import type { Interval } from "../contract.ts";
 import { NONE_VALUE } from "../contract.ts";
@@ -233,6 +234,34 @@ export function bucketExpr(expr: SQL, interval: Interval, d?: Dialect): SQL {
     : sql`${day} / ${sql.raw(String(DAY_MS))}`;
   return sql`(${day} - ${pmod(sql`${dayIndex} + 3`, 7)} * ${sql.raw(String(DAY_MS))})`;
 }
+
+/**
+ * The local wall-clock time of the epoch-ms `expr` (as if it were UTC): `expr + offset`, the
+ * offset picked from the zone's spans with a `CASE` (ADR 0014). UTC is `expr` itself. Every
+ * constant is a server-computed integer.
+ */
+export function localExpr(expr: SQL, spans: readonly OffsetSpan[]): SQL {
+  if (spans.length === 1) {
+    const off = spans[0]!.offsetMs;
+    return off === 0 ? expr : sql`(${expr} + ${sql.raw(String(off))})`;
+  }
+  const cases = sql.join(
+    spans
+      .slice(0, -1)
+      .map(
+        (s) => sql`WHEN ${expr} < ${sql.raw(String(s.until))} THEN ${sql.raw(String(s.offsetMs))}`,
+      ),
+    sql` `,
+  );
+  return sql`(${expr} + CASE ${cases} ELSE ${sql.raw(String(spans.at(-1)!.offsetMs))} END)`;
+}
+
+/**
+ * The bucket key of the epoch-ms `expr` in a report's grid: the UTC day / ISO-week arithmetic
+ * of {@link bucketExpr} over its local wall-clock time. Map it back with `grid.indexOfKey`.
+ */
+export const bucketKeyExpr = (expr: SQL, grid: BucketGrid, d?: Dialect): SQL =>
+  bucketExpr(localExpr(expr, grid.spans), grid.interval, d);
 
 /** Render a compiled filter, or `TRUE` when there is none. */
 export function filterExpr(d: Dialect, filter: CompiledFilter | null): SQL {

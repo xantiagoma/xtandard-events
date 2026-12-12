@@ -19,6 +19,7 @@ import { sqlTextOp, type CompiledCond, type CompiledWhere } from "@xtandard/lib/
 import { ACTIVITY_TYPES } from "../../schema.ts";
 import type { CompiledFilter, FieldRef } from "../../reports/fields.ts";
 import { DAY_MS } from "../../reports/time.ts";
+import type { BucketGrid, OffsetSpan } from "../../reports/zone.ts";
 import { ANY_EVENT } from "../../reports/validate.ts";
 import { NONE_VALUE, type Interval } from "../contract.ts";
 
@@ -363,3 +364,21 @@ export function exprMatch(...exprs: (Expr | null)[]): Record<string, unknown> {
   const xs = exprs.filter((x) => x !== null);
   return xs.length === 0 ? {} : { $expr: AND(xs) };
 }
+
+/**
+ * The local wall-clock time of the epoch-ms `expr` (as if UTC): `expr + offset`, the offset
+ * picked from the zone's spans with nested `$cond` (ADR 0014). UTC is `expr` itself.
+ */
+export function localExpr(expr: Expr, spans: readonly OffsetSpan[]): Expr {
+  const last = spans.at(-1)!.offsetMs;
+  if (spans.length === 1) return last === 0 ? expr : { $add: [expr, last] };
+  const offset = cases(
+    spans.slice(0, -1).map((s) => [{ $lt: [expr, s.until] }, s.offsetMs] as const),
+    last,
+  );
+  return { $add: [expr, offset] };
+}
+
+/** The bucket key of the epoch-ms `expr` in a report's grid (map back with `grid.indexOfKey`). */
+export const bucketKeyExpr = (expr: Expr, grid: BucketGrid): Expr =>
+  bucketExpr(localExpr(expr, grid.spans), grid.interval);
