@@ -1,6 +1,6 @@
 {
   "name": "@xtandard/events",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Embeddable event tracking and product analytics as a library: a Segment-compatible ingest API, identity resolution for users and accounts, trends, funnels, retention and timelines on your own Postgres or SQLite, an embeddable React dashboard and a per-tenant widget.",
   "keywords": [
     "amplitude-alternative",
@@ -550,7 +550,7 @@
   },
   "dependencies": {
     "@xtandard/kit": "^0.1.5",
-    "@xtandard/lib": "^0.9.0",
+    "@xtandard/lib": ">=0.9.0 <1",
     "valibot": "^1.0.0",
     "wouter": "^3.10.0"
   },

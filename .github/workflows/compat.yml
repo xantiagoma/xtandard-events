@@ -1,0 +1,35 @@
+name: Compat
+
+# Dependency-range checks. `@xtandard/lib` is declared `>=0.9.0 <1` so an app's newer 0.x lib
+# dedupes with ours (two copies make the policy / filters types clash); this job installs the latest
+# published lib (and kit patch) over the lockfile and type-checks and tests against it, so a lib
+# release that breaks events shows up here before an app hits it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lib-latest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Latest @xtandard/lib and @xtandard/kit
+        run: |
+          bun add @xtandard/lib@latest @xtandard/kit@latest
+          node -p '"lib " + require("./node_modules/@xtandard/lib/package.json").version + ", kit " + require("./node_modules/@xtandard/kit/package.json").version'
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Tests
+        run: bun run test && bun run test:bun
