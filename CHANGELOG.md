@@ -10,6 +10,11 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
 - **store/analytics-engine:** string literals are safe whether the SQL API parses them the
   ClickHouse or the standard SQL way: quotes are doubled (`''`, never `\'`), backslashes escaped,
   and control characters refused with a `ValidationError` (`aeString`, exported).
+- **bridges/flags:** experiment readouts make no significance claim on tiny samples: when an
+  expected cell count is below 5 the comparison's `test` is `"insufficient"`, `pValue` `null` and
+  `significant` `false` (0/2 vs 2/2 was "significant" at p = 0.046). The interval of the lift is
+  Newcombe's score interval (from the two Wilson intervals) instead of Wald's, so it is never
+  zero-width at 0 % / 100 % and stays inside [-1, 1].
 
 ## v0.4.0
 

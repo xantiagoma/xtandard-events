@@ -345,13 +345,21 @@ export interface ExperimentComparison {
   absoluteLift: number;
   /** `absoluteLift / control.rate`; `null` when the control's rate is 0. */
   relativeLift: number | null;
-  /** Confidence interval of `absoluteLift` at `1 − alpha` (normal approximation). */
+  /**
+   * Confidence interval of `absoluteLift` at `1 − alpha`: Newcombe's score interval (never
+   * zero-width, inside [-1, 1]).
+   */
   interval: Interval | null;
-  /** The two-proportion z statistic; `null` when undefined (no variance). */
+  /**
+   * `"z"`: the two-proportion z-test ran. `"insufficient"`: an expected cell count is below 5
+   * (`MIN_EXPECTED_CELL`) — too few units for the normal approximation, so no p-value.
+   */
+  test: "z" | "insufficient";
+  /** The two-proportion z statistic; `null` when the test is insufficient. */
   z: number | null;
-  /** Two-sided p-value of the two-proportion z-test; `null` when undefined. */
+  /** Two-sided p-value of the two-proportion z-test; `null` when the test is insufficient. */
   pValue: number | null;
-  /** `pValue < alpha`. */
+  /** `pValue < alpha`; always `false` when the test is insufficient. */
   significant: boolean;
 }
 
@@ -413,8 +421,9 @@ function pickControl(variants: ExperimentVariant[], control: string | undefined)
 /**
  * The experiment readout with significance: per variant the exposed and converted units, the
  * conversion rate with its Wilson interval, and against the control the absolute and relative
- * lift, the confidence interval of the difference (normal approximation), the two-sided
- * two-proportion z-test p-value and `significant` at `alpha` (default 0.05) — plus how many units
+ * lift, the confidence interval of the difference (Newcombe's score interval), the two-sided
+ * two-proportion z-test p-value and `significant` at `alpha` (default 0.05) — no p-value, and never
+ * significant, while an expected cell count is below 5 (`test: "insufficient"`) — plus how many units
  * per variant the experiment needs to detect a `minDetectableEffect` lift.
  *
  * The counts are {@link experimentFunnel}'s (a unit exposed to several variants counts once).
@@ -471,6 +480,7 @@ export async function experimentReport(
         absoluteLift: test.difference,
         relativeLift: base.conversion > 0 ? test.difference / base.conversion : null,
         interval: test.interval,
+        test: test.test,
         z: test.z,
         pValue: test.pValue,
         significant: test.pValue !== null && test.pValue < alpha,

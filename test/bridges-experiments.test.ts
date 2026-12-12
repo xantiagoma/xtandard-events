@@ -72,24 +72,26 @@ describe("twoProportionTest", () => {
     close(t.difference, 0.03, 12);
     close(t.z, 2.102740605622114);
     close(t.pValue, 0.03548845046647473);
-    close(t.interval!.low, 0.002067934439376376);
-    close(t.interval!.high, 0.05793206556062362);
+    expect(t.test).toBe("z");
+    // Newcombe's hybrid score interval (the two Wilson intervals combined).
+    close(t.interval!.low, 0.002002348715283018);
+    close(t.interval!.high, 0.05807048502220285);
   });
 
   test("200/1000 vs 210/1000: not significant", () => {
     const t = twoProportionTest({ successes: 200, trials: 1000 }, { successes: 210, trials: 1000 });
     close(t.z, 0.5538912535736553);
     close(t.pValue, 0.5796532713054187);
-    close(t.interval!.low, -0.02538264305650747);
-    close(t.interval!.high, 0.04538264305650743);
+    close(t.interval!.low, -0.02539967425560264);
+    close(t.interval!.high, 0.045374318101512094);
   });
 
   test("unequal groups: 12/50 vs 30/60", () => {
     const t = twoProportionTest({ successes: 12, trials: 50 }, { successes: 30, trials: 60 });
     close(t.z, 2.794803100353923);
     close(t.pValue, 0.005193133395751992);
-    close(t.interval!.low, 0.08673800128865244);
-    close(t.interval!.high, 0.4332619987113476);
+    close(t.interval!.low, 0.07825025008385564);
+    close(t.interval!.high, 0.4163874176711141);
   });
 
   test("the sign of z follows B − A; p is symmetric", () => {
@@ -99,6 +101,43 @@ describe("twoProportionTest", () => {
     );
     close(ab.z, -2.102740605622114);
     close(ab.pValue, 0.03548845046647473);
+  });
+
+  test("tiny samples are not significant: an expected cell under 5 makes the test insufficient", () => {
+    // 0/2 vs 2/2: the z-test alone says p = 0.0455 (Fisher's exact test: 0.33).
+    const t = twoProportionTest({ successes: 0, trials: 2 }, { successes: 2, trials: 2 });
+    expect(t).toMatchObject({ test: "insufficient", z: null, pValue: null });
+    close(t.interval!.low, 0.06998519885519972);
+    expect(t.interval!.high).toBe(1);
+    // 0/3 vs 3/3 (z-test p = 0.014, Fisher 0.1); 1/1 vs 0/1.
+    expect(twoProportionTest({ successes: 0, trials: 3 }, { successes: 3, trials: 3 }).test).toBe(
+      "insufficient",
+    );
+    // 5 expected units in every cell is enough; 6/10 vs 5/10 expects 4.5 non-converters per arm.
+    expect(twoProportionTest({ successes: 5, trials: 10 }, { successes: 5, trials: 10 }).test).toBe(
+      "z",
+    );
+    expect(twoProportionTest({ successes: 6, trials: 10 }, { successes: 5, trials: 10 }).test).toBe(
+      "insufficient",
+    );
+  });
+
+  test("the interval of the difference is never zero-width and stays inside [-1, 1]", () => {
+    const cases: [number, number, number, number, number, number][] = [
+      [0, 3, 3, 3, 0.20592328245977842, 1],
+      [1, 1, 0, 1, -1, 0.12210872068194178],
+      [0, 10, 0, 10, -0.27753279986288903, 0.27753279986288903],
+      [1, 2, 2, 2, -0.2725727851131814, 0.9054687942657693],
+    ];
+    for (const [sa, na, sb, nb, low, high] of cases) {
+      const { interval } = twoProportionTest(
+        { successes: sa, trials: na },
+        { successes: sb, trials: nb },
+      );
+      close(interval!.low, low);
+      close(interval!.high, high);
+      expect(interval!.high - interval!.low).toBeGreaterThan(0);
+    }
   });
 
   test("undefined without trials or without variance", () => {
@@ -210,7 +249,8 @@ describe("experimentReport", () => {
     close(on!.comparison!.absoluteLift, 0.03, 12);
     close(on!.comparison!.relativeLift, 0.3, 12);
     close(on!.comparison!.pValue, 0.03548845046647473);
-    close(on!.comparison!.interval!.low, 0.002067934439376376);
+    close(on!.comparison!.interval!.low, 0.002002348715283018);
+    expect(on!.comparison!.test).toBe("z");
     expect(on!.comparison!.significant).toBe(true);
     expect(blue!.comparison!.significant).toBe(false);
     expect(report.sampleSize).toEqual({
@@ -248,6 +288,27 @@ describe("experimentReport", () => {
     await expect(
       experimentReport(runner, { flag: "f", conversion: "Paid", from: 0, to: 1, alpha: 1 }),
     ).rejects.toThrow(RangeError);
+  });
+
+  test("a handful of units is never significant (test: insufficient)", async () => {
+    const { runner } = fixedFunnel([
+      ["control", 3, 0],
+      ["on", 3, 3],
+    ]);
+    const report = await experimentReport(runner, {
+      flag: "f",
+      conversion: "Paid",
+      from: 0,
+      to: 1,
+    });
+    expect(report.variants[1]!.comparison).toMatchObject({
+      test: "insufficient",
+      z: null,
+      pValue: null,
+      significant: false,
+    });
+    const { interval } = report.variants[1]!.comparison!;
+    expect(interval!.high - interval!.low).toBeGreaterThan(0);
   });
 
   test("an unknown control or no exposures: no comparisons, no guidance", async () => {

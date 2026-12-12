@@ -243,19 +243,20 @@ const report = await experimentReport(events, {
 // [{ variant: "on",  exposed: 1000, converted: 130, rate: 0.13, interval: { low: 0.111, high: 0.152 },
 //    control: false,
 //    comparison: { absoluteLift: 0.03, relativeLift: 0.3, interval: { low: 0.002, high: 0.058 },
-//                  z: 2.10, pValue: 0.035, significant: true } },
+//                  test: "z", z: 2.10, pValue: 0.035, significant: true } },
 //  { variant: "off", exposed: 1000, converted: 100, rate: 0.10, …, control: true, comparison: null }]
 // report.sampleSize → { baselineRate: 0.1, minDetectableEffect: 0.1, perVariant: 14751, sufficient: false, … }
 ```
 
-| Number                | Method                                                                                                                                                                      |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `interval` (a rate)   | **Wilson score** interval at 1 − α: unlike the normal approximation it stays in [0, 1] and behaves at 0 % / 100 % and small samples.                                        |
-| `pValue`, `z`         | Two-sided **two-proportion z-test**, pooled standard error. `null` when undefined (a variant without exposures, or nobody converted anywhere).                              |
-| `comparison.interval` | Of the absolute lift: the unpooled normal approximation (Wald), the textbook pairing with the pooled test. Can disagree with the test right at the α boundary.              |
-| `relativeLift`        | `absoluteLift / control.rate`; `null` when the control's rate is 0.                                                                                                         |
-| `significant`         | `pValue < alpha` (default 0.05).                                                                                                                                            |
-| `sampleSize`          | Per variant, equal groups: `n = (z₁₋α/₂·√(2p̄(1−p̄)) + z₁₋β·√(p₁(1−p₁)+p₂(1−p₂)))² / (p₂−p₁)²` with `p₂ = p₁·(1 + minDetectableEffect)`. `sufficient`: every variant has `n`. |
+| Number                | Method                                                                                                                                                                                                                                                                             |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `interval` (a rate)   | **Wilson score** interval at 1 − α: unlike the normal approximation it stays in [0, 1] and behaves at 0 % / 100 % and small samples.                                                                                                                                               |
+| `pValue`, `z`         | Two-sided **two-proportion z-test**, pooled standard error. `null` when `test` is `"insufficient"`.                                                                                                                                                                                |
+| `comparison.test`     | `"z"`, or `"insufficient"` when an expected cell (`exposed × pooled rate` converters or non-converters, per variant) is below 5: the normal approximation is invalid there (0/2 vs 2/2 would be p = 0.046; Fisher's exact test says 0.33), so no p-value and `significant: false`. |
+| `comparison.interval` | Of the absolute lift: **Newcombe's hybrid score** interval (the two Wilson intervals combined). Inside [-1, 1] and never zero-width, also at 0 % / 100 %, where the Wald interval collapses to a point. Can disagree with the z-test right at the α boundary.                      |
+| `relativeLift`        | `absoluteLift / control.rate`; `null` when the control's rate is 0.                                                                                                                                                                                                                |
+| `significant`         | `pValue < alpha` (default 0.05); `false` while the test is insufficient.                                                                                                                                                                                                           |
+| `sampleSize`          | Per variant, equal groups: `n = (z₁₋α/₂·√(2p̄(1−p̄)) + z₁₋β·√(p₁(1−p₁)+p₂(1−p₂)))² / (p₂−p₁)²` with `p₂ = p₁·(1 + minDetectableEffect)`. `sufficient`: every variant has `n`.                                                                                                        |
 
 The control is `control` when given, else the first of `control`, `off`, `false`, `baseline` that
 was exposed, else the most exposed variant. Each variant is compared with the control on its own —
