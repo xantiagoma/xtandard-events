@@ -1103,6 +1103,63 @@ export function runEventStoreConformance(
         ]);
       });
 
+      test("trailing spaces are significant: text filters and breakdowns keep 'pro' and 'pro ' apart", async (s) => {
+        const p = freshProject("pad");
+        await s.insertEvents(
+          ["pro", "pro ", "pro ", "pro  ", " pro"].map((plan) =>
+            makeEvent(p, { event: "P", timestamp: BASE, properties: { plan } }),
+          ),
+        );
+        const range = { project: p, from: BASE, to: BASE + 86_400_000, interval: "day" as const };
+        const t = await s.trends({
+          ...range,
+          series: [
+            {
+              event: "P",
+              math: "total",
+              where: [
+                {
+                  field: "properties.plan",
+                  filter: { kind: "text", operator: "eq", value: "pro" },
+                },
+              ],
+            },
+            {
+              event: "P",
+              math: "total",
+              where: [
+                {
+                  field: "properties.plan",
+                  filter: { kind: "text", operator: "ne", value: "pro " },
+                },
+              ],
+            },
+            {
+              event: "P",
+              math: "total",
+              where: [
+                {
+                  field: "properties.plan",
+                  filter: { kind: "text", operator: "inArray", values: ["pro", "pro  "] },
+                },
+              ],
+            },
+          ],
+        });
+        expect(t.lines.map((l) => l.total)).toEqual([1, 3, 2]);
+        const b = await s.trends({
+          ...range,
+          series: [{ event: "P", math: "total" }],
+          breakdown: { field: "properties.plan" },
+        });
+        expect(b.lines.map((l) => [l.breakdown, l.total])).toEqual([
+          ["pro ", 2],
+          [" pro", 1],
+          ["pro", 1],
+          ["pro  ", 1],
+        ]);
+      });
+
       test("limits are ReportLimitErrors, malformed queries ValidationErrors", async (s) => {
         const p = freshProject("lim");
         const range = { project: p, from: "2026-01-01", to: "2026-01-08" };

@@ -33,6 +33,10 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
 - **store/duckdb:** Parquet `credentials.type` / `urlStyle` are validated before any SQL is
   built, and a DuckDB error from the temporary secret statement has every credential value
   redacted (it used to echo the S3 secret).
+- **store/mysql:** property filters (`eq`, `ne`, `lt`…, `inArray`) and breakdowns compare text
+  byte-wise, so `"pro"` and `"pro "` no longer match each other or share a breakdown line under the
+  default PAD SPACE collation (new conformance case: trailing spaces are significant). The SQL
+  dialect gains an optional `compareText`.
 
 ## v0.4.0
 

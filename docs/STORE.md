@@ -225,8 +225,11 @@ await store.migrate(); // CREATE TABLE IF NOT EXISTS, indexes inline — idempot
   `READ COMMITTED`: use `ROW` or `MIXED` (the defaults).
 - **Text.** Every text column is utf8mb4 with a binary collation, so ids, event names and JSON text
   compare by code point and case-sensitively, as on Postgres (MySQL's default `utf8mb4_0900_ai_ci`
-  would merge `Acme` and `acme`). The default, `collation: "utf8mb4_bin"`, is PAD SPACE: ids that
-  differ only by trailing spaces collide. For new tables pass a NO PAD one —
+  would merge `Acme` and `acme`). Filter comparisons (`eq`, `ne`, `lt`…, `inArray`) and breakdown
+  grouping of property text compare the bytes (`CAST(… AS BINARY)`), so `"pro"` and `"pro "` stay
+  apart whatever the collation, as in the reference. The default column collation,
+  `collation: "utf8mb4_bin"`, is PAD SPACE, so **ids and event names** that differ only by
+  trailing spaces collide. For new tables pass a NO PAD one —
   `"utf8mb4_0900_bin"` (MySQL 8.0+) or `"utf8mb4_nopad_bin"` (MariaDB) — to the store and to
   `eventsMysqlSchema(prefix, { collation })`.
 - **Lengths.** Ids and names are `varchar(255)` (ingest caps them at 200 characters); the widest
@@ -951,8 +954,9 @@ runEventStoreConformance({ describe, test, expect }, async () => myStore, { name
   memory store follows Postgres.
 - **Floats.** `sum` and averages can differ in the last bits between engines (summation order).
 - **Large or exotic numbers** in breakdowns (`1e21`) print as each engine's JSON text.
-- **MySQL / MariaDB** compare text by code point through a binary collation (PAD SPACE by
-  default, see above) and fold case with `LOWER()` for `ilike` and search, like Postgres.
+- **MySQL / MariaDB** compare text by code point through a binary collation (ids and names PAD
+  SPACE by default, see above; filter values and breakdowns byte-wise, trailing spaces
+  significant) and fold case with `LOWER()` for `ilike` and search, like Postgres.
 - **Concurrency.** `ensurePerson` is insert-if-absent on the identities key, so concurrent first
   sightings agree on one person. On stores with `identityLocks` the engine serializes a project's
   identity work across processes (ADR 0015); on ClickHouse trait updates are read-modify-write and

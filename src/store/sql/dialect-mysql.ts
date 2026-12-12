@@ -66,6 +66,12 @@ export function mysqlDialect(collation: MysqlCollation = "utf8mb4_bin"): Dialect
   const coll = sql.raw(checkCollation(collation));
   // Text compared by code point, whatever the connection's default collation.
   const bin = (x: SQL): SQL => sql`(CONVERT(${x} USING utf8mb4) COLLATE ${coll})`;
+  // Text for filter comparisons and breakdown grouping: bytes. A PAD SPACE collation (`utf8mb4_bin`, the
+  // default) makes `'pro' = 'pro '` true and groups them; a binary string compares byte-wise
+  // (UTF-8 bytes order like code points) with trailing spaces significant, on every server —
+  // MySQL's NO PAD `utf8mb4_0900_bin` doesn't exist on MariaDB and vice versa. Drivers return it
+  // as bytes; the store reads breakdown values with `String()`, which decodes UTF-8.
+  const bytes = (x: SQL): SQL => sql`CAST(${x} AS BINARY)`;
   const at = (col: SQL, path: readonly string[]): SQL =>
     sql`JSON_EXTRACT(${col}, ${mysqlPath(path)})`;
   return {
@@ -81,11 +87,12 @@ export function mysqlDialect(collation: MysqlCollation = "utf8mb4_bin"): Dialect
     jsonBool: (col, path) =>
       sql`(CASE WHEN JSON_TYPE(${at(col, path)}) = 'BOOLEAN' THEN (CASE WHEN JSON_UNQUOTE(${at(col, path)}) = 'true' THEN 1 ELSE 0 END) END)`,
     jsonBreakdown: (col, path) =>
-      sql`(CASE WHEN JSON_TYPE(${at(col, path)}) IN ('STRING', 'BOOLEAN', ${sql.raw(NUMBER_TYPES)}) THEN ${bin(sql`JSON_UNQUOTE(${at(col, path)})`)} END)`,
+      sql`(CASE WHEN JSON_TYPE(${at(col, path)}) IN ('STRING', 'BOOLEAN', ${sql.raw(NUMBER_TYPES)}) THEN ${bytes(sql`JSON_UNQUOTE(${at(col, path)})`)} END)`,
     like: (expr, pattern) => sql`(${bin(expr)} LIKE ${likeToBang(pattern)} ESCAPE '!')`,
     ilike: (expr, pattern) =>
       sql`(LOWER(${bin(expr)}) LIKE LOWER(${likeToBang(pattern)}) ESCAPE '!')`,
     binary: bin,
+    compareText: bytes,
     least: (a, b) => sql`LEAST(${a}, ${b})`,
     greatest: (a, b) => sql`GREATEST(${a}, ${b})`,
     jsonKeys: (col, alias) =>
