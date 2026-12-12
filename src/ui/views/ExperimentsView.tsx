@@ -359,6 +359,8 @@ function VariantTable({ report }: { report: ExperimentReport }) {
                     <Badge className={c.absoluteLift > 0 ? "text-success" : "text-destructive"}>
                       significant
                     </Badge>
+                  ) : c?.test === "insufficient" ? (
+                    <Badge className="text-muted-foreground">too few to test</Badge>
                   ) : null}
                 </th>
                 <td className="px-4 py-2 text-right tabular-nums">{formatCount(v.exposed)}</td>

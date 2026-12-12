@@ -172,6 +172,38 @@ describe("duckdb store extras", () => {
     expect(() => parquetSecretSql("bad name", { type: "gcs", keyId: "k", secret: "s" })).toThrow();
   });
 
+  test("invalid credential types never reach SQL; DuckDB errors never echo the secret", async () => {
+    const bad = [
+      { type: "s3 x", keyId: "AKIAEXAMPLE", secret: "TOPSECRET123" },
+      { type: "s3", keyId: "AKIAEXAMPLE", secret: "TOPSECRET123", urlStyle: "bogus" },
+    ] as never[];
+    for (const credentials of bad) {
+      expect(() => parquetSecretSql("s", credentials)).toThrow(/type|urlStyle/);
+    }
+    const store = await makeStore();
+    for (const credentials of bad) {
+      const error = (await store
+        .exportParquet({ project: "p", path: "s3://bucket/x.parquet", credentials })
+        .catch((e: Error) => e)) as Error;
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).not.toContain("TOPSECRET123");
+    }
+    // A value DuckDB itself refuses (a malformed endpoint) is redacted from its error too.
+    const error = (await store
+      .exportParquet({
+        project: "p",
+        path: "s3://bucket/x.parquet",
+        credentials: {
+          type: "s3",
+          keyId: "AKIAEXAMPLE",
+          secret: "TOPSECRET123",
+          useSsl: "x" as never,
+        },
+      })
+      .catch((e: Error) => e)) as Error | { rows: number };
+    if (error instanceof Error) expect(error.message).not.toContain("TOPSECRET123");
+  });
+
   test("a temporary secret is created for the call and dropped after", async () => {
     const store = await makeStore();
     const path = join(dir, "secret.parquet");

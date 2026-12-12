@@ -147,7 +147,10 @@ column filters. A field is a top-level column (`event`, `type`, `distinctId`, `u
 column: `properties.<path>`, `context.<path>`, `traits.<path>` with segments `[A-Za-z0-9_$-]+`
 (kinds `text`, `enum`, `number`, `boolean`). A segment may not be all digits: paths never index
 into arrays (`properties.items.0.sku` is refused — Postgres would read `0` as an index, SQLite and
-the reference as a key). Anything else is a `ValidationError`.
+the reference as a key). At most 20 filters, 100 `inArray` values; a text value (each `inArray`
+value too) is at most 256 characters (`MAX_FILTER_TEXT`) and has no NUL — LIKE patterns become
+regular expressions on MongoDB, and any `events:read` caller (a widget viewer, a cohort
+definition, a webhook destination) can send them. Anything else is a `ValidationError`.
 
 JSON values are read **by type** on every engine: a `text` filter sees strings only, a `number`
 filter numbers only (the string `"12"` is not `12`), a `boolean` filter booleans only. NULLs follow
@@ -225,8 +228,11 @@ await store.migrate(); // CREATE TABLE IF NOT EXISTS, indexes inline — idempot
   `READ COMMITTED`: use `ROW` or `MIXED` (the defaults).
 - **Text.** Every text column is utf8mb4 with a binary collation, so ids, event names and JSON text
   compare by code point and case-sensitively, as on Postgres (MySQL's default `utf8mb4_0900_ai_ci`
-  would merge `Acme` and `acme`). The default, `collation: "utf8mb4_bin"`, is PAD SPACE: ids that
-  differ only by trailing spaces collide. For new tables pass a NO PAD one —
+  would merge `Acme` and `acme`). Filter comparisons (`eq`, `ne`, `lt`…, `inArray`) and breakdown
+  grouping of property text compare the bytes (`CAST(… AS BINARY)`), so `"pro"` and `"pro "` stay
+  apart whatever the collation, as in the reference. The default column collation,
+  `collation: "utf8mb4_bin"`, is PAD SPACE, so **ids and event names** that differ only by
+  trailing spaces collide. For new tables pass a NO PAD one —
   `"utf8mb4_0900_bin"` (MySQL 8.0+) or `"utf8mb4_nopad_bin"` (MariaDB) — to the store and to
   `eventsMysqlSchema(prefix, { collation })`.
 - **Lengths.** Ids and names are `varchar(255)` (ingest caps them at 200 characters); the widest
@@ -286,6 +292,10 @@ epoch-ms `timestamp`:
 
   Dropped chunks leave `daily_rollups` and persons alone: the rollup fast path (plain daily
   totals, `eventNames()`) keeps counting dropped days while the other reports no longer see them.
+  They also leave the idempotency keys of the dropped events in `<prefix>message_ids` (a plain
+  table, see below), which would grow forever: run `await store.pruneMessageIds()` after the
+  policy (a weekly job; `{ project }` for one project). It deletes the keys whose events are gone
+  and returns how many; a retry of such a message is stored again.
   Compressed chunks still serve every read; `deletePerson` on compressed chunks needs
   TimescaleDB 2.11+ (DML on compressed data).
 
@@ -400,10 +410,21 @@ const events = createEvents({ store, storage }); // config on any kit KV storage
   server-side query parameter (`{p0:String}` + `param_p0=…`), never spliced into SQL; inserts are
   `JSONEachRow`. `settings` adds ClickHouse settings to every request.
 - **Versions.** Tested on `clickhouse/clickhouse-server:24` (CI and locally); needs 23.3+
-  (lightweight `DELETE`, `ReplacingMergeTree(version, is_deleted)`, window functions). ClickHouse
-  Cloud works as is (its `MergeTree`s are replicated; the store disables insert block dedupe so
-  repeated rollup deltas aren't dropped). `clickhouseSchema({ enginePrefix: "Replicated" })` emits
-  `Replicated*` engines for a self-managed cluster with default replica macros.
+  (lightweight `DELETE`, `ReplacingMergeTree(version, is_deleted)`, window functions).
+  `clickhouseSchema({ enginePrefix: "Replicated" })` emits `Replicated*` engines for a self-managed
+  cluster with default replica macros.
+- **Replicas: `consistency`.** The store's dedupe and identity steps read, then insert, over
+  separate requests. On one server every read sees every finished insert, so the default
+  (`consistency: "eventual"`, nothing extra sent) is right. With **replicas behind a load
+  balancer** — ClickHouse Cloud (SharedMergeTree) or a `Replicated*` cluster — a read may land on a
+  replica that hasn't got the last insert yet: a split person for one distinct id, a duplicate
+  event from a retried batch. Set `consistency: "sequential"` there: every request carries
+  `select_sequential_consistency=1`. On Cloud that is all it takes (inserts are already quorum
+  writes; it adds some Keeper load per read; the store also disables insert block dedupe so
+  repeated rollup deltas aren't dropped). On a self-managed `Replicated*` cluster it only covers
+  quorum inserts: add `settings: { insert_quorum: "auto", insert_quorum_parallel: "0" }` (a pending
+  quorum insert then refuses a concurrent one into the same table), or pin each process to one
+  replica (session stickiness) instead.
 - **Capabilities.** Everything: rollups, trends, funnels, retention, timelines, `exactUniques`
   (`uniqExact`), `sql`.
 - `tablePrefix` (default `xtandard_events_`) names the tables; `clickhouseSchema()` returns the DDL
@@ -788,14 +809,26 @@ event over it is written with `context` emptied, and refused (an error) if still
 so:
 
 - Plain trend series (no `where`, no breakdown, `total` / `uniques`) aggregate in SQL:
-  `SUM(_sample_interval)` (or distinct ids) per UTC day — per 15 minutes when the report has a time
-  zone — folded into the report's buckets; uniques map ids to persons through the companion.
+  `SUM(_sample_interval)` (or distinct ids) per local day — the report zone's offset picked per row
+  with `if(double1 < transition, offset, …)` — folded into the report's buckets; uniques map ids to
+  persons through the companion. A zone costs no more rows than UTC (days × units).
 - Anything that reads JSON (a `where`, a breakdown, a `sum`) fetches the matching rows and runs the
   reference implementation over them, each row counted `_sample_interval` times — at most
   `maxRows` (default 100 000) rows standing for at most `10 × maxRows` sampled events, else
   `ReportLimitError`.
 - `events()` / timelines / export page by `(timestamp, id)` in SQL; JSON filters run on the rows
   (scanning at most `maxRows` per call).
+
+**Literals.** The SQL API has no bound parameters, so every value (project, event names, group
+and distinct ids, cursor ids) is inlined as a string literal by `aeString`. Analytics Engine's
+parser is Cloudflare's own: ClickHouse-like, but its documentation says to escape a quote the
+standard SQL way. The store doesn't depend on which reading is right: it **doubles quotes**
+(`'` → `''`, never `\'`) and **escapes backslashes** (`\` → `\\`). Under ClickHouse rules that
+decodes to the value exactly; under standard rules a backslash is a plain character, so a value
+containing one would be compared with its backslashes doubled (no match), but in neither reading
+can a quote end the literal early (`' OR 1=1 --` stays a string). Values with control characters
+(NUL, newlines, tabs, ESC, DEL) have no escape both readings share and are refused with a
+`ValidationError` before any request.
 
 **Live use.** Writes happen in a Worker (the binding); reads go to
 `https://api.cloudflare.com/client/v4/accounts/<accountId>/analytics_engine/sql` and work from
@@ -929,8 +962,9 @@ runEventStoreConformance({ describe, test, expect }, async () => myStore, { name
   memory store follows Postgres.
 - **Floats.** `sum` and averages can differ in the last bits between engines (summation order).
 - **Large or exotic numbers** in breakdowns (`1e21`) print as each engine's JSON text.
-- **MySQL / MariaDB** compare text by code point through a binary collation (PAD SPACE by
-  default, see above) and fold case with `LOWER()` for `ilike` and search, like Postgres.
+- **MySQL / MariaDB** compare text by code point through a binary collation (ids and names PAD
+  SPACE by default, see above; filter values and breakdowns byte-wise, trailing spaces
+  significant) and fold case with `LOWER()` for `ilike` and search, like Postgres.
 - **Concurrency.** `ensurePerson` is insert-if-absent on the identities key, so concurrent first
   sightings agree on one person. On stores with `identityLocks` the engine serializes a project's
   identity work across processes (ADR 0015); on ClickHouse trait updates are read-modify-write and

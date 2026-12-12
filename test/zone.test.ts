@@ -137,6 +137,15 @@ describe("bucketGrid", () => {
       expect(g.indexOf(t)).not.toBe(i);
       expect(g.indexOfKey(g.keyOf(t))).toBe(g.indexOf(t));
     }
+    // Its label is its own date (the contract: the first ten characters are the local date) at
+    // its start instant, not a copy of the next bucket's label.
+    expect(g.labels[i]).toBe("2011-12-30T00:00:00.000-10:00");
+    expect(Date.parse(g.labels[i]!)).toBe(g.starts[i]);
+    expect(g.labels[i + 1]).toBe("2011-12-31T00:00:00.000+14:00");
+    expect(new Set(g.labels).size).toBe(g.labels.length);
+    g.labels.forEach((l, j) =>
+      expect(l.slice(0, 10)).toBe(new Date(g.keys[j]!).toISOString().slice(0, 10)),
+    );
   });
 
   test("every zone: the SQL key of an instant is the bucket of the last boundary <= it", () => {

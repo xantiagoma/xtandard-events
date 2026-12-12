@@ -11,6 +11,7 @@ import { createMysqlEventStore, type MysqlCollation } from "../src/entry-store-m
 import type { DrizzleEventStore } from "../src/store/drizzle-types.ts";
 import { likeToBang } from "../src/store/sql/dialect-mysql.ts";
 import { runEventStoreConformance } from "../src/testing.ts";
+import { mergeHookWritingElsewhere } from "./merge-hook.ts";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 120_000 });
 
@@ -90,6 +91,27 @@ function liveSuite(label: string, url: string | undefined, collation: MysqlColla
           expect(got.filter((g) => g.created)).toHaveLength(1);
         } finally {
           await single.end();
+        }
+      });
+
+      test("single connection: a before(person.merge) hook writing elsewhere doesn't deadlock (I5)", async () => {
+        await make(); // creates the database
+        const single = await mysql.createConnection({ ...conn(url!), database: dbName });
+        try {
+          const s = createMysqlEventStore({
+            db: drizzle({ client: single }),
+            tablePrefix: "single_",
+            collation,
+          });
+          await s.migrate();
+          expect(await mergeHookWritingElsewhere(s, { tag: "my" })).toEqual({
+            finished: true,
+            hookCalls: 1,
+            merged: true,
+            audit: ["Merge Requested"],
+          });
+        } finally {
+          await single.end().catch(() => undefined);
         }
       });
     });

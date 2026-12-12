@@ -38,6 +38,58 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
 - **ci:** `bun run test:consumer` (a job after `build`) type-checks a consumer of the packed tarball
   in an isolated install: root-created engines into every adapter's `eventsPanel({ events })` and
   `/elysia2`, the React embed beside root types, and declaration emit per entry.
+- **store/analytics-engine:** string literals are safe whether the SQL API parses them the
+  ClickHouse or the standard SQL way: quotes are doubled (`''`, never `\'`), backslashes escaped,
+  and control characters refused with a `ValidationError` (`aeString`, exported).
+- **bridges/flags:** experiment readouts make no significance claim on tiny samples: when an
+  expected cell count is below 5 the comparison's `test` is `"insufficient"`, `pValue` `null` and
+  `significant` `false` (0/2 vs 2/2 was "significant" at p = 0.046). The interval of the lift is
+  Newcombe's score interval (from the two Wilson intervals) instead of Wald's, so it is never
+  zero-width at 0 % / 100 % and stays inside [-1, 1].
+- **bridges/links:** the sink queries trends in UTC, so a links project with a time zone no longer
+  returns all-zero timeseries next to correct totals.
+- **bridges/entitlements:** `entitlementsMeter` meters **server events only** by default: batches
+  sent with a (public) write key — every HTTP ingest route — no longer consume meters, so a browser
+  can't bill or exhaust another account's quota. `serverWriteKeys` trusts keys only your backend
+  holds; `source: "any"` restores the old behavior. `after("ingest")` events now carry `source`
+  (`"server"` / `"write-key"`) and `writeKey`; the log hook masks write keys.
+- **identity:** `before("person.merge")` hooks run outside the store's project lock (ADR 0015
+  amendment): a hook writing to another project no longer hangs forever on SQLite, PGlite or a
+  single MySQL connection, and a MySQL deadlock retry no longer runs the hook twice. A locked scope
+  commits its identity steps so far, asks the hook, and re-runs with the decision cached.
+- **store/clickhouse:** `consistency: "sequential"` sends `select_sequential_consistency=1` with
+  every request, so dedupe and identity reads see the last insert on ClickHouse Cloud and behind
+  load balancers (default `"eventual"`: nothing extra, right for one server). STORE.md no longer
+  claims Cloud works as is and gives the `insert_quorum` settings for self-managed replicas.
+- **store/duckdb:** Parquet `credentials.type` / `urlStyle` are validated before any SQL is
+  built, and a DuckDB error from the temporary secret statement has every credential value
+  redacted (it used to echo the S3 secret).
+- **store/mysql:** property filters (`eq`, `ne`, `lt`…, `inArray`) and breakdowns compare text
+  byte-wise, so `"pro"` and `"pro "` no longer match each other or share a breakdown line under the
+  default PAD SPACE collation (new conformance case: trailing spaces are significant). The SQL
+  dialect gains an optional `compareText`.
+- **store/analytics-engine:** plain trend series in a non-UTC zone group by local day in SQL (the
+  offset per row with `if()`) instead of by 15-minute slot, so uniques read days × units rows as in
+  UTC instead of hitting `maxRows` about 4× sooner.
+- **reports:** text filter values (in reports, event lists, cohorts and bridge filters) are capped
+  at 256 characters and may not contain NUL (`ValidationError`), on every store; MongoDB collapses
+  runs of `%` in LIKE patterns, bounding regex backtracking.
+- **store/timescale:** `store.pruneMessageIds({ project? })` deletes the idempotency keys whose
+  events a retention policy dropped (they grew forever); STORE.md documents it with the policy.
+- **bridges/entitlements:** meter idempotency keys are length-prefixed
+  (`events:<len>:<project>:<len>:<messageId>:<meter>`): `(m.api, "calls")` and `(m, "api.calls")`
+  no longer share a key (the second consume was dropped as a duplicate). Keys change on upgrade: a
+  replay within entitlements' `idempotencyTtl` of an event metered before it is metered again.
+- **bridges/webhooks:** an idempotency key that isn't already key-safe (spaces, non-ASCII, over
+  256 characters) gets a hash of the raw key after its sanitized prefix, so `"a b"` and `"a_b"` (or
+  two non-ASCII ids of one length) are no longer delivered once between them. Safe keys are
+  unchanged.
+- **reports:** a skipped calendar day (Pacific/Apia and Pacific/Fakaofo, 2011-12-30) keeps its own
+  date in its (empty) bucket's label (`2011-12-30T00:00:00.000-10:00`) instead of repeating the
+  next day's.
+- **bridges/flags:** `experimentReport` no longer compares `"$other"` (the variants past
+  `maxVariants`) with the control, never picks it as the control, and leaves it out of
+  `sampleSize.sufficient`.
 
 ### 📖 Documentation
 

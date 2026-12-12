@@ -48,21 +48,21 @@ export const events = createEvents({
 
 ## Events
 
-| `type`                 | Phases         | Fields                                                                                                               |
-| ---------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `ingest`               | before / after | `project`, `events`; before: `meta` (without `request`); after: stored `events`, `duplicates`, `dropped`, `rejected` |
-| `person.merge`         | before / after | `project`, `from`, `into`, `reason` (`"identify"` / `"alias"`), `distinctIds`                                        |
-| `person.merge_refused` | after          | `project`, `from`, `into`, `reason` (`"identified"` / `"denied"`), `distinctIds`                                     |
-| `person.delete`        | before / after | `project`, `personId`, `actor`; after: `result` (`{ events, identities }`)                                           |
-| `person.export`        | before / after | `project`, `personId`, `actor`; after: `person`, `events` (count)                                                    |
-| `project.create`       | before / after | `project`, `actor`                                                                                                   |
-| `project.update`       | before / after | `project` (next), `previous`, `actor`                                                                                |
-| `project.delete`       | before / after | `project`, `actor`                                                                                                   |
-| `key.create`           | before / after | `key` (the full `WriteKey`), `actor`                                                                                 |
-| `key.revoke`           | before / after | `key`, `actor`                                                                                                       |
-| `cohort.create`        | before / after | `project`, `cohort` (the saved `Cohort`), `actor` (ADR 0016)                                                         |
-| `cohort.update`        | before / after | `project`, `cohort` (next), `previous`, `actor`                                                                      |
-| `cohort.delete`        | before / after | `project`, `cohort`, `actor`                                                                                         |
+| `type`                 | Phases         | Fields                                                                                                                                                                  |
+| ---------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ingest`               | before / after | `project`, `events`; before: `meta` (without `request`); after: stored `events`, `duplicates`, `dropped`, `rejected`, `source` (`"server"` / `"write-key"`), `writeKey` |
+| `person.merge`         | before / after | `project`, `from`, `into`, `reason` (`"identify"` / `"alias"`), `distinctIds`                                                                                           |
+| `person.merge_refused` | after          | `project`, `from`, `into`, `reason` (`"identified"` / `"denied"`), `distinctIds`                                                                                        |
+| `person.delete`        | before / after | `project`, `personId`, `actor`; after: `result` (`{ events, identities }`)                                                                                              |
+| `person.export`        | before / after | `project`, `personId`, `actor`; after: `person`, `events` (count)                                                                                                       |
+| `project.create`       | before / after | `project`, `actor`                                                                                                                                                      |
+| `project.update`       | before / after | `project` (next), `previous`, `actor`                                                                                                                                   |
+| `project.delete`       | before / after | `project`, `actor`                                                                                                                                                      |
+| `key.create`           | before / after | `key` (the full `WriteKey`), `actor`                                                                                                                                    |
+| `key.revoke`           | before / after | `key`, `actor`                                                                                                                                                          |
+| `cohort.create`        | before / after | `project`, `cohort` (the saved `Cohort`), `actor` (ADR 0016)                                                                                                            |
+| `cohort.update`        | before / after | `project`, `cohort` (next), `previous`, `actor`                                                                                                                         |
+| `cohort.delete`        | before / after | `project`, `cohort`, `actor`                                                                                                                                            |
 
 Notes:
 
@@ -73,6 +73,11 @@ Notes:
   reaches a hook.
 - Revoking an already-revoked key fires nothing. Re-ingesting stored messages fires
   `before("ingest")` (duplicates are found at insert) but no `after("ingest")`.
+- `before("person.merge")` never runs inside the store's project lock or transaction (ADR 0015
+  amendment): it may write to other projects, on SQLite, PGlite and single-connection MySQL too,
+  and it runs once per merge even when the transaction is retried. Before it is asked, the batch's
+  identity steps so far are committed (its events are not), so the persons it names exist. It must
+  not write to the **same** project: that waits for the project's in-process lock it runs under.
 - Admin operations take `{ actor }` (`projects.create(input, { actor })`, `persons.delete(project,
 id, { actor })`, …); it is `null` when absent.
 

@@ -153,6 +153,20 @@ export const isRemoteParquetPath = (path: string): boolean =>
 
 let secretCounter = 0;
 
+const SECRET_TYPES: readonly string[] = ["s3", "r2", "gcs"];
+
+/** `error` with every credential value (raw or SQL-escaped) replaced by `***`. */
+function redactCredentials(error: unknown, credentials: ParquetCredentials): Error {
+  const values = [credentials.keyId, credentials.secret, credentials.sessionToken].filter(
+    (v): v is string => typeof v === "string" && v.length > 0,
+  );
+  let message = error instanceof Error ? error.message : String(error);
+  for (const v of values) {
+    message = message.split(v).join("***").split(v.replaceAll("'", "''")).join("***");
+  }
+  return new Error(`DuckDB refused the Parquet credentials: ${message}`);
+}
+
 /**
  * The `CREATE OR REPLACE TEMPORARY SECRET` statement for {@link ParquetCredentials} (scoped to
  * the bucket of `path` when it has one).
@@ -163,6 +177,13 @@ export function parquetSecretSql(
   path?: string,
 ): string {
   const c = credentials;
+  // `TYPE` is a keyword, not a string: never let a value become SQL (or an error echoing the rest).
+  if (!SECRET_TYPES.includes(c.type)) {
+    throw new TypeError(`credentials.type must be one of ${SECRET_TYPES.join(", ")}`);
+  }
+  if (c.urlStyle !== undefined && c.urlStyle !== "path" && c.urlStyle !== "vhost") {
+    throw new TypeError(`credentials.urlStyle must be "path" or "vhost"`);
+  }
   const parts = [`TYPE ${c.type}`, `KEY_ID ${literal(c.keyId)}`, `SECRET ${literal(c.secret)}`];
   if (c.sessionToken) parts.push(`SESSION_TOKEN ${literal(c.sessionToken)}`);
   if (c.region) parts.push(`REGION ${literal(c.region)}`);
@@ -275,7 +296,13 @@ export function createDuckdbEventStore(options: DuckdbEventStoreOptions = {}): D
   ): Promise<R> {
     if (!credentials) return fn();
     const name = `xtandard_events_secret_${secretCounter++}`;
-    await ex.all(sql.raw(parquetSecretSql(name, credentials, path)));
+    const statement = parquetSecretSql(name, credentials, path);
+    try {
+      await ex.all(sql.raw(statement));
+    } catch (error) {
+      // DuckDB errors quote the statement: it holds the secret.
+      throw redactCredentials(error, credentials);
+    }
     try {
       return await fn();
     } finally {

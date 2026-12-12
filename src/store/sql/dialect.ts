@@ -52,6 +52,11 @@ export interface Dialect {
   ilike(expr: SQL, pattern: string): SQL;
   /** Order / compare text by code point (`COLLATE "C"` on Postgres; SQLite's default). */
   binary(expr: SQL): SQL;
+  /**
+   * Wrap a text field for `=`, `<>`, `<`, `>`, `IN` in filters, when the engine's text comparison
+   * isn't exact (MySQL PAD SPACE collations ignore trailing spaces). Default: the field as is.
+   */
+  compareText?(expr: SQL): SQL;
   /** Smaller / larger of two values. */
   least(a: SQL, b: SQL): SQL;
   greatest(a: SQL, b: SQL): SQL;
@@ -297,7 +302,10 @@ function param(d: Dialect, v: unknown): unknown {
 function condExpr(d: Dialect, filter: CompiledFilter, c: CompiledCond, alias: string): SQL {
   const field = filter.fields[c.field];
   if (!field) throw new Error(`unknown compiled field ${c.field}`);
-  const x = fieldExpr(d, field.ref, field.kind, alias);
+  const raw = fieldExpr(d, field.ref, field.kind, alias);
+  const text = field.kind !== "number" && field.kind !== "boolean";
+  // Comparisons use the exact form; LIKE patterns read the text itself.
+  const x = text && d.compareText ? d.compareText(raw) : raw;
   switch (c.op) {
     case "eq":
       return sql`(${x} = ${param(d, c.value)})`;
@@ -331,9 +339,9 @@ function condExpr(d: Dialect, filter: CompiledFilter, c: CompiledCond, alias: st
     case "ilike":
     case "notIlike": {
       const { op, pattern } = sqlTextOp(c.op, c.value);
-      if (op === "like") return d.like(x, pattern);
-      if (op === "ilike") return d.ilike(x, pattern);
-      return sql`(NOT ${d.ilike(x, pattern)})`;
+      if (op === "like") return d.like(raw, pattern);
+      if (op === "ilike") return d.ilike(raw, pattern);
+      return sql`(NOT ${d.ilike(raw, pattern)})`;
     }
     default:
       throw new Error(`unsupported filter operator ${c.op}`);

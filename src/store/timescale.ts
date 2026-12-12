@@ -15,6 +15,7 @@
 
 import { createDrizzleStorage, type DrizzleKvStorage } from "@xtandard/kit/storage/drizzle";
 import { pgKvTable, textC } from "@xtandard/kit/drizzle/pg";
+import { sql } from "drizzle-orm";
 import { bigint, boolean, index, jsonb, pgTable, primaryKey, text } from "drizzle-orm/pg-core";
 import type { EventStoreCapabilities } from "./contract.ts";
 import type { DrizzleEventStore, TableNames } from "./drizzle-types.ts";
@@ -213,6 +214,14 @@ export interface TimescaleEventStoreOptions {
 /** A Timescale {@link DrizzleEventStore}: its `tables` include `messageIds`. */
 export interface TimescaleEventStore extends DrizzleEventStore {
   readonly tables: TimescaleTableNames;
+  /**
+   * Delete the idempotency keys (`<prefix>message_ids`) whose events are gone — what a retention
+   * policy leaves behind when it drops chunks (`deletePerson` / `deleteProject` remove their keys
+   * themselves). Returns how many were deleted. Run it after the policy, e.g. weekly: it
+   * anti-joins the keys with the events (`project` limits it to one project). A message retried
+   * after its key is pruned is stored again (its event had been dropped anyway).
+   */
+  pruneMessageIds(options?: { project?: string }): Promise<number>;
 }
 
 /**
@@ -234,8 +243,9 @@ export function createTimescaleEventStore(
   options: TimescaleEventStoreOptions,
 ): TimescaleEventStore {
   const tables = timescaleTableNames(options.tablePrefix);
+  const exec = pgExecutor(options.db as PgLikeDatabase);
   const store = createSqlEventStore({
-    exec: pgExecutor(options.db as PgLikeDatabase),
+    exec,
     dialect: pgDialect,
     tables,
     ddl: timescaleDdl(tables, {
@@ -251,6 +261,13 @@ export function createTimescaleEventStore(
   let kv: DrizzleKvStorage | undefined;
   return Object.assign(store, {
     tables,
+    async pruneMessageIds(opts: { project?: string } = {}) {
+      const scope = opts.project === undefined ? sql`` : sql` AND m.project = ${opts.project}`;
+      const [row] = await exec.all<{ n: number | string }>(
+        sql`WITH d AS (DELETE FROM ${sql.raw(tables.messageIds)} m WHERE NOT EXISTS (SELECT 1 FROM ${sql.raw(tables.events)} e WHERE e.project = m.project AND e.message_id = m.message_id)${scope} RETURNING 1) SELECT COUNT(*) AS n FROM d`,
+      );
+      return Number(row?.n ?? 0);
+    },
     kv: () =>
       (kv ??= createDrizzleStorage({
         db: options.db,

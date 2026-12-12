@@ -186,6 +186,13 @@ export function compileWhere(where: Where | undefined, path: string): CompiledFi
   return compiled ? { where: compiled, fields } : null;
 }
 
+/**
+ * Longest text filter value (each `inArray` value too), in UTF-16 code units. Text values become
+ * LIKE patterns and (on MongoDB) regular expressions: the cap bounds their cost for any
+ * `events:read` caller.
+ */
+export const MAX_FILTER_TEXT = 256;
+
 const SCALAR = ["eq", "ne", "lt", "gt", "lte", "gte"];
 const TEXT_MATCH = ["contains", "startsWith", "endsWith", "like", "ilike", "notIlike"];
 
@@ -204,6 +211,24 @@ function checkArgs(filter: Record<string, unknown>, kind: FieldKind, op: string,
     valid = Array.isArray(filter.values) && filter.values.length <= 100 && filter.values.every(ok);
   }
   if (!valid) throw new ValidationError([{ path, message: `bad arguments for ${kind} ${op}` }]);
+  if (kind === "number" || kind === "boolean") return;
+  const texts = [
+    filter.value,
+    filter.from,
+    filter.to,
+    ...(Array.isArray(filter.values) ? filter.values : []),
+  ];
+  for (const v of texts) {
+    if (typeof v !== "string") continue;
+    if (v.length > MAX_FILTER_TEXT) {
+      throw new ValidationError([
+        { path, message: `text values are at most ${MAX_FILTER_TEXT} characters` },
+      ]);
+    }
+    if (v.includes("\0")) {
+      throw new ValidationError([{ path, message: "text values can't contain NUL (U+0000)" }]);
+    }
+  }
 }
 
 /** An in-memory predicate for a compiled filter (Postgres semantics, like the reference). */
