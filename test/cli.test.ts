@@ -34,6 +34,36 @@ describe("CLI basics", () => {
     expect(unknown.stderr).toContain("Unknown command: frobnicate");
   });
 
+  test("maintenance: usage errors; a store without repairs says so", async () => {
+    expect((await cli(["--help"])).stdout).toContain("maintenance rebuild-rollups");
+    const bad = await cli(["maintenance", "vacuum", "--store", "memory"]);
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain('Unknown subcommand "maintenance vacuum"');
+    const noProject = await cli(["maintenance", "reconcile", "--store", "memory"]);
+    expect(noProject.code).toBe(1);
+    const grace = await cli([
+      "maintenance",
+      "reconcile",
+      "--project",
+      "app",
+      "--grace-ms",
+      "soon",
+      "--store",
+      "memory",
+    ]);
+    expect(grace.stderr).toContain("--grace-ms");
+    const unsupported = await cli([
+      "maintenance",
+      "rebuild-rollups",
+      "-p",
+      "app",
+      "--store",
+      "memory",
+    ]);
+    expect(unsupported.code).toBe(1);
+    expect(unsupported.stderr).toContain("nothing to rebuild");
+  });
+
   test("parseArgs and store resolution", () => {
     expect(parseArgs(["import", "f.json", "--format=segment", "-p", "app", "--dry-run"])).toEqual({
       _: ["import", "f.json"],

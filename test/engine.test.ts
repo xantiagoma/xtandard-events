@@ -730,6 +730,43 @@ describe("queries", () => {
     });
   });
 
+  test("maintenance: UnsupportedError without the store method; else runs under the lock", async () => {
+    const events = createEvents({ store: createMemoryEventStore() });
+    await expect(events.maintenance.rebuildRollups("default")).rejects.toMatchObject({
+      name: "UnsupportedError",
+    });
+    await expect(events.maintenance.reconcilePersons("default")).rejects.toMatchObject({
+      name: "UnsupportedError",
+    });
+
+    const base = createMemoryEventStore();
+    const calls: string[] = [];
+    const store: EventStore = {
+      ...base,
+      capabilities: { ...base.capabilities, identityLocks: true },
+      async withProjectLock(project, fn) {
+        calls.push(`lock ${project}`);
+        return fn(store);
+      },
+      async rebuildRollups(project) {
+        calls.push(`rebuild ${project}`);
+        return { rows: 1, fixed: 0 };
+      },
+      async reconcilePersons(project, options) {
+        calls.push(`reconcile ${project} ${options?.graceMs}`);
+        return { emptyPersons: 0, danglingIdentities: 0, unresolvedEvents: 0 };
+      },
+    };
+    const locked = createEvents({ store });
+    expect(await locked.maintenance.rebuildRollups("app")).toEqual({ rows: 1, fixed: 0 });
+    expect((await locked.maintenance.reconcilePersons("app", { graceMs: 5 })).emptyPersons).toBe(0);
+    expect(calls).toEqual(["lock app", "rebuild app", "lock app", "reconcile app 5"]);
+    const ro = createEvents({ store, readonly: true });
+    await expect(ro.maintenance.rebuildRollups("app")).rejects.toMatchObject({
+      name: "ReadonlyError",
+    });
+  });
+
   test("missing capabilities → UnsupportedError", async () => {
     const store = createMemoryEventStore({
       capabilities: { funnels: false, retention: false, trends: false, timelines: false },
