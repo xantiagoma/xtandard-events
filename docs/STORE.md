@@ -61,8 +61,10 @@ interface EventStore {
 `timeZones`, `sampled`, then `identityLocks`, `transactions` (ADR 0015), then `unorderedFunnels`,
 `cohorts`, `paths` (ADR 0016)); the engine, the API and the UI
 adapt to it. Every bundled store reports the 0.1 defaults (`DEFAULT_CAPABILITIES`): 6 funnel steps, 366-day
-ranges, plus `timeZones: true` and the three ADR 0016 flags (the defaults stay `false`, so a
-third-party store that spreads `DEFAULT_CAPABILITIES` must opt in). Pass `capabilities: { … }` to any factory to lower a limit or
+ranges, plus `timeZones: true` and the three ADR 0016 flags — except Tinybird (no `cohorts`) and
+Analytics Engine (none) — (the defaults stay `false`, so a third-party store that spreads
+`DEFAULT_CAPABILITIES` must opt in). The companion wrapper (`createCompanionEventStore`) passes
+`paths` through when the backend implements it and always reports `cohorts: false`. Pass `capabilities: { … }` to any factory to lower a limit or
 turn rollups off.
 
 ### Several writers (ADR 0015)
@@ -703,8 +705,10 @@ await store.migrate(); // checks the data source exists (Classic workspaces: cre
   workspaces `migrate()` creates it through the Data Sources API.
 - **No driver.** `fetch` only (pass `fetch` to inject one). `store.client` is the HTTP client:
   `sql(statement)` (the Query API), `append`, `deleteWhere`.
-- **Capabilities.** trends, funnels, retention, timelines, `exactUniques`, time zones; no rollups
-  (Tinybird scans are the fast path), no Parquet. Full conformance on `tinybirdco/tinybird-local`.
+- **Capabilities.** trends, funnels (ordered and unordered), retention, paths, timelines,
+  `exactUniques`, time zones; no rollups (Tinybird scans are the fast path), no Parquet, no
+  cohort filters (membership reads person traits and events together, and they live in two
+  stores). Full conformance on `tinybirdco/tinybird-local`.
 - **Writes.** The Events API, NDJSON in 8 MB chunks, with `wait=true` (default): the call returns
   once rows are readable, which dedupe and read-your-writes need. Quarantined rows are an error
   (look at `<datasource>_quarantine`).
@@ -714,7 +718,8 @@ await store.migrate(); // checks the data source exists (Classic workspaces: cre
   one ingest worker, or keep that risk (reports count the duplicate).
 - **Deletes.** GDPR erase and `deleteProject` run the Data Source delete API (a job, polled until
   done) with `project = … AND has([…ids], distinct_id)`.
-- **Reads.** Reports are the ClickHouse store's SQL (`chTrends` / `chFunnel` / `chRetention`), with
+- **Reads.** Reports are the ClickHouse store's SQL (`chTrends` / `chFunnel` / `chRetention` /
+  `chPaths`), with
   values inlined as escaped literals (the Query API has no bound parameters) and the identity map
   as `arrayJoin(CAST([…], 'Array(Tuple(String, Nullable(String)))'))`. Query size grows about 40
   bytes per alias (≈ 400 KB at the 10 000-id default, under `tinybird-local`'s 768 KB
@@ -764,6 +769,7 @@ is honest about it (`capabilities`):
 | `trends`                | ✓       | totals and sums weight each row by `_sample_interval`                                 |
 | `timelines`, `events()` | ✓       | rows newest first; at volume, sampled-out rows are missing                            |
 | `funnels`, `retention`  | —       | sampling drops a person's steps and returns: the numbers would be wrong, not rough    |
+| ADR 0016 flags          | —       | unordered funnels, paths and cohorts need whole sequences / persons: off              |
 | `exactUniques`          | `false` | uniques count the units of the rows that survived sampling                            |
 | `sampled`               | `true`  | the UI marks numbers as estimates                                                     |
 | `dedupe`                | `false` | append-only: duplicates within one batch are dropped, a retried batch is not          |

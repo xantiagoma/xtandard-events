@@ -1320,6 +1320,7 @@ export function runEventStoreConformance(
     describe("unordered funnels (capabilities.unorderedFunnels, ADR 0016)", () => {
       for (const c of reportFixtures2.unorderedFunnels) {
         test(`funnel: ${c.name}`, async (s) => {
+          if (!s.capabilities.funnels) return; // no funnels at all (UnsupportedError)
           const p = freshProject("uf");
           if (!s.capabilities.unorderedFunnels) {
             expect(await errorName(() => s.funnel({ ...c.query, project: p }))).toBe(
@@ -1338,6 +1339,7 @@ export function runEventStoreConformance(
       }
 
       test("order is validated", async (s) => {
+        if (!s.capabilities.funnels) return;
         const q = {
           project: freshProject("ufv"),
           from: "2026-03-02",
@@ -1511,6 +1513,7 @@ export function runEventStoreConformance(
       }
       for (const c of reportFixtures2.cohortFunnels) {
         test(`funnel: ${c.name}`, async (s) => {
+          if (!s.capabilities.funnels) return;
           await reportCase(
             s,
             async (p) => roundFunnel((await s.funnel({ ...c.query, project: p })).overall),
@@ -1520,6 +1523,7 @@ export function runEventStoreConformance(
       }
       for (const c of reportFixtures2.cohortRetention) {
         test(`retention: ${c.name}`, async (s) => {
+          if (!s.capabilities.retention) return;
           await reportCase(s, (p) => s.retention({ ...c.query, project: p }), c.expected);
         });
       }

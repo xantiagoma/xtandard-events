@@ -157,6 +157,14 @@ the flag off, `order: "unordered"` or a `cohort` is a `ReportLimitError`, and `p
 `cohorts.members` are `UnsupportedError`s (501). `paths`, `cohortMembers` and `cohortCount` are
 optional methods of the port.
 
+The companion-identity stores (ADR 0013 amendment) came later. Tinybird reports
+`unorderedFunnels` and `paths` with the ClickHouse statements, over the identity map inlined from
+the companion. It reports `cohorts: false`, because a cohort reads person traits and events
+together and they live in two stores. Analytics Engine, which is sampled and has no funnels,
+keeps all three `false`. The companion wrapper forwards an optional backend `paths` and always
+reports `cohorts: false`. Conformance cases for unordered funnels and cohort-filtered funnels or
+retention skip on a store that has no funnels or retention at all.
+
 ### Surface
 
 The panel gets a **Paths** view (a hand-written SVG Sankey, no chart dependency), a **Cohorts**

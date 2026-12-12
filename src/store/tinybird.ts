@@ -24,6 +24,7 @@ import {
   chEvents,
   chExport,
   chFunnel,
+  chPaths,
   chPropertyKeys,
   chRetention,
   chScanEventNames,
@@ -363,6 +364,9 @@ export function createTinybirdEventStore(options: TinybirdEventStoreOptions): Ti
       rollups: false,
       timeZones: true,
       identity: "companion",
+      // ADR 0016: the ClickHouse statements (cohorts need persons beside the events: no)
+      unorderedFunnels: true,
+      paths: true,
       ...options.capabilities,
     },
 
@@ -449,6 +453,18 @@ export function createTinybirdEventStore(options: TinybirdEventStoreOptions): Ti
       });
       const persons = q.startEvent === null ? await units.persons() : null;
       return chRetention(source(units, persons), q);
+    },
+
+    async paths(q, identity) {
+      if (q.unit === "group") return chPaths(plain, q);
+      // every id with activity the anchors or their windows can reach
+      const units = await distinctIds(
+        q.project,
+        identity,
+        (p) =>
+          `${NOT_BOT} AND ${matchExpr("$any", p)} AND e.timestamp >= ${p.int(q.from - q.windowMs)} AND e.timestamp <= ${p.int(q.to + q.windowMs)}`,
+      );
+      return chPaths(source(units), q);
     },
 
     eventNames: (project) => chScanEventNames(plain, project, null),
