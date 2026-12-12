@@ -8,8 +8,8 @@
  * window functions, so the store is partial (see `capabilities`):
  *
  * - **trends** (`exactUniques: false`, `sampled: true`): plain series (no `where`, no
- *   breakdown, `total` / `uniques`) aggregate in SQL — `SUM(_sample_interval)` per 15-minute (or
- *   UTC day) slot, folded into the report's buckets in TS; uniques group by distinct id and map
+ *   breakdown, `total` / `uniques`) aggregate in SQL — `SUM(_sample_interval)` per local day (the
+ *   zone's offset picked per row with `if()`), folded into the report's buckets in TS; uniques group by distinct id and map
  *   ids to persons through the companion. Anything that reads `properties` / `traits` /
  *   `context` (a `where`, a breakdown, `sum`) fetches the matching rows (at most `maxRows`, else
  *   `ReportLimitError`) and runs the reference implementation over them, each row counted
@@ -46,6 +46,7 @@
  * @module
  */
 
+import { ValidationError } from "@xtandard/kit/util";
 import { ReportLimitError } from "../errors.ts";
 import type { EventType, JsonObject, StoredEvent } from "../schema.ts";
 import { encodeCursor, type Keyset } from "../reports/cursor.ts";
@@ -53,9 +54,10 @@ import { filterPredicate } from "../reports/fields.ts";
 import type { NormalizedEventList, NormalizedExport } from "../reports/list.ts";
 import { referenceTrends } from "../reports/reference.ts";
 import { DAY_MS } from "../reports/time.ts";
+import type { BucketGrid } from "../reports/zone.ts";
 import { ANY_EVENT, type NormalizedSeries, type NormalizedTrends } from "../reports/validate.ts";
 import { ACTIVITY_TYPES } from "../schema.ts";
-import { identifier, num, quoteString, type ChRow } from "./clickhouse/sql.ts";
+import { identifier, num, type ChRow } from "./clickhouse/sql.ts";
 import {
   createCompanionEventStore,
   type CompanionBackend,
@@ -241,12 +243,59 @@ export interface AnalyticsEngineEventStore extends EventStore {
   sql(statement: string): Promise<ChRow[]>;
 }
 
-/** The slot reports aggregate in when the buckets aren't UTC days: zone offsets are multiples of 15 minutes. */
-const SLOT_MS = 15 * 60_000;
+/**
+ * The local day number of a row (`floor((double1 + offset) / day)`), the offset picked from the
+ * grid's spans with nested `if()` (ADR 0014; every constant a server-computed integer). Grouping by
+ * it keeps uniques at days × units rows in any zone.
+ */
+function localDaySql(grid: BucketGrid): string {
+  const int = (n: number) => {
+    if (!Number.isSafeInteger(n)) throw new Error(`expected a safe integer, got ${n}`);
+    return n;
+  };
+  const spans = grid.spans;
+  if (spans.length === 1 && spans[0]!.offsetMs === 0) return `floor(double1 / ${DAY_MS})`;
+  const offset = spans
+    .slice(0, -1)
+    .reduceRight(
+      (rest, s) => `if(double1 < ${int(s.until)}, ${int(s.offsetMs)}, ${rest})`,
+      String(int(spans.at(-1)!.offsetMs)),
+    );
+  return `floor((double1 + ${offset}) / ${DAY_MS})`;
+}
+
+/** The grid's bucket key of local day number `k` (the day, or the Monday of its ISO week). */
+const dayKey = (grid: BucketGrid, k: number): number =>
+  grid.interval === "day" ? k * DAY_MS : (k - ((((k + 3) % 7) + 7) % 7)) * DAY_MS;
 /** How many sampled events (`Σ _sample_interval`) a row-reading report may stand for, per `maxRows`. */
 const WEIGHT_FACTOR = 10;
 const ACTIVITY_SQL = `(${ACTIVITY_TYPES.map((t) => `'${t}'`).join(", ")})`;
-const list = (xs: readonly string[]) => `(${xs.map(quoteString).join(", ")})`;
+// oxlint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f]/;
+
+/**
+ * An Analytics Engine string literal. The SQL API has no bound parameters, and its parser is
+ * Cloudflare's own: ClickHouse-like, but documented to escape a quote the standard SQL way. So
+ * the literal is written to be safe under **both** readings: quotes are doubled (`'` → `''`,
+ * never `\'`) and backslashes are escaped (`\` → `\\`). Under ClickHouse rules that decodes to
+ * the value; under standard rules a backslash is a plain character, so the stored value would be
+ * read with doubled backslashes (no match), but no quote can ever end the literal early. Control
+ * characters (NUL, newlines, tabs, ESC, DEL) have no portable escape in either reading and are
+ * refused with a `ValidationError`.
+ */
+export function aeString(value: string): string {
+  if (CONTROL.test(value)) {
+    throw new ValidationError([
+      {
+        path: "value",
+        message: "Analytics Engine values can't contain control characters (U+0000–U+001F, U+007F)",
+      },
+    ]);
+  }
+  return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
+}
+
+const list = (xs: readonly string[]) => `(${xs.map(aeString).join(", ")})`;
 
 /**
  * Create a Workers Analytics Engine {@link EventStore}. Writes need `dataset`; reads need
@@ -299,9 +348,9 @@ export function createAnalyticsEngineEventStore(
       `Analytics Engine: the ${what} reads more than ${maxRows} rows (maxRows): narrow the range or the filters`,
     );
 
-  const base = (project: string) => `index1 = ${quoteString(project)}`;
+  const base = (project: string) => `index1 = ${aeString(project)}`;
   const matchSql = (name: string) =>
-    name === ANY_EVENT ? `blob3 IN ${ACTIVITY_SQL}` : `blob4 = ${quoteString(name)}`;
+    name === ANY_EVENT ? `blob3 IN ${ACTIVITY_SQL}` : `blob4 = ${aeString(name)}`;
 
   /**
    * Rows matching `conds`, ordered by `(time column, id)` from `start` (exclusive), kept when
@@ -323,7 +372,7 @@ export function createAnalyticsEngineEventStore(
     for (;;) {
       const seek = after
         ? [
-            `(${by} ${cmp} ${after[0]} OR (${by} = ${after[0]} AND blob1 ${cmp} ${quoteString(after[1])}))`,
+            `(${by} ${cmp} ${after[0]} OR (${by} = ${after[0]} AND blob1 ${cmp} ${aeString(after[1])}))`,
           ]
         : [];
       const rows = await sql(
@@ -352,8 +401,8 @@ export function createAnalyticsEngineEventStore(
     if (q.to !== null) conds.push(`double1 < ${q.to}`);
     if ("includeBots" in q) {
       if (!q.includeBots) conds.push("double4 = 0");
-      if (q.groupId !== null) conds.push(`blob8 = ${quoteString(q.groupId)}`);
-      if (q.distinctId !== null) conds.push(`blob5 = ${quoteString(q.distinctId)}`);
+      if (q.groupId !== null) conds.push(`blob8 = ${aeString(q.groupId)}`);
+      if (q.distinctId !== null) conds.push(`blob5 = ${aeString(q.distinctId)}`);
       if (q.events !== null) conds.push(q.events.length ? `blob4 IN ${list(q.events)}` : "1 = 0");
       if (q.types !== null) conds.push(q.types.length ? `blob3 IN ${list(q.types)}` : "1 = 0");
     }
@@ -390,7 +439,7 @@ export function createAnalyticsEngineEventStore(
     return out;
   }
 
-  /** A plain series in SQL: per slot, `SUM(_sample_interval)` or the distinct units. */
+  /** A plain series in SQL: per local day, `SUM(_sample_interval)` or the distinct units. */
   async function plainLine(
     q: NormalizedTrends,
     index: number,
@@ -398,16 +447,17 @@ export function createAnalyticsEngineEventStore(
     identity: CompanionIdentity,
   ): Promise<TrendsLine> {
     const { grid } = q;
-    const slot = grid.utc ? DAY_MS : SLOT_MS;
+    const day = localDaySql(grid);
+    const indexOf = (k: unknown) => grid.indexOfKey(dayKey(grid, num(k)));
     const where = `${base(q.project)} AND double4 = 0 AND double1 >= ${q.from} AND double1 < ${q.to} AND ${matchSql(s.event)}`;
     const values = Array.from({ length: grid.count }, () => 0);
     let total = 0;
     if (s.math === "total") {
       const rows = await sql(
-        `SELECT floor(double1 / ${slot}) AS k, SUM(_sample_interval) AS n FROM ${table} WHERE ${where} GROUP BY k`,
+        `SELECT ${day} AS k, SUM(_sample_interval) AS n FROM ${table} WHERE ${where} GROUP BY k`,
       );
       for (const r of rows) {
-        const i = grid.indexOf(num(r.k) * slot);
+        const i = indexOf(r.k);
         const n = num(r.n);
         if (i >= 0) values[i]! += n;
         total += n;
@@ -415,7 +465,7 @@ export function createAnalyticsEngineEventStore(
     } else {
       const col = s.unit === "group" ? "blob8" : "blob5";
       const rows = await sql(
-        `SELECT floor(double1 / ${slot}) AS k, ${col} AS u FROM ${table} WHERE ${where}${s.unit === "group" ? " AND blob8 != ''" : ""} GROUP BY k, u LIMIT ${maxRows + 1}`,
+        `SELECT ${day} AS k, ${col} AS u FROM ${table} WHERE ${where}${s.unit === "group" ? " AND blob8 != ''" : ""} GROUP BY k, u LIMIT ${maxRows + 1}`,
       );
       if (rows.length > maxRows) throw tooMany("report");
       const units =
@@ -426,7 +476,7 @@ export function createAnalyticsEngineEventStore(
       const all = new Set<string>();
       for (const r of rows) {
         const u = units ? units.unitOf(String(r.u)) : String(r.u);
-        const i = grid.indexOf(num(r.k) * slot);
+        const i = indexOf(r.k);
         if (i >= 0) sets[i]!.add(u);
         all.add(u);
       }
@@ -576,8 +626,8 @@ export function createAnalyticsEngineEventStore(
 
     async propertyKeys(project, event, groupId) {
       const conds = [base(project), "double4 = 0"];
-      if (event !== undefined) conds.push(`blob4 = ${quoteString(event)}`);
-      if (groupId !== undefined) conds.push(`blob8 = ${quoteString(groupId)}`);
+      if (event !== undefined) conds.push(`blob4 = ${aeString(event)}`);
+      if (groupId !== undefined) conds.push(`blob8 = ${aeString(groupId)}`);
       const rows = await sql(
         `SELECT blob13 AS properties FROM ${table} WHERE ${conds.join(" AND ")} ORDER BY double1 DESC, blob1 DESC LIMIT ${PROPERTY_KEY_SAMPLE}`,
       );

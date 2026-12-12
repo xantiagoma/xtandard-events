@@ -31,7 +31,7 @@ export type { ClosableSqlClient, SqlClient } from "@xtandard/kit/storage/postgre
 export type PostgresStorageOptions = kit.PostgresStorageOptions;
 
 /** A compare-and-swap capable storage backed by Postgres, plus `close()`. */
-export type PostgresEventsStorage = kit.PostgresKvStorage;
+export interface PostgresEventsStorage extends kit.PostgresKvStorage {}
 
 /** The persisted default table name. */
 const DEFAULT_TABLE = "xtandard_events_kv";

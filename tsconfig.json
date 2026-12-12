@@ -6,6 +6,8 @@
     "dist",
     "node_modules",
     "test/**/*.bun.test.ts",
+    // A consumer of the built package, checked by `bun run test:consumer`.
+    "test/consumer",
     // Built/checked against Elysia 2 via tsconfig.elysia2.json.
     "src/adapters/elysia2.ts",
     "src/entry-elysia2.ts",

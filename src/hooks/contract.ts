@@ -28,6 +28,15 @@ import type { Cohort } from "../cohorts.ts";
 
 export type { Actor } from "@xtandard/kit/util/core";
 
+/**
+ * Where an ingested batch came from. `"write-key"`: the batch came with a write key (every HTTP
+ * ingest route, or `ingest(messages, { writeKey })`). Write keys are meant to be public (they sit
+ * in browser snippets and mobile apps), so anyone can send such a batch with any `userId` and
+ * `context.groupId`. `"server"`: anything else (in-process `track` / `identify` / … and `ingest`
+ * without a write key: your own code, imports, the CLI).
+ */
+export type IngestSource = "server" | "write-key";
+
 /** Why two persons were (or were not) merged. */
 export type MergeReason = "identify" | "alias";
 
@@ -78,6 +87,10 @@ export type AfterEvent =
       duplicates: number;
       dropped: number;
       rejected: readonly IngestRejection[];
+      /** Where the batch came from (see {@link IngestSource}). */
+      source: IngestSource;
+      /** The write key the batch came with; `null` for `"server"` batches. */
+      writeKey: string | null;
       at: string;
     }
   | {

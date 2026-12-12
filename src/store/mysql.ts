@@ -20,6 +20,7 @@ import {
   uniqueIndex,
   varchar,
 } from "drizzle-orm/mysql-core";
+import type { DrizzleKvTable } from "../drizzle/table.ts";
 import type { EventStoreCapabilities } from "./contract.ts";
 import type { DrizzleEventStore } from "./drizzle-types.ts";
 import {
@@ -45,21 +46,8 @@ export interface EventsMysqlSchemaOptions {
   collation?: MysqlCollation;
 }
 
-/**
- * The store's tables as Drizzle `mysql-core` schema (same layout `migrate()` creates: InnoDB,
- * utf8mb4, a binary collation on ids and names, `json` columns, epoch-ms `bigint`s). Add them to
- * your schema to manage them with drizzle-kit; pass the same `collation` as the store.
- *
- * @example
- * ```ts
- * import { eventsMysqlSchema } from "@xtandard/events/store/mysql";
- * export const { events, identities, persons, groups, groupMembers, dailyRollups, kv, locks } = eventsMysqlSchema();
- * ```
- */
-export function eventsMysqlSchema(
-  tablePrefix: string = DEFAULT_TABLE_PREFIX,
-  options: EventsMysqlSchemaOptions = {},
-) {
+/** The tables (typed by {@link EventsMysqlSchema}). */
+function mysqlTables(tablePrefix: string, options: EventsMysqlSchemaOptions) {
   const t = tableNames(tablePrefix);
   const c = checkCollation(options.collation ?? "utf8mb4_bin");
   const key = (name: string) => binVarchar(name, MYSQL_KEY_LENGTH, c);
@@ -169,6 +157,50 @@ export function eventsMysqlSchema(
   // One row per project, locked by every identity transaction (ADR 0015).
   const locks = mysqlTable(mysqlLocksTable(t), { project: key("project").notNull().primaryKey() });
   return { events, identities, persons, groups, groupMembers, dailyRollups, kv, locks };
+}
+
+type MysqlTables = ReturnType<typeof mysqlTables>;
+
+/**
+ * What {@link eventsMysqlSchema} returns: the store's tables as Drizzle tables. A named interface, so a host
+ * that emits declarations (`export const schema = eventsMysqlSchema()`) can name it through
+ * `@xtandard/events/store/mysql`.
+ */
+export interface EventsMysqlSchema {
+  /** `<prefix>events`: the immutable event log, keyed `(project, id)`, unique `message_id`. */
+  events: MysqlTables["events"];
+  /** `<prefix>identities`: distinct id → person (the merge table). */
+  identities: MysqlTables["identities"];
+  /** `<prefix>persons`: persons and their traits. */
+  persons: MysqlTables["persons"];
+  /** `<prefix>groups`: groups (accounts) and their traits. */
+  groups: MysqlTables["groups"];
+  /** `<prefix>group_members`: person ↔ group membership. */
+  groupMembers: MysqlTables["groupMembers"];
+  /** `<prefix>daily_rollups`: per-day event counts. */
+  dailyRollups: MysqlTables["dailyRollups"];
+  /** `<prefix>locks`: one lock row per project (ADR 0015). */
+  locks: MysqlTables["locks"];
+  /** `<prefix>kv`: project config (the kit Drizzle KV storage's table). */
+  kv: DrizzleKvTable;
+}
+
+/**
+ * The store's tables as Drizzle `mysql-core` schema (same layout `migrate()` creates: InnoDB,
+ * utf8mb4, a binary collation on ids and names, `json` columns, epoch-ms `bigint`s). Add them to
+ * your schema to manage them with drizzle-kit; pass the same `collation` as the store.
+ *
+ * @example
+ * ```ts
+ * import { eventsMysqlSchema } from "@xtandard/events/store/mysql";
+ * export const { events, identities, persons, groups, groupMembers, dailyRollups, kv, locks } = eventsMysqlSchema();
+ * ```
+ */
+export function eventsMysqlSchema(
+  tablePrefix: string = DEFAULT_TABLE_PREFIX,
+  options: EventsMysqlSchemaOptions = {},
+): EventsMysqlSchema {
+  return mysqlTables(tablePrefix, options);
 }
 
 /** Options for {@link createMysqlEventStore}. */

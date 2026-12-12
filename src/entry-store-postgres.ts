@@ -11,7 +11,9 @@
 export {
   createPostgresEventStore,
   eventsPgSchema,
+  type EventsPgSchema,
   type PostgresEventStoreOptions,
 } from "./store/postgres.ts";
-export type { DrizzleEventStore, TableNames } from "./store/drizzle-types.ts";
+export type { DrizzleEventStore, DrizzleEventsStorage, TableNames } from "./store/drizzle-types.ts";
+export type { DrizzleKvTable } from "./drizzle/table.ts";
 export { DEFAULT_TABLE_PREFIX } from "./store/sql/schema.ts";

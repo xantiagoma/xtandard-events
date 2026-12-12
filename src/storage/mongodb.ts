@@ -41,7 +41,7 @@ import * as kit from "@xtandard/kit/storage/mongodb";
 export type MongoStorageOptions = kit.MongoStorageOptions;
 
 /** A compare-and-swap capable storage backed by MongoDB, plus `close()`. */
-export type MongoEventsStorage = kit.MongoKvStorage;
+export interface MongoEventsStorage extends kit.MongoKvStorage {}
 
 /**
  * Create a MongoDB-backed {@link MongoEventsStorage}. The client is

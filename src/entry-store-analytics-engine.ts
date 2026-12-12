@@ -12,6 +12,7 @@
  */
 
 export {
+  aeString,
   AnalyticsEngineError,
   BLOB_LIMIT,
   createAnalyticsEngineEventStore,

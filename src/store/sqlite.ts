@@ -17,6 +17,7 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import type { DrizzleKvTable } from "../drizzle/table.ts";
 import type { EventStoreCapabilities } from "./contract.ts";
 import type { DrizzleEventStore } from "./drizzle-types.ts";
 import { sqliteDialect } from "./sql/dialect.ts";
@@ -26,16 +27,8 @@ import { createSqlEventStore } from "./sql/store.ts";
 
 const json = (name: string) => text(name, { mode: "json" });
 
-/**
- * The store's tables as Drizzle `sqlite-core` schema (same layout `migrate()` creates).
- *
- * @example
- * ```ts
- * import { eventsSqliteSchema } from "@xtandard/events/store/sqlite";
- * export const { events, identities, persons } = eventsSqliteSchema();
- * ```
- */
-export function eventsSqliteSchema(tablePrefix: string = DEFAULT_TABLE_PREFIX) {
+/** The tables (typed by {@link EventsSqliteSchema}). */
+function sqliteTables(tablePrefix: string) {
   const t = tableNames(tablePrefix);
   const events = sqliteTable(
     t.events,
@@ -141,6 +134,43 @@ export function eventsSqliteSchema(tablePrefix: string = DEFAULT_TABLE_PREFIX) {
   );
   const kv = sqliteKvTable(t.kv);
   return { events, identities, persons, groups, groupMembers, dailyRollups, kv };
+}
+
+type SqliteTables = ReturnType<typeof sqliteTables>;
+
+/**
+ * What {@link eventsSqliteSchema} returns: the store's tables as Drizzle tables. A named interface, so a host
+ * that emits declarations (`export const schema = eventsSqliteSchema()`) can name it through
+ * `@xtandard/events/store/sqlite`.
+ */
+export interface EventsSqliteSchema {
+  /** `<prefix>events`: the immutable event log, keyed `(project, id)`, unique `message_id`. */
+  events: SqliteTables["events"];
+  /** `<prefix>identities`: distinct id → person (the merge table). */
+  identities: SqliteTables["identities"];
+  /** `<prefix>persons`: persons and their traits. */
+  persons: SqliteTables["persons"];
+  /** `<prefix>groups`: groups (accounts) and their traits. */
+  groups: SqliteTables["groups"];
+  /** `<prefix>group_members`: person ↔ group membership. */
+  groupMembers: SqliteTables["groupMembers"];
+  /** `<prefix>daily_rollups`: per-day event counts. */
+  dailyRollups: SqliteTables["dailyRollups"];
+  /** `<prefix>kv`: project config (the kit Drizzle KV storage's table). */
+  kv: DrizzleKvTable;
+}
+
+/**
+ * The store's tables as Drizzle `sqlite-core` schema (same layout `migrate()` creates).
+ *
+ * @example
+ * ```ts
+ * import { eventsSqliteSchema } from "@xtandard/events/store/sqlite";
+ * export const { events, identities, persons } = eventsSqliteSchema();
+ * ```
+ */
+export function eventsSqliteSchema(tablePrefix: string = DEFAULT_TABLE_PREFIX): EventsSqliteSchema {
+  return sqliteTables(tablePrefix);
 }
 
 /** Options for {@link createSqliteEventStore}. */

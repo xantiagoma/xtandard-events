@@ -24,7 +24,19 @@
  * @module
  */
 
-export {
-  createUnstorageStorage,
-  type UnstorageStorageOptions,
-} from "@xtandard/kit/storage/unstorage";
+import * as kit from "@xtandard/kit/storage/unstorage";
+
+export type { UnstorageStorageOptions } from "@xtandard/kit/storage/unstorage";
+
+/**
+ * The unstorage-backed storage (no `compareAndSwap`). Declared here so a host that emits
+ * declarations can name it through `@xtandard/events` (TS2742 / TS2883 otherwise).
+ */
+export interface UnstorageEventsStorage extends kit.UnstorageKvStorage {}
+
+/** Wrap a caller-built unstorage `Storage` as an {@link UnstorageEventsStorage}. */
+export function createUnstorageStorage(
+  options: kit.UnstorageStorageOptions,
+): UnstorageEventsStorage {
+  return kit.createUnstorageStorage(options);
+}

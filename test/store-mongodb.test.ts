@@ -46,6 +46,9 @@ test("likeToRegex: anchored, escapes, wildcards over code points", () => {
   expect(likeToRegex("[a]*?")).toBe("^\\[a\\]\\*\\?$");
   expect(likeToRegex("a_b")).toBe("^a.b$");
   expect(likeToRegex("a\\")).toBe("^a\\\\$");
+  // runs of % collapse (fewer backtracking points); an escaped % stays literal
+  expect(likeToRegex("%%a%%%b%")).toBe("^.*a.*b.*$");
+  expect(likeToRegex("\\%%")).toBe("^%.*$");
 });
 
 test("needs a db, a client or a url; a bad prefix throws", () => {

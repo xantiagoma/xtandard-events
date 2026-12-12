@@ -373,16 +373,30 @@ const schemas: Record<string, Schema> = {
                     relativeLift: { type: ["number", "null"] },
                     interval: {
                       oneOf: [ref("Interval"), { type: "null" }],
-                      description: "Of the absolute lift (normal approximation).",
+                      description: "Of the absolute lift (Newcombe's score interval).",
+                    },
+                    test: {
+                      type: "string",
+                      enum: ["z", "insufficient"],
+                      description:
+                        "`insufficient`: an expected cell count is below 5, so no p-value and never significant.",
                     },
                     z: { type: ["number", "null"] },
                     pValue: {
                       type: ["number", "null"],
-                      description: "Two-sided two-proportion z-test.",
+                      description: "Two-sided two-proportion z-test; null when insufficient.",
                     },
                     significant: bool,
                   },
-                  ["absoluteLift", "relativeLift", "interval", "z", "pValue", "significant"],
+                  [
+                    "absoluteLift",
+                    "relativeLift",
+                    "interval",
+                    "test",
+                    "z",
+                    "pValue",
+                    "significant",
+                  ],
                 ),
                 { type: "null" },
               ],

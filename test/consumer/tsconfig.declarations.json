@@ -1,0 +1,14 @@
+{
+  // A consumer that emits declarations: every inferred type must be nameable from the packages
+  // it can import (TS2883 otherwise). `scripts/consumer-types.ts` compiles each file of
+  // src/declarations/ alone (one entry per program), so one entry's re-exports cannot name a type
+  // for another.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "outDir": "./.out"
+  },
+  "include": ["src/declarations/*.ts"]
+}

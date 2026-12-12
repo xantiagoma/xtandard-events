@@ -15,10 +15,11 @@
 
 import { createDrizzleStorage, type DrizzleKvStorage } from "@xtandard/kit/storage/drizzle";
 import { pgKvTable, textC } from "@xtandard/kit/drizzle/pg";
+import { sql } from "drizzle-orm";
 import { bigint, boolean, index, jsonb, pgTable, primaryKey, text } from "drizzle-orm/pg-core";
 import type { EventStoreCapabilities } from "./contract.ts";
 import type { DrizzleEventStore, TableNames } from "./drizzle-types.ts";
-import { eventsPgSchema } from "./postgres.ts";
+import { eventsPgSchema, type EventsPgSchema } from "./postgres.ts";
 import { pgDialect } from "./sql/dialect.ts";
 import { pgExecutor, pgProjectLock, type PgLikeDatabase } from "./sql/exec.ts";
 import { DEFAULT_TABLE_PREFIX, ddl, tableNames } from "./sql/schema.ts";
@@ -114,20 +115,9 @@ export function timescaleDdl(t: TimescaleTableNames, options: TimescaleDdlOption
   ];
 }
 
-/**
- * The Timescale layout as Drizzle `pg-core` schema: {@link eventsPgSchema} with the events table
- * keyed `(project, timestamp, id)` (no unique message index) and the `messageIds` table. drizzle-kit
- * does not create hypertables: run `create_hypertable` yourself (see `docs/STORE.md`).
- *
- * @example
- * ```ts
- * import { eventsTimescaleSchema } from "@xtandard/events/store/timescale";
- * export const { events, messageIds, identities, persons } = eventsTimescaleSchema();
- * ```
- */
-export function eventsTimescaleSchema(tablePrefix: string = DEFAULT_TABLE_PREFIX) {
+/** The tables Timescale changes or adds (typed by {@link EventsTimescaleSchema}). */
+function timescaleTables(tablePrefix: string) {
   const t = timescaleTableNames(tablePrefix);
-  const pg = eventsPgSchema(tablePrefix);
   const events = pgTable(
     t.events,
     {
@@ -165,7 +155,39 @@ export function eventsTimescaleSchema(tablePrefix: string = DEFAULT_TABLE_PREFIX
     { project: textC("project").notNull(), messageId: textC("message_id").notNull() },
     (x) => [primaryKey({ columns: [x.project, x.messageId] })],
   );
-  return { ...pg, events, messageIds };
+  return { events, messageIds };
+}
+
+type TimescaleTables = ReturnType<typeof timescaleTables>;
+
+/**
+ * What {@link eventsTimescaleSchema} returns: {@link EventsPgSchema} with the Timescale events
+ * table and the `messageIds` table. A named interface, so a host that emits declarations
+ * (`export const schema = eventsTimescaleSchema()`) can name it through
+ * `@xtandard/events/store/timescale`.
+ */
+export interface EventsTimescaleSchema extends Omit<EventsPgSchema, "events"> {
+  /** `<prefix>events`: the event log as a hypertable, keyed `(project, timestamp, id)`. */
+  events: TimescaleTables["events"];
+  /** `<prefix>message_ids`: the `messageId` dedup set (a hypertable cannot hold that unique index). */
+  messageIds: TimescaleTables["messageIds"];
+}
+
+/**
+ * The Timescale layout as Drizzle `pg-core` schema: {@link eventsPgSchema} with the events table
+ * keyed `(project, timestamp, id)` (no unique message index) and the `messageIds` table. drizzle-kit
+ * does not create hypertables: run `create_hypertable` yourself (see `docs/STORE.md`).
+ *
+ * @example
+ * ```ts
+ * import { eventsTimescaleSchema } from "@xtandard/events/store/timescale";
+ * export const { events, messageIds, identities, persons } = eventsTimescaleSchema();
+ * ```
+ */
+export function eventsTimescaleSchema(
+  tablePrefix: string = DEFAULT_TABLE_PREFIX,
+): EventsTimescaleSchema {
+  return { ...eventsPgSchema(tablePrefix), ...timescaleTables(tablePrefix) };
 }
 
 /** Options for {@link createTimescaleEventStore}. */
@@ -192,6 +214,14 @@ export interface TimescaleEventStoreOptions {
 /** A Timescale {@link DrizzleEventStore}: its `tables` include `messageIds`. */
 export interface TimescaleEventStore extends DrizzleEventStore {
   readonly tables: TimescaleTableNames;
+  /**
+   * Delete the idempotency keys (`<prefix>message_ids`) whose events are gone — what a retention
+   * policy leaves behind when it drops chunks (`deletePerson` / `deleteProject` remove their keys
+   * themselves). Returns how many were deleted. Run it after the policy, e.g. weekly: it
+   * anti-joins the keys with the events (`project` limits it to one project). A message retried
+   * after its key is pruned is stored again (its event had been dropped anyway).
+   */
+  pruneMessageIds(options?: { project?: string }): Promise<number>;
 }
 
 /**
@@ -213,8 +243,9 @@ export function createTimescaleEventStore(
   options: TimescaleEventStoreOptions,
 ): TimescaleEventStore {
   const tables = timescaleTableNames(options.tablePrefix);
+  const exec = pgExecutor(options.db as PgLikeDatabase);
   const store = createSqlEventStore({
-    exec: pgExecutor(options.db as PgLikeDatabase),
+    exec,
     dialect: pgDialect,
     tables,
     ddl: timescaleDdl(tables, {
@@ -230,6 +261,13 @@ export function createTimescaleEventStore(
   let kv: DrizzleKvStorage | undefined;
   return Object.assign(store, {
     tables,
+    async pruneMessageIds(opts: { project?: string } = {}) {
+      const scope = opts.project === undefined ? sql`` : sql` AND m.project = ${opts.project}`;
+      const [row] = await exec.all<{ n: number | string }>(
+        sql`WITH d AS (DELETE FROM ${sql.raw(tables.messageIds)} m WHERE NOT EXISTS (SELECT 1 FROM ${sql.raw(tables.events)} e WHERE e.project = m.project AND e.message_id = m.message_id)${scope} RETURNING 1) SELECT COUNT(*) AS n FROM d`,
+      );
+      return Number(row?.n ?? 0);
+    },
     kv: () =>
       (kv ??= createDrizzleStorage({
         db: options.db,
