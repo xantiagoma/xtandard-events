@@ -88,8 +88,8 @@ export interface PanelConfig extends ShellConfigBase {
   allowed?: PanelAction[];
   /** Set for a viewer-token principal: the widget chrome, pinned to this scope. */
   viewer?: ViewerScope | null;
-  /** The projects the caller can see (the switcher). */
-  projects?: { id: string; name: string }[];
+  /** The projects the caller can see (the switcher), with their report time zone. */
+  projects?: { id: string; name: string; timezone?: string }[];
   /** What the event store can do; the UI hides reports it lacks. */
   capabilities?: Partial<EventStoreCapabilities>;
 }
@@ -100,6 +100,8 @@ export interface ProjectCreateBody {
   name: string;
   ipMode?: IpMode;
   botMode?: BotMode;
+  /** IANA time zone of the project's reports. */
+  timezone?: string;
 }
 
 /** `PATCH /api/projects/:project` body. */
@@ -108,6 +110,8 @@ export interface ProjectUpdateBody {
   ipMode?: IpMode;
   botMode?: BotMode;
   clientGroups?: ClientGroupsMode;
+  /** IANA time zone of the project's reports. */
+  timezone?: string;
 }
 
 /** `POST /api/projects/:project/viewer-tokens` body. */

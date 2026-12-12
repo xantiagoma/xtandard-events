@@ -130,8 +130,8 @@ export interface PanelConfig {
   allowed: EventsAction[];
   /** Set for a viewer-token caller (widget mode): its scope. */
   viewer: { project: string; group?: string; expiresAt: string } | null;
-  /** Projects the caller can read (a viewer: its own). */
-  projects: { id: string; name: string }[];
+  /** Projects the caller can read (a viewer: its own), with their report time zone. */
+  projects: { id: string; name: string; timezone: string }[];
   /** The event store's capabilities (the UI hides what the store can't do). */
   capabilities: EventStoreCapabilities;
   /** Whether the panel mints viewer tokens (`viewer.secret` is set). */
@@ -304,7 +304,7 @@ export function viewerAllows(
 async function panelConfig(c: Call): Promise<PanelConfig> {
   const { ctx, principal, scoped, request } = c;
   const allowed: EventsAction[] = [];
-  let projects: { id: string; name: string }[] = [];
+  let projects: { id: string; name: string; timezone: string }[] = [];
   if (scoped) {
     for (const action of ALL_ACTIONS) {
       if (scoped.allow.has(action) && !(ctx.readonly && isMutatingAction(action))) {
@@ -312,7 +312,7 @@ async function panelConfig(c: Call): Promise<PanelConfig> {
       }
     }
     const project = await ctx.events.projects.get(scoped.project);
-    projects = project ? [{ id: project.id, name: project.name }] : [];
+    projects = project ? [{ id: project.id, name: project.name, timezone: project.timezone }] : [];
   } else if (principal) {
     const decisions = await Promise.all(
       ALL_ACTIONS.map((action) =>
@@ -338,7 +338,9 @@ async function panelConfig(c: Call): Promise<PanelConfig> {
         }),
       ),
     );
-    projects = all.filter((_, i) => readable[i]).map((p) => ({ id: p.id, name: p.name }));
+    projects = all
+      .filter((_, i) => readable[i])
+      .map((p) => ({ id: p.id, name: p.name, timezone: p.timezone }));
   }
   return {
     title: ctx.title,

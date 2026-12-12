@@ -349,7 +349,11 @@ function splitProject<Q extends { project?: string }>(
   return [project ?? fallback, body];
 }
 
-/** Trends (`POST trends`): one line per series (× breakdown value), zero-filled buckets. */
+/**
+ * Trends (`POST trends`): one line per series (× breakdown value), zero-filled buckets. Pass
+ * `timeZone` (an IANA name) to bucket by its local days / weeks; the default is the project's
+ * `timezone` (ADR 0014).
+ */
 export function useTrends(
   query: TrendsInput,
   options?: HookOptions<TrendsResult>,
@@ -377,7 +381,7 @@ export function useFunnel(
   );
 }
 
-/** Retention cohorts (`POST retention`). */
+/** Retention cohorts (`POST retention`); `timeZone` as in {@link useTrends}. */
 export function useRetention(
   query: RetentionInput,
   options?: HookOptions<RetentionResult>,

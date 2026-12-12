@@ -211,6 +211,18 @@ function wallStart(spans: readonly OffsetSpan[], wall: number): number {
   return wall;
 }
 
+/** The local wall-clock time of instant `ms` in `timeZone` (local time as if UTC, epoch ms). */
+export const localWall = (timeZone: string, ms: number): number => ms + zoneOffset(timeZone, ms);
+
+/**
+ * The instant local time `wall` (as if UTC, epoch ms; usually a midnight) starts in `timeZone`:
+ * the first instant whose local time is at or after it (DST gaps: the transition).
+ */
+export function zonedInstant(timeZone: string, wall: number): number {
+  if (timeZone === UTC) return wall;
+  return wallStart(zoneSpans(timeZone, wall - 2 * DAY_MS, wall + 2 * DAY_MS), wall);
+}
+
 /** `±HH:MM` (or `Z` for 0); `null` for an offset with seconds. */
 function offsetSuffix(offsetMs: number): string | null {
   if (offsetMs === 0) return "Z";

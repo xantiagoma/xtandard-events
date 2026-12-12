@@ -21,13 +21,13 @@ import { retention } from "../api.ts";
 import type { Interval } from "../types.ts";
 import { errorMessage } from "../types.ts";
 import { RetentionHeatmap } from "../charts/RetentionHeatmap.tsx";
-import { DateRangePicker, EventPicker, Field } from "../components/fields.tsx";
+import { DateRangePicker, EventPicker, Field, TimeZonePicker } from "../components/fields.tsx";
 import { FilterEditor } from "../components/FilterEditor.tsx";
 import { NoEventsYet } from "../components/Snippets.tsx";
 import { eventLabel } from "../lib/format.ts";
 import { keys, useEventNames } from "../lib/queries.ts";
 import { normalizeRetention, retentionBody, type RetentionState } from "../lib/report.ts";
-import { useShell } from "../lib/shell.tsx";
+import { useProjectZone, useShell } from "../lib/shell.tsx";
 import { useUrlState } from "../lib/url-state.ts";
 
 const PERIOD_OPTIONS = [4, 6, 8, 12, 16, 26];
@@ -36,7 +36,9 @@ export function RetentionView(): React.ReactElement {
   const { project, capabilities } = useShell();
   const [state, setState] = useUrlState<RetentionState>("q", normalizeRetention);
   const names = useEventNames();
-  const body = retentionBody(state);
+  const projectZone = useProjectZone();
+  const timeZone = state.timeZone || projectZone;
+  const body = retentionBody(state, undefined, projectZone);
   const result = useQuery({
     queryKey: keys.report("retention", project, body),
     queryFn: () => retention(project, body),
@@ -132,8 +134,18 @@ export function RetentionView(): React.ReactElement {
                   value={state.range}
                   onChange={(range) => set({ range })}
                   maxDays={capabilities.maxRangeDays}
+                  timeZone={timeZone}
                 />
               </Field>
+              {capabilities.timeZones && (
+                <Field label="Time zone">
+                  <TimeZonePicker
+                    value={state.timeZone}
+                    projectZone={projectZone}
+                    onChange={(tz) => set({ timeZone: tz })}
+                  />
+                </Field>
+              )}
             </div>
             <FilterEditor
               value={state.where}

@@ -32,7 +32,7 @@ import { NoEventsYet } from "../components/Snippets.tsx";
 import { breakdownLabel, eventLabel, formatPercent, formatSeconds } from "../lib/format.ts";
 import { keys, useEventNames } from "../lib/queries.ts";
 import { funnelBody, normalizeFunnels, WINDOW_OPTIONS, type FunnelsState } from "../lib/report.ts";
-import { useShell } from "../lib/shell.tsx";
+import { useProjectZone, useShell } from "../lib/shell.tsx";
 import { useUrlState } from "../lib/url-state.ts";
 
 /** At most this many breakdown values are drawn (the table lists them all). */
@@ -56,7 +56,8 @@ export function FunnelsView(): React.ReactElement {
     if (top.length === 2) setState((s) => ({ ...s, steps: top }));
   }, [names.data, state.steps, setState]);
 
-  const body = funnelBody(state);
+  const projectZone = useProjectZone();
+  const body = funnelBody(state, undefined, projectZone);
   const result = useQuery({
     queryKey: keys.report("funnel", project, body),
     queryFn: () => funnel(project, body!),
@@ -178,6 +179,7 @@ export function FunnelsView(): React.ReactElement {
                   value={state.range}
                   onChange={(range) => set({ range })}
                   maxDays={capabilities.maxRangeDays}
+                  timeZone={projectZone}
                 />
               </Field>
             </div>
