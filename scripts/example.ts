@@ -63,6 +63,14 @@ export const EXAMPLES: Record<string, ExampleConfig> = {
     "postgres",
     "the Drizzle Postgres store on PGlite: migrate, ingest, every report, plain SQL, a GDPR erase",
   ),
+  mysql: script(
+    "mysql",
+    "the Drizzle MySQL / MariaDB store on MYSQL_URL: migrate, ingest, every report, plain SQL, a GDPR erase (skips without it)",
+  ),
+  timescale: script(
+    "timescale",
+    "the TimescaleDB store (events hypertable) on TIMESCALE_URL: reports, time_bucket SQL, a GDPR erase (skips without it)",
+  ),
   duckdb: script(
     "duckdb",
     "the DuckDB store: every report on a DuckDB file, plain SQL, a Parquet export queried directly and re-imported",
