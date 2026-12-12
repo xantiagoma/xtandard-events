@@ -126,18 +126,18 @@ Nothing here is reimplemented:
 
 One package, subpath exports ([ADR 0001](./ADR/0001-single-package-subpath-exports.md)):
 
-| Subpath                                                     | Contents                                                                                     |
-| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `@xtandard/events`                                          | `createEvents`, the data model, the store port, ingest helpers, hooks, errors, viewer tokens |
-| `/catalog`                                                  | `defineCatalog` — the tracking plan, browser-safe ([Tracking plan](./TRACKING_PLAN.md))      |
-| `/store/memory`, `/store/postgres`, `/store/sqlite`         | event stores ([Event stores](./STORE.md))                                                    |
-| `/storage/*`, `/drizzle/*`                                  | config storage drivers and Drizzle KV tables ([Storage](./STORAGE.md))                       |
-| `/bun`, `/elysia`, `/elysia2`, `/express`, `/hono`, `/next` | ingest + API + panel adapters ([Adapters](./ADAPTERS.md))                                    |
-| `/auth/*`, `/authorization/*`                               | panel auth and authorization ([Authorization](./AUTHORIZATION.md))                           |
-| `/react`, `/react/embed`, `/react/styles.css`               | data hooks ([React](./REACT.md)); the embedded dashboard and widget ([UI](./UI.md))          |
-| `/ui/*`                                                     | the built admin SPA the adapters serve                                                       |
-| `/bridges/audit`, `/bridges/webhooks`, `/bridges/flags`     | sibling bridges ([Ecosystem](./ECOSYSTEM.md))                                                |
-| `/hooks/log`                                                | a logging hook ([Hooks](./HOOKS.md))                                                         |
-| `/testing`                                                  | the event-store conformance suite and report fixtures ([Testing](./TESTING.md))              |
+| Subpath                                                                                 | Contents                                                                                     |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `@xtandard/events`                                                                      | `createEvents`, the data model, the store port, ingest helpers, hooks, errors, viewer tokens |
+| `/catalog`                                                                              | `defineCatalog` — the tracking plan, browser-safe ([Tracking plan](./TRACKING_PLAN.md))      |
+| `/store/memory`, `/store/postgres`, `/store/sqlite`, `/store/mysql`, `/store/timescale` | event stores ([Event stores](./STORE.md))                                                    |
+| `/storage/*`, `/drizzle/*`                                                              | config storage drivers and Drizzle KV tables ([Storage](./STORAGE.md))                       |
+| `/bun`, `/elysia`, `/elysia2`, `/express`, `/hono`, `/next`                             | ingest + API + panel adapters ([Adapters](./ADAPTERS.md))                                    |
+| `/auth/*`, `/authorization/*`                                                           | panel auth and authorization ([Authorization](./AUTHORIZATION.md))                           |
+| `/react`, `/react/embed`, `/react/styles.css`                                           | data hooks ([React](./REACT.md)); the embedded dashboard and widget ([UI](./UI.md))          |
+| `/ui/*`                                                                                 | the built admin SPA the adapters serve                                                       |
+| `/bridges/audit`, `/bridges/webhooks`, `/bridges/flags`                                 | sibling bridges ([Ecosystem](./ECOSYSTEM.md))                                                |
+| `/hooks/log`                                                                            | a logging hook ([Hooks](./HOOKS.md))                                                         |
+| `/testing`                                                                              | the event-store conformance suite and report fixtures ([Testing](./TESTING.md))              |
 
 The `xtandard-events` CLI and the Docker image run the same handler ([Deployment](./DEPLOYMENT.md)).
