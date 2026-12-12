@@ -79,10 +79,10 @@ describe("webhooks destinations", () => {
     ]);
     await events.ingest(messages);
     expect(
-      of(webhooks.published, "crm.events").map((i) => (i.payload as StoredEvent).event),
+      of(webhooks.published, "crm.events").map((i) => (i.payload as unknown as StoredEvent).event),
     ).toEqual(["Signed Up", "Signed Up", "$identify"]);
     const warehouse = of(webhooks.published, "warehouse.events");
-    expect(warehouse.map((i) => (i.payload as StoredEvent).distinctId)).toEqual(["u1"]);
+    expect(warehouse.map((i) => (i.payload as unknown as StoredEvent).distinctId)).toEqual(["u1"]);
     // Destination names keep idempotency keys apart.
     expect(warehouse[0]!.idempotencyKey).toMatch(/^warehouse\.events\.warehouse\.default\./);
   });
@@ -126,7 +126,9 @@ describe("webhooks destinations", () => {
           messageId: `m${i}`,
         })),
       );
-      return of(webhooks.published, "events.tracked").map((i) => i.payload as StoredEvent);
+      return of(webhooks.published, "events.tracked").map(
+        (i) => i.payload as unknown as StoredEvent,
+      );
     };
     const first = await run();
     const again = await run();
@@ -206,7 +208,7 @@ describe("webhooks destinations", () => {
       userAgent: "Googlebot/2.1 (+http://www.google.com/bot.html)",
     });
     await events.ingest([{ type: "page", anonymousId: "b", name: "Home" }]);
-    expect(webhooks.published.map((p) => (p.input.payload as StoredEvent).bot)).toEqual([
+    expect(webhooks.published.map((p) => (p.input.payload as unknown as StoredEvent).bot)).toEqual([
       true,
       false,
     ]);
