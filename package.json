@@ -518,6 +518,8 @@
     "examples:widget": "bun scripts/example.ts widget",
     "examples:clickhouse": "bun scripts/example.ts clickhouse",
     "examples:mongodb": "bun scripts/example.ts mongodb",
+    "examples:tinybird": "bun scripts/example.ts tinybird",
+    "examples:analytics-engine": "bun scripts/example.ts analytics-engine",
     "examples:postgres": "bun scripts/example.ts postgres",
     "examples:mysql": "bun scripts/example.ts mysql",
     "examples:timescale": "bun scripts/example.ts timescale",

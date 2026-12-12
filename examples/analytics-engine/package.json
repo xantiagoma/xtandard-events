@@ -1,0 +1,11 @@
+{
+  "name": "example-analytics-engine",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "bun run src/demo.ts"
+  },
+  "dependencies": {
+    "@xtandard/events": "file:../.."
+  }
+}

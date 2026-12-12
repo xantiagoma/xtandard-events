@@ -15,23 +15,25 @@ week-1 cohort of 3 → 2). The server examples share the engine and panel option
 ([`shared/app.ts`](./shared/app.ts): one project, one write key, operators `admin` / `admin` and
 `viewer` / `viewer` with the default roles, a viewer-token secret).
 
-| Example                           | What it shows                                                                                                    |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| [`bun/`](./bun)                   | No framework: `Bun.serve` routes → `eventsPanel(…).fetch` at `/events`.                                          |
-| [`hono/`](./hono)                 | `app.route("/events", eventsPanel(…))`.                                                                          |
-| [`express/`](./express)           | `app.use("/events", eventsPanel(…))`, mounted **before** the body parser.                                        |
-| [`elysia/`](./elysia)             | The `eventsElysia` plugin; your own route tracking through the decorated engine.                                 |
-| [`next/`](./next)                 | Next.js App Router: a `toNextHandler` catch-all, tracking from a route handler, a server component reading data. |
-| [`segment-node/`](./segment-node) | The official `@segment/analytics-node` SDK against your server: identify, group, track, read back.               |
-| [`browser/`](./browser)           | The official analytics.js in a page: settings and events from your server.                                       |
-| [`widget/`](./widget)             | A host page with `<EventsWidget>` and a per-account viewer token minted by the host's own route.                 |
-| [`postgres/`](./postgres)         | The Drizzle Postgres store on PGlite: migrations, every report, the same numbers in plain SQL, a GDPR erase.     |
-| [`mysql/`](./mysql)               | The Drizzle MySQL / MariaDB store on `MYSQL_URL`: every report, plain SQL with `JSON_EXTRACT`, a GDPR erase.     |
-| [`timescale/`](./timescale)       | The TimescaleDB store (events hypertable) on `TIMESCALE_URL`: every report, `time_bucket` SQL, a GDPR erase.     |
-| [`duckdb/`](./duckdb)             | The DuckDB store on a file: every report, plain SQL, a Parquet export queried directly and loaded back.          |
-| [`clickhouse/`](./clickhouse)     | The ClickHouse store over `fetch`: migrations, every report, plain SQL, a GDPR erase (needs `CLICKHOUSE_URL`).   |
-| [`mongodb/`](./mongodb)           | The MongoDB store on `MONGO_URL`: every report as aggregation pipelines, a plain pipeline, a GDPR erase.         |
-| [`ecosystem/`](./ecosystem)       | Webhooks destinations, usage metering, an audited GDPR erase and an A/B test read out from flag exposures.       |
+| Example                                   | What it shows                                                                                                         |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| [`bun/`](./bun)                           | No framework: `Bun.serve` routes → `eventsPanel(…).fetch` at `/events`.                                               |
+| [`hono/`](./hono)                         | `app.route("/events", eventsPanel(…))`.                                                                               |
+| [`express/`](./express)                   | `app.use("/events", eventsPanel(…))`, mounted **before** the body parser.                                             |
+| [`elysia/`](./elysia)                     | The `eventsElysia` plugin; your own route tracking through the decorated engine.                                      |
+| [`next/`](./next)                         | Next.js App Router: a `toNextHandler` catch-all, tracking from a route handler, a server component reading data.      |
+| [`segment-node/`](./segment-node)         | The official `@segment/analytics-node` SDK against your server: identify, group, track, read back.                    |
+| [`browser/`](./browser)                   | The official analytics.js in a page: settings and events from your server.                                            |
+| [`widget/`](./widget)                     | A host page with `<EventsWidget>` and a per-account viewer token minted by the host's own route.                      |
+| [`postgres/`](./postgres)                 | The Drizzle Postgres store on PGlite: migrations, every report, the same numbers in plain SQL, a GDPR erase.          |
+| [`mysql/`](./mysql)                       | The Drizzle MySQL / MariaDB store on `MYSQL_URL`: every report, plain SQL with `JSON_EXTRACT`, a GDPR erase.          |
+| [`timescale/`](./timescale)               | The TimescaleDB store (events hypertable) on `TIMESCALE_URL`: every report, `time_bucket` SQL, a GDPR erase.          |
+| [`duckdb/`](./duckdb)                     | The DuckDB store on a file: every report, plain SQL, a Parquet export queried directly and loaded back.               |
+| [`clickhouse/`](./clickhouse)             | The ClickHouse store over `fetch`: migrations, every report, plain SQL, a GDPR erase (needs `CLICKHOUSE_URL`).        |
+| [`mongodb/`](./mongodb)                   | The MongoDB store on `MONGO_URL`: every report as aggregation pipelines, a plain pipeline, a GDPR erase.              |
+| [`tinybird/`](./tinybird)                 | The Tinybird store with a companion for identities: every report, Query API SQL, a GDPR erase (needs `TINYBIRD_URL`). |
+| [`analytics-engine/`](./analytics-engine) | The Workers Analytics Engine store, emulated on `CLICKHOUSE_URL` (or read-only live): sampled trends, timelines.      |
+| [`ecosystem/`](./ecosystem)               | Webhooks destinations, usage metering, an audited GDPR erase and an A/B test read out from flag exposures.            |
 
 The HTTP examples (`bun`, `hono`, `express`, `elysia`, `next`) run the same scenario
 ([`shared/scenario.ts`](./shared/scenario.ts)): a Segment batch with the write key (`401` for an
@@ -52,7 +54,7 @@ Names: `bun` (`bun run examples:bun`), `hono` (`examples:hono`), `express` (`exa
 `elysia` (`examples:elysia`), `next` (`examples:next`), `segment-node` (`examples:segment-node`),
 `browser` (`examples:browser`), `widget` (`examples:widget`), `postgres` (`examples:postgres`),
 `mysql` (`examples:mysql`, needs `MYSQL_URL`), `timescale` (`examples:timescale`, needs
-`TIMESCALE_URL`), `duckdb` (`examples:duckdb`), `clickhouse` (`examples:clickhouse`), `mongodb` (`examples:mongodb`, needs `MONGO_URL`), `ecosystem` (`examples:ecosystem`). `bun run test` runs every demo too (`test/examples.test.ts`).
+`TIMESCALE_URL`), `duckdb` (`examples:duckdb`), `clickhouse` (`examples:clickhouse`), `mongodb` (`examples:mongodb`, needs `MONGO_URL`), `tinybird` (`examples:tinybird`, needs `TINYBIRD_URL`), `analytics-engine` (`examples:analytics-engine`, needs `CLICKHOUSE_URL` or Cloudflare credentials), `ecosystem` (`examples:ecosystem`). `bun run test` runs every demo too (`test/examples.test.ts`).
 
 In this repo the examples run **from source** — no build, no per-example install:
 [`tsconfig.json`](./tsconfig.json) maps every `@xtandard/events/*` import to `src/` (Bun honors
