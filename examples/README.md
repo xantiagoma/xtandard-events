@@ -27,6 +27,7 @@ week-1 cohort of 3 → 2). The server examples share the engine and panel option
 | [`widget/`](./widget)             | A host page with `<EventsWidget>` and a per-account viewer token minted by the host's own route.                 |
 | [`postgres/`](./postgres)         | The Drizzle Postgres store on PGlite: migrations, every report, the same numbers in plain SQL, a GDPR erase.     |
 | [`duckdb/`](./duckdb)             | The DuckDB store on a file: every report, plain SQL, a Parquet export queried directly and loaded back.          |
+| [`clickhouse/`](./clickhouse)     | The ClickHouse store over `fetch`: migrations, every report, plain SQL, a GDPR erase (needs `CLICKHOUSE_URL`).   |
 | [`ecosystem/`](./ecosystem)       | Webhooks destinations, usage metering, an audited GDPR erase and an A/B test read out from flag exposures.       |
 
 The HTTP examples (`bun`, `hono`, `express`, `elysia`, `next`) run the same scenario
@@ -47,7 +48,7 @@ bun run examples:demos                 # every demo, one after another
 Names: `bun` (`bun run examples:bun`), `hono` (`examples:hono`), `express` (`examples:express`),
 `elysia` (`examples:elysia`), `next` (`examples:next`), `segment-node` (`examples:segment-node`),
 `browser` (`examples:browser`), `widget` (`examples:widget`), `postgres` (`examples:postgres`),
-`duckdb` (`examples:duckdb`), `ecosystem` (`examples:ecosystem`). `bun run test` runs every demo too (`test/examples.test.ts`).
+`duckdb` (`examples:duckdb`), `clickhouse` (`examples:clickhouse`), `ecosystem` (`examples:ecosystem`). `bun run test` runs every demo too (`test/examples.test.ts`).
 
 In this repo the examples run **from source** — no build, no per-example install:
 [`tsconfig.json`](./tsconfig.json) maps every `@xtandard/events/*` import to `src/` (Bun honors

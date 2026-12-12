@@ -466,6 +466,7 @@
     "examples:segment-node": "bun scripts/example.ts segment-node",
     "examples:browser": "bun scripts/example.ts browser",
     "examples:widget": "bun scripts/example.ts widget",
+    "examples:clickhouse": "bun scripts/example.ts clickhouse",
     "examples:postgres": "bun scripts/example.ts postgres",
     "examples:ecosystem": "bun scripts/example.ts ecosystem",
     "examples:duckdb": "bun scripts/example.ts duckdb",
