@@ -6,7 +6,10 @@
  * ClickHouse has no transactions and no unique constraints, so the store serializes its writes
  * **per project in this process** (an async mutex): `insertEvents` reads the batch's message ids
  * before inserting (dedupe), and the identity primitives read, then insert a new row version.
- * Two processes writing the same project can race (see `docs/STORE.md`, "ClickHouse").
+ * Two processes writing the same project can race (see `docs/STORE.md`, "ClickHouse"; ADR
+ * 0015): `identityLocks` is false, and `reconcilePersons()` repairs what a race leaves (merges
+ * leave a `$merged_into` breadcrumb on the tombstone for it); `rebuildRollups()` recounts the
+ * rollups, which are not written atomically with the events.
  *
  * @module
  */
@@ -37,6 +40,7 @@ import {
   activityTypeOf,
   canUseRollups,
   compareEventNames,
+  diffRollups,
   EVENT_NAME_WINDOW_MS,
   newPersonId,
   NON_ACTIVITY_EVENTS,
@@ -145,6 +149,9 @@ const MEMBER_COLUMNS = [
 const ROLLUP_COLUMNS = ["project", "day", "event", "count"];
 
 const CHUNK = 1000;
+
+/** The trait a merge tombstone carries: the person the deleted one was merged into. */
+const MERGED_INTO = "$merged_into";
 
 /**
  * Create a ClickHouse {@link EventStore}. Call `migrate()` once (idempotent) unless you created
@@ -261,12 +268,13 @@ export function createClickhouseEventStore(
       },
     ]);
 
-  const tombstonePerson = (project: string, id: string) =>
+  /** Delete a person (a tombstone version); a merge leaves `$merged_into` for `reconcilePersons`. */
+  const tombstonePerson = (project: string, id: string, mergedInto?: string) =>
     http.insert(T.persons, PERSON_COLUMNS, [
       {
         project,
         id,
-        traits: "{}",
+        traits: mergedInto === undefined ? "{}" : JSON.stringify({ [MERGED_INTO]: mergedInto }),
         identified: false,
         first_seen: 0,
         last_seen: 0,
@@ -488,6 +496,14 @@ export function createClickhouseEventStore(
           created: t,
         });
         await putIdentity(project, distinctId, id, t);
+        // Another process may have claimed the id at the same time: the highest row version
+        // wins. The loser hands its (still empty) person over; reconcilePersons() catches a
+        // loser that read before the winner wrote.
+        const winner = await identityRow(project, distinctId);
+        if (winner && String(winner.person_id) !== id) {
+          await tombstonePerson(project, id);
+          return { personId: String(winner.person_id), created: false };
+        }
         return { personId: id, created: true };
       });
     },
@@ -577,7 +593,7 @@ export function createClickhouseEventStore(
           last: t ? Math.max(num(t.last_seen), num(f.last_seen)) : num(f.last_seen),
           created: t ? num(t.created_at) : num(f.created_at),
         });
-        await tombstonePerson(project, from);
+        await tombstonePerson(project, from, into);
       });
     },
 
@@ -925,6 +941,146 @@ export function createClickhouseEventStore(
         }
       });
     },
+
+    reconcilePersons(project, opts = {}) {
+      const graceMs = opts.graceMs ?? 60_000;
+      return lock(project, async () => {
+        // 1. Identities whose person is missing: a link raced a merge (follow the merge
+        //    tombstones to the live person) or an erase / a creation race (re-create the person).
+        const p = paramBinder();
+        const dangling = await select(
+          `SELECT distinct_id, person_id, created_at FROM ${T.identities} FINAL WHERE project = ${p.str(project)} AND person_id NOT IN (SELECT id FROM ${T.persons} FINAL WHERE project = ${p.str(project)})`,
+          p,
+        );
+        const byPerson = new Map<string, ChRow[]>();
+        for (const r of dangling) {
+          const k = String(r.person_id);
+          const l = byPerson.get(k);
+          if (l) l.push(r);
+          else byPerson.set(k, [r]);
+        }
+        for (const [missing, rows] of byPerson) {
+          let target: string | null = null;
+          let at = missing;
+          for (let hop = 0; hop < 16; hop++) {
+            const q = paramBinder();
+            const [stone] = await select(
+              `SELECT count() AS n, argMax(traits, version) AS traits, argMax(is_deleted, version) AS deleted FROM ${T.persons} WHERE project = ${q.str(project)} AND id = ${q.str(at)}`,
+              q,
+            );
+            if (!stone || num(stone.n ?? 0) === 0) break;
+            if (num(stone.deleted ?? 1) === 0 && at !== missing) {
+              target = at;
+              break;
+            }
+            const next = parse(stone.traits)[MERGED_INTO];
+            if (typeof next !== "string" || next === at) break;
+            at = next;
+          }
+          if (target !== null) {
+            const v = version();
+            await http.insert(
+              T.identities,
+              IDENTITY_COLUMNS,
+              rows.map((r) => ({
+                project,
+                distinct_id: String(r.distinct_id),
+                person_id: target,
+                created_at: num(r.created_at),
+                version: v,
+                is_deleted: 0,
+              })),
+            );
+            continue;
+          }
+          const q = paramBinder();
+          const [range] = await select(
+            `SELECT count() AS n, min(timestamp) AS first, max(timestamp) AS last FROM ${T.events} WHERE project = ${q.str(project)} AND has(${q.strs(rows.map((r) => String(r.distinct_id)))}, distinct_id)`,
+            q,
+          );
+          const t = now();
+          const seen = range && num(range.n ?? 0) > 0;
+          await putPerson(project, {
+            id: missing,
+            traits: {},
+            identified: false,
+            first: seen ? num(range.first) : t,
+            last: seen ? num(range.last) : t,
+            created: t,
+          });
+        }
+
+        // 2. Persons no identity maps to (lost a creation race, emptied by a racing re-point).
+        const e = paramBinder();
+        const empty = await select(
+          `SELECT id FROM ${T.persons} FINAL WHERE project = ${e.str(project)} AND created_at <= ${e.int(now() - graceMs)} AND id NOT IN (SELECT person_id FROM ${T.identities} FINAL WHERE project = ${e.str(project)})`,
+          e,
+        );
+        for (const r of empty) {
+          const id = String(r.id);
+          const members = await memberRows(project, id);
+          if (members.length > 0) {
+            await putMembers(
+              project,
+              members.map((m) => ({
+                group: String(m.group_id),
+                person: id,
+                first: 0,
+                last: 0,
+                deleted: true,
+              })),
+            );
+          }
+          await tombstonePerson(project, id);
+        }
+
+        // 3. Non-bot events whose distinct id maps to no person: counted only.
+        const u = paramBinder();
+        const [unresolved] = await select(
+          `SELECT count() AS n FROM ${T.events} AS e WHERE e.project = ${u.str(project)} AND ${NOT_BOT} AND e.distinct_id NOT IN (SELECT distinct_id FROM ${T.identities} FINAL WHERE project = ${u.str(project)})`,
+          u,
+        );
+        return {
+          emptyPersons: empty.length,
+          danglingIdentities: dangling.length,
+          unresolvedEvents: num(unresolved?.n ?? 0),
+        };
+      });
+    },
+
+    ...(capabilities.rollups
+      ? {
+          rebuildRollups(project: string) {
+            return lock(project, async () => {
+              const p = paramBinder();
+              const current = await select(
+                `SELECT day, event, sum(count) AS n FROM ${T.rollups} WHERE project = ${p.str(project)} GROUP BY day, event`,
+                p,
+              );
+              const q = paramBinder();
+              const fresh = await select(
+                `SELECT ${bucketExpr("e.timestamp", "day")} AS day, e.event AS event, count() AS n FROM ${T.events} AS e WHERE e.project = ${q.str(project)} AND ${NOT_BOT} AND has(${q.strs(ACTIVITY_TYPES)}, e.type) GROUP BY day, event`,
+                q,
+              );
+              const row = (r: ChRow) => ({
+                day: num(r.day),
+                event: String(r.event),
+                count: num(r.n),
+              });
+              const fixes = diffRollups(current.map(row), fresh.map(row));
+              // SummingMergeTree: a correction row adds the difference (zero sums disappear).
+              if (fixes.length > 0) {
+                await http.insert(
+                  T.rollups,
+                  ROLLUP_COLUMNS,
+                  fixes.map((f) => ({ project, day: f.day, event: f.event, count: f.delta })),
+                );
+              }
+              return { rows: fresh.length, fixed: fixes.length };
+            });
+          },
+        }
+      : {}),
   };
   return store;
 }

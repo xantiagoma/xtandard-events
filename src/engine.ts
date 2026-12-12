@@ -90,6 +90,9 @@ import type {
   ParquetImportOptions,
   ParquetImportResult,
   PersonListQuery,
+  RebuildRollupsResult,
+  ReconcileOptions,
+  ReconcileResult,
   RetentionQuery,
   RetentionResult,
   TrendsQuery,
@@ -304,6 +307,23 @@ export interface Events<C extends Catalog | undefined = undefined> {
     revoke(key: string, options?: ActorOptions): Promise<WriteKey>;
     /** The active write key, or `null` (cached 30 s). */
     lookup(key: string): Promise<WriteKey | null>;
+  };
+  /**
+   * Repairs for stores whose writes are not atomic or not serialized across processes (ADR
+   * 0015). Each throws `UnsupportedError` when the store has nothing to repair that way.
+   */
+  maintenance: {
+    /**
+     * Recount the daily rollups from the events and fix the rows that differ (MongoDB,
+     * ClickHouse: a crash between an insert and its rollup update leaves them stale). Runs under
+     * the project's write lock.
+     */
+    rebuildRollups(project: string): Promise<RebuildRollupsResult>;
+    /**
+     * Identity repair: persons without identities, identities without a person, and a count of
+     * events that resolve to no person (ClickHouse, MongoDB). Runs under the project's write lock.
+     */
+    reconcilePersons(project: string, options?: ReconcileOptions): Promise<ReconcileResult>;
   };
   /** Every event of a project in range (bots included), oldest first. */
   export(q: ExportQuery): AsyncIterable<StoredEvent>;
@@ -885,6 +905,37 @@ export function createEvents<const C extends Catalog | undefined = undefined>(
         return revoked;
       },
       lookup: (key) => registry.lookupKey(key),
+    },
+
+    maintenance: {
+      async rebuildRollups(project) {
+        assertWritable("maintenance.rebuildRollups");
+        if (!store.rebuildRollups) {
+          throw new UnsupportedError(
+            "This event store keeps its rollups in the insert's transaction: nothing to rebuild",
+          );
+        }
+        const result = await identity.serialize(project, (scope) =>
+          (scope.store.rebuildRollups ?? store.rebuildRollups)!.call(scope.store, project),
+        );
+        eventNameCache.delete(project);
+        return result;
+      },
+      async reconcilePersons(project, opts) {
+        assertWritable("maintenance.reconcilePersons");
+        if (!store.reconcilePersons) {
+          throw new UnsupportedError(
+            "This event store serializes identity writes in transactions: nothing to reconcile",
+          );
+        }
+        return identity.serialize(project, (scope) =>
+          (scope.store.reconcilePersons ?? store.reconcilePersons)!.call(
+            scope.store,
+            project,
+            opts,
+          ),
+        );
+      },
     },
 
     export(q) {

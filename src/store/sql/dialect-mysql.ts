@@ -218,7 +218,9 @@ export function mysqlLocksDdl(t: TableNames, collation: MysqlCollation = "utf8mb
  * InnoDB lock until the transaction ends (`GET_LOCK` is session-scoped and could be released
  * before the commit is visible). Creates the row on first use.
  */
-export function mysqlProjectLock(t: TableNames): (exec: Executor, project: string) => Promise<void> {
+export function mysqlProjectLock(
+  t: TableNames,
+): (exec: Executor, project: string) => Promise<void> {
   const table = sql.raw(mysqlLocksTable(t));
   return async (exec, project) => {
     await exec.all(

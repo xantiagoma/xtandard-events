@@ -141,116 +141,116 @@ export function createIdentity(outer: EventStore, hooks: IdentityHooks = {}): Id
 
   /** The rules on `store`; `notify` runs (or defers) the after-the-fact hooks. */
   function scope(store: EventStore, notify: Notify): IdentityScope {
-  async function merge(event: MergeEvent): Promise<boolean> {
-    try {
-      await hooks.beforeMerge?.(event);
-    } catch {
-      await notify(() => hooks.mergeRefused?.({ ...event, reason: "denied" }));
-      return false;
+    async function merge(event: MergeEvent): Promise<boolean> {
+      try {
+        await hooks.beforeMerge?.(event);
+      } catch {
+        await notify(() => hooks.mergeRefused?.({ ...event, reason: "denied" }));
+        return false;
+      }
+      await store.mergePersons(event.project, event.from, event.into);
+      await notify(() => hooks.afterMerge?.(event));
+      return true;
     }
-    await store.mergePersons(event.project, event.from, event.into);
-    await notify(() => hooks.afterMerge?.(event));
-    return true;
-  }
 
-  /**
-   * Tie `other` (anonymousId / previousId) to `userId`. `explicit` (alias) merges two known
-   * persons even when both are identified.
-   */
-  async function tie(
-    project: string,
-    other: string,
-    userId: string,
-    at: number,
-    explicit: boolean,
-  ): Promise<string> {
-    const known = await store.resolve(project, [other, userId]);
-    const pOther = known.get(other);
-    const pUser = known.get(userId);
-    if (!pOther && !pUser) {
-      const { personId } = await store.ensurePerson(project, userId, at);
-      await store.linkIdentity(project, other, personId);
-      return personId;
-    }
-    if (pUser && !pOther) {
-      await store.linkIdentity(project, other, pUser);
-      return pUser;
-    }
-    if (pOther && !pUser) {
+    /**
+     * Tie `other` (anonymousId / previousId) to `userId`. `explicit` (alias) merges two known
+     * persons even when both are identified.
+     */
+    async function tie(
+      project: string,
+      other: string,
+      userId: string,
+      at: number,
+      explicit: boolean,
+    ): Promise<string> {
+      const known = await store.resolve(project, [other, userId]);
+      const pOther = known.get(other);
+      const pUser = known.get(userId);
+      if (!pOther && !pUser) {
+        const { personId } = await store.ensurePerson(project, userId, at);
+        await store.linkIdentity(project, other, personId);
+        return personId;
+      }
+      if (pUser && !pOther) {
+        await store.linkIdentity(project, other, pUser);
+        return pUser;
+      }
+      if (pOther && !pUser) {
+        if (!explicit) {
+          const person = await store.getPerson(project, pOther);
+          if (person?.identified) {
+            // A shared device: `other` already belongs to another user. U gets its own person.
+            return (await store.ensurePerson(project, userId, at)).personId;
+          }
+        }
+        await store.linkIdentity(project, userId, pOther);
+        return pOther;
+      }
+      if (pOther === pUser) return pUser!;
+      const distinctIds = [other, userId];
       if (!explicit) {
-        const person = await store.getPerson(project, pOther);
+        const person = await store.getPerson(project, pOther!);
         if (person?.identified) {
-          // A shared device: `other` already belongs to another user. U gets its own person.
-          return (await store.ensurePerson(project, userId, at)).personId;
+          await notify(() =>
+            hooks.mergeRefused?.({
+              project,
+              from: pOther!,
+              into: pUser!,
+              reason: "identified",
+              distinctIds,
+            }),
+          );
+          return pUser!;
         }
       }
-      await store.linkIdentity(project, userId, pOther);
-      return pOther;
+      await merge({
+        project,
+        from: pOther!,
+        into: pUser!,
+        reason: explicit ? "alias" : "identify",
+        distinctIds,
+      });
+      return pUser!;
     }
-    if (pOther === pUser) return pUser!;
-    const distinctIds = [other, userId];
-    if (!explicit) {
-      const person = await store.getPerson(project, pOther!);
-      if (person?.identified) {
-        await notify(() =>
-          hooks.mergeRefused?.({
-            project,
-            from: pOther!,
-            into: pUser!,
-            reason: "identified",
-            distinctIds,
-          }),
-        );
-        return pUser!;
-      }
-    }
-    await merge({
-      project,
-      from: pOther!,
-      into: pUser!,
-      reason: explicit ? "alias" : "identify",
-      distinctIds,
-    });
-    return pUser!;
-  }
 
-  return {
-    store,
-    async apply(input) {
-      const { project, timestamp: at } = input;
-      let personId: string;
-      if (input.type === "alias" && input.previousId && input.userId) {
-        personId =
-          input.previousId === input.userId
-            ? (await store.ensurePerson(project, input.userId, at)).personId
-            : await tie(project, input.previousId, input.userId, at, true);
-      } else if (input.userId && input.anonymousId && input.userId !== input.anonymousId) {
-        personId = await tie(project, input.anonymousId, input.userId, at, false);
-      } else {
-        personId = (await store.ensurePerson(project, input.distinctId, at)).personId;
-      }
+    return {
+      store,
+      async apply(input) {
+        const { project, timestamp: at } = input;
+        let personId: string;
+        if (input.type === "alias" && input.previousId && input.userId) {
+          personId =
+            input.previousId === input.userId
+              ? (await store.ensurePerson(project, input.userId, at)).personId
+              : await tie(project, input.previousId, input.userId, at, true);
+        } else if (input.userId && input.anonymousId && input.userId !== input.anonymousId) {
+          personId = await tie(project, input.anonymousId, input.userId, at, false);
+        } else {
+          personId = (await store.ensurePerson(project, input.distinctId, at)).personId;
+        }
 
-      const patch: PersonPatch = { seenAt: at, ...traitPatch(input) };
-      if (input.userId) patch.identified = true;
-      await store.updatePerson(project, personId, patch);
+        const patch: PersonPatch = { seenAt: at, ...traitPatch(input) };
+        if (input.userId) patch.identified = true;
+        await store.updatePerson(project, personId, patch);
 
-      if (input.type === "group" && input.groupId) {
-        await store.upsertGroup(project, input.groupId, {
-          seenAt: at,
-          ...(input.traits && Object.keys(input.traits).length ? { set: input.traits } : {}),
-        });
-        await store.addGroupMember(project, input.groupId, personId, at);
-      }
+        if (input.type === "group" && input.groupId) {
+          await store.upsertGroup(project, input.groupId, {
+            seenAt: at,
+            ...(input.traits && Object.keys(input.traits).length ? { set: input.traits } : {}),
+          });
+          await store.addGroupMember(project, input.groupId, personId, at);
+        }
 
-      const groupId =
-        input.contextGroupId ??
-        (input.type === "group" ? input.groupId : await store.currentGroup(project, personId));
-      if (groupId && ACTIVITY_TYPES.includes(input.type)) {
-        await store.upsertGroup(project, groupId, { seenAt: at });
-      }
-      return { personId, groupId };
-    },
-  };
+        const groupId =
+          input.contextGroupId ??
+          (input.type === "group" ? input.groupId : await store.currentGroup(project, personId));
+        if (groupId && ACTIVITY_TYPES.includes(input.type)) {
+          await store.upsertGroup(project, groupId, { seenAt: at });
+        }
+        return { personId, groupId };
+      },
+    };
   }
 
   /** `fn` alone for `project` in this process (FIFO). */

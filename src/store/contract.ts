@@ -427,6 +427,23 @@ export interface DeletePersonResult {
   identities: number;
 }
 
+/** Options for `reconcilePersons()`. */
+export interface ReconcileOptions {
+  /**
+   * Persons created less than this long ago are never treated as empty: a writer in another
+   * process may be between creating a person and claiming its distinct id. Default 60 000 ms.
+   */
+  graceMs?: number;
+}
+
+/** Result of `rebuildRollups()`. */
+export interface RebuildRollupsResult {
+  /** `(day, event)` rollup rows the recount produced. */
+  rows: number;
+  /** Rows that were wrong (added, corrected or removed). */
+  fixed: number;
+}
+
 /** Result of `reconcilePersons()` (counts of repaired rows). */
 export interface ReconcileResult {
   /** Persons with no identity left (lost a creation race, or emptied by a racing re-point): deleted. */
@@ -527,10 +544,11 @@ export interface EventStore {
 
   // multi-writer (ADR 0015)
   /**
-   * Run `fn` holding the project's write lock, across processes, inside one transaction: `fn`
-   * receives a view of this store bound to that transaction, and every write made through the
-   * view commits (or rolls back, when `fn` throws) together. Writers of other projects are not
-   * blocked. Present when `capabilities.identityLocks` is true.
+   * Run `fn` holding the project's write lock, exclusive across processes: `fn` receives a view
+   * of this store to do its work through. On transactional stores (the SQL ones) the view is
+   * bound to one transaction, and every write made through it commits (or rolls back, when `fn`
+   * throws) together; MongoDB holds a lease (mutual exclusion, no rollback). Writers of other
+   * projects are not blocked. Present when `capabilities.identityLocks` is true.
    *
    * Use only the view inside `fn`: on a single-connection database a call on the outer store
    * waits for the transaction that `fn` is running in. The engine wraps each ingest batch's
@@ -538,12 +556,18 @@ export interface EventStore {
    */
   withProjectLock?<T>(project: string, fn: (store: EventStore) => Promise<T>): Promise<T>;
   /**
-   * Idempotent identity repair for stores without locks (`identityLocks: false`), where writers
-   * in different processes can race: deletes persons left without identities, re-points or
-   * re-creates persons for identities whose person is missing, and counts events that resolve to
-   * no person. Safe to run on a schedule while ingesting.
+   * Idempotent identity repair for stores where writers in different processes can race
+   * (ClickHouse) or a crash can leave a half-done step (MongoDB): deletes persons left without
+   * identities, re-points or re-creates persons for identities whose person is missing, and
+   * counts events that resolve to no person. Safe to run on a schedule while ingesting.
    */
-  reconcilePersons?(project: string): Promise<ReconcileResult>;
+  reconcilePersons?(project: string, options?: ReconcileOptions): Promise<ReconcileResult>;
+  /**
+   * Recount the project's daily rollups from its events and fix the rows that differ, for stores
+   * whose rollups are not updated in the insert's transaction (a crash between the two leaves
+   * them stale). Present when `capabilities.rollups` is true on such stores.
+   */
+  rebuildRollups?(project: string): Promise<RebuildRollupsResult>;
   close?(): Promise<void>;
 }
 

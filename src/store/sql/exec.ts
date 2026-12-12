@@ -55,7 +55,9 @@ export function pgExecutor(db: PgLikeDatabase): Executor {
  * `namespace:project`, released at COMMIT / ROLLBACK. Statements after it see everything the
  * previous holder committed (`READ COMMITTED`). A hash collision only over-serializes.
  */
-export function pgProjectLock(namespace: string): (exec: Executor, project: string) => Promise<void> {
+export function pgProjectLock(
+  namespace: string,
+): (exec: Executor, project: string) => Promise<void> {
   return async (exec, project) => {
     await exec.all(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${namespace}:${project}`}, 0)) AS locked`,
@@ -102,7 +104,8 @@ export function sqliteExecutor(
       try {
         const [row] = rowsOf(await db.all(sql.raw("PRAGMA busy_timeout")));
         const current = Number(row ? Object.values(row)[0] : 0);
-        if (!(current > 0)) await db.run(sql.raw(`PRAGMA busy_timeout = ${Math.floor(busyTimeoutMs)}`));
+        if (!(current > 0))
+          await db.run(sql.raw(`PRAGMA busy_timeout = ${Math.floor(busyTimeoutMs)}`));
       } catch {
         // A remote database (libsql over HTTP) may refuse PRAGMAs: its server handles locking.
       }

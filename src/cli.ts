@@ -1,7 +1,8 @@
 /**
  * `xtandard-events` CLI. Operates on the same event store and config storage your app uses:
  *
- * - the **event store** via `--store memory | sqlite:<file> | postgres:<url>` (or `EVENTS_STORE`;
+ * - the **event store** via `--store memory | sqlite:<file> | postgres:<url> | duckdb:<file> |
+ *   mongodb:<url> | clickhouse:<http url>` (or `EVENTS_STORE`;
  *   with neither, `DATABASE_URL` / `POSTGRES_URL` selects Postgres, else
  *   `sqlite:./.events/events.db`). SQLite runs on `bun:sqlite` under Bun and on `@libsql/client`
  *   under Node;
@@ -11,7 +12,7 @@
  *
  * Every command migrates the store first (idempotent). Commands: `serve` (ingest + API + panel),
  * `import` (Segment / Jitsu dumps → `ingest`), `export` (NDJSON), `projects list|create`,
- * `keys create|list|revoke`, `migrate`.
+ * `keys create|list|revoke`, `maintenance rebuild-rollups|reconcile` (ADR 0015), `migrate`.
  *
  * @module
  */
@@ -204,8 +205,49 @@ export async function openStore(spec: string): Promise<OpenedStore> {
       close: async () => pool.end(),
     };
   }
+  if (spec.startsWith("mongodb:")) {
+    // `mongodb:mongodb://…/db` (or `mongodb+srv://…`); the database is the URL's path.
+    const url = spec.slice("mongodb:".length);
+    if (!/^mongodb(\+srv)?:\/\//.test(url)) {
+      throw new UsageError(
+        '--store mongodb:<url> needs a URL (e.g. "mongodb:mongodb://localhost/app")',
+      );
+    }
+    const dbName = new URL(url.replace(/^mongodb(\+srv)?:/, "http:")).pathname.slice(1);
+    const { createMongoEventStore } =
+      await entry("store-mongodb")<typeof import("./entry-store-mongodb.ts")>();
+    const store = createMongoEventStore({ url, ...(dbName ? { dbName } : {}) });
+    return { store, description: `mongodb:${redact(url)}`, close: () => store.close() };
+  }
+  if (spec.startsWith("clickhouse:")) {
+    // `clickhouse:http(s)://user:password@host:8123/database`.
+    const raw = spec.slice("clickhouse:".length);
+    if (!/^https?:\/\//.test(raw)) {
+      throw new UsageError(
+        '--store clickhouse:<url> needs an HTTP URL (e.g. "clickhouse:http://localhost:8123/default")',
+      );
+    }
+    const u = new URL(raw);
+    const database = u.pathname.slice(1);
+    const username = decodeURIComponent(u.username);
+    const password = decodeURIComponent(u.password);
+    const { createClickhouseEventStore } =
+      await entry("store-clickhouse")<typeof import("./entry-store-clickhouse.ts")>();
+    const store = createClickhouseEventStore({
+      url: u.origin,
+      ...(database ? { database } : {}),
+      ...(username ? { username } : {}),
+      ...(password ? { password } : {}),
+    });
+    return {
+      store,
+      description: `clickhouse:${redact(raw)}`,
+      configFallback: "file",
+      close: async () => {},
+    };
+  }
   throw new UsageError(
-    `Unknown --store "${spec}" (expected memory, sqlite:<file>, postgres:<url> or duckdb:<file>)`,
+    `Unknown --store "${spec}" (expected memory, sqlite:<file>, postgres:<url>, duckdb:<file>, mongodb:<url> or clickhouse:<url>)`,
   );
 }
 
@@ -289,10 +331,17 @@ Commands:
   keys create --project <id> [--label <l>]
                                       Create a write key (printed).
   keys revoke <key>                   Revoke a write key.
-  migrate                             Create the event-store tables (every command does it too).
+  maintenance rebuild-rollups --project <id>
+                                      Recount the daily rollups from the events (MongoDB,
+                                      ClickHouse: a crash can leave them stale).
+  maintenance reconcile --project <id> [--grace-ms <n>]
+                                      Repair persons / identities left by racing writers or a
+                                      crash (ClickHouse, MongoDB); counts unresolved events.
+  migrate                            Create the event-store tables (every command does it too).
 
 Global options:
   --store <spec>                      memory | sqlite:<file> | postgres:<url> | duckdb:<file>
+                                      | mongodb:<url> | clickhouse:<http url>
                                       Env: EVENTS_STORE; else DATABASE_URL / POSTGRES_URL → postgres;
                                       else ${DEFAULT_STORE}.
   --storage <driver>                  Projects + write keys: ${STORAGE_DRIVERS.join(" | ")}
@@ -360,7 +409,7 @@ export interface CliIo {
   onServe?: (server: RunningServer) => void;
 }
 
-const COMMANDS = ["serve", "import", "export", "projects", "keys", "migrate"];
+const COMMANDS = ["serve", "import", "export", "projects", "keys", "maintenance", "migrate"];
 const CLI_ACTOR = { id: "cli", type: "system" as const, name: "xtandard-events CLI" };
 
 /** Most bytes per ingest call (Segment's batch limit is 500 KB). */
@@ -556,6 +605,37 @@ export async function run(argv: string[], io: CliIo = {}): Promise<number> {
           return 0;
         }
         throw new UsageError(`Unknown subcommand "keys ${sub ?? ""}" (list | create | revoke)`);
+      }
+      case "maintenance": {
+        const sub = _[1];
+        const usage =
+          "xtandard-events maintenance rebuild-rollups|reconcile --project <id> [--grace-ms <n>]";
+        if (sub !== "rebuild-rollups" && sub !== "reconcile") {
+          throw new UsageError(`Unknown subcommand "maintenance ${sub ?? ""}"\nUsage: ${usage}`);
+        }
+        required(flags, ["project"], usage);
+        const projectId = str(flags.project)!;
+        if (sub === "rebuild-rollups") {
+          const result = await events.maintenance.rebuildRollups(projectId);
+          if (flags.json === true) print(result);
+          else out(`rollups of ${projectId}: ${result.rows} rows, ${result.fixed} fixed\n`);
+          return 0;
+        }
+        const grace = str(flags["grace-ms"]);
+        if (grace !== undefined && !/^\d+$/.test(grace)) {
+          throw new UsageError(`--grace-ms must be a whole number of milliseconds, got "${grace}"`);
+        }
+        const result = await events.maintenance.reconcilePersons(
+          projectId,
+          grace === undefined ? {} : { graceMs: Number(grace) },
+        );
+        if (flags.json === true) print(result);
+        else {
+          out(
+            `persons of ${projectId}: ${result.emptyPersons} empty removed, ${result.danglingIdentities} dangling identities fixed, ${result.unresolvedEvents} unresolved events\n`,
+          );
+        }
+        return 0;
       }
     }
     return 1;
