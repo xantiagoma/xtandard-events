@@ -812,6 +812,29 @@ describe("linksAnalyticsSink: in the events store", () => {
     expect(funnel.overall.steps.map((x) => x.count)).toEqual([1, 0]); // different customers
   });
 
+  test("a project with a time zone still buckets by UTC day (links' buckets are UTC)", async () => {
+    const events = createEvents({
+      store: createMemoryEventStore(),
+      storage: createMemoryStorage(),
+      projects: [{ id: "links", timezone: "America/New_York" }],
+      now: () => B + 5 * D,
+    });
+    const s = linksAnalyticsSink(events, { project: "links" });
+    const f = fixture();
+    await s.ingest([f.e.c1]);
+    const r = await s.query({
+      tenant: f.acme,
+      from: iso(B - D),
+      to: iso(B + 3 * D),
+      interval: "day",
+    });
+    expect(r.totals.clicks).toBe(1);
+    expect(r.timeseries!.reduce((n, b) => n + b.clicks, 0)).toBe(1);
+    expect(r.timeseries!.map((b) => b.at)).toEqual(
+      [B - D, B, B + D, B + 2 * D].map((t) => new Date(t).toISOString()),
+    );
+  });
+
   test("bots: drop; custom identify; rejected events throw; long ids fit", async () => {
     const events = createEvents({
       store: createMemoryEventStore(),

@@ -572,7 +572,8 @@ export function linksAnalyticsSink(
         ],
       },
     ];
-    const base = { project, from: q.from, to: q.to, interval, where };
+    // Links' buckets are UTC days: never the project's zone (ADR 0014), or no label would match.
+    const base = { project, from: q.from, to: q.to, interval, where, timeZone: "UTC" };
     const [additive, uniques, uniquesByKey] = await Promise.all([
       events.query.trends({ ...base, series, ...(breakdown ? { breakdown } : {}) }),
       events.query.trends({ ...base, series: uniqueSeries }),

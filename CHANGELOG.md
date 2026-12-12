@@ -15,6 +15,8 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
   `significant` `false` (0/2 vs 2/2 was "significant" at p = 0.046). The interval of the lift is
   Newcombe's score interval (from the two Wilson intervals) instead of Wald's, so it is never
   zero-width at 0 % / 100 % and stays inside [-1, 1].
+- **bridges/links:** the sink queries trends in UTC, so a links project with a time zone no longer
+  returns all-zero timeseries next to correct totals.
 
 ## v0.4.0
 
