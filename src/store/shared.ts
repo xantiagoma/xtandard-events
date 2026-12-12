@@ -100,3 +100,22 @@ export function compareEventNames(
   const cmp = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
   return b.count - a.count || cmp(a.event, b.event) || cmp(a.type, b.type);
 }
+
+/**
+ * A per-key async mutex: calls with one key run one at a time, in call order (FIFO), in this
+ * process. The ClickHouse-dialect stores serialize a project's read-then-write steps with it.
+ */
+export function keyedMutex(): <T>(key: string, fn: () => Promise<T>) => Promise<T> {
+  const tails = new Map<string, Promise<unknown>>();
+  return async function lock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = tails.get(key) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.catch(() => undefined);
+    tails.set(key, tail);
+    try {
+      return await run;
+    } finally {
+      if (tails.get(key) === tail) tails.delete(key);
+    }
+  };
+}

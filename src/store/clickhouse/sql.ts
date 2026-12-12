@@ -20,6 +20,7 @@
 import { sqlTextOp, type CompiledCond, type CompiledWhere } from "@xtandard/lib/filters";
 import { ACTIVITY_TYPES, type EventType, type JsonObject, type StoredEvent } from "../../schema.ts";
 import type { CompiledFilter, FieldRef } from "../../reports/fields.ts";
+import { encodeCursor } from "../../reports/cursor.ts";
 import type { NormalizedEventList, NormalizedExport } from "../../reports/list.ts";
 import { byFirstCountThenValue, funnelSteps } from "../../reports/reference.ts";
 import { bucketMs, DAY_MS } from "../../reports/time.ts";
@@ -31,12 +32,15 @@ import {
   type NormalizedSeries,
   type NormalizedTrends,
 } from "../../reports/validate.ts";
+import { EVENT_NAME_WINDOW_MS, PROPERTY_KEY_SAMPLE } from "../shared.ts";
 import {
   NONE_VALUE,
   OTHER_VALUE,
+  type EventNameStat,
   type FunnelLine,
   type FunnelResult,
   type Interval,
+  type Page,
   type RetentionResult,
   type TrendsLine,
 } from "../contract.ts";
@@ -705,4 +709,141 @@ export function eventListWhere(
     if (q.where) conds.push(filterExpr(q.where, p));
   }
   return conds.join(" AND ");
+}
+
+/**
+ * `events()` over `src.events` (newest first, or the live `after` stream; see
+ * `referenceEvents`). `extra` adds a condition (e.g. a person's distinct ids).
+ */
+export async function chEvents(
+  src: ChReportSource,
+  q: NormalizedEventList,
+  extra: ((p: ChBinder) => string) | null = null,
+): Promise<Page<StoredEvent>> {
+  const p = src.binder();
+  const base = `FROM ${src.events} AS e WHERE ${eventListWhere(src, q, p)}${extra ? ` AND ${extra(p)}` : ""}`;
+  if (q.after !== null) {
+    if (q.after === "now") {
+      const [last] = await src.select(
+        `SELECT e.received_at AS received_at, e.id AS id ${base} ORDER BY e.received_at DESC, e.id DESC LIMIT 1`,
+        p.params,
+      );
+      return {
+        items: [],
+        next: encodeCursor(last ? [num(last.received_at), String(last.id)] : [0, ""]),
+      };
+    }
+    const [r, id] = q.after;
+    const rows = await src.select(
+      `SELECT ${EVENT_SELECT} ${base} AND (e.received_at > ${p.int(r)} OR (e.received_at = ${p.int(r)} AND e.id > ${p.str(id)})) ORDER BY e.received_at ASC, e.id ASC LIMIT ${q.limit}`,
+      p.params,
+    );
+    const items = rows.map(toStoredEvent);
+    const last = items.at(-1);
+    return { items, next: encodeCursor(last ? [last.receivedAt, last.id] : q.after) };
+  }
+  const seek = q.cursor
+    ? ` AND (e.timestamp < ${p.int(q.cursor[0])} OR (e.timestamp = ${p.int(q.cursor[0])} AND e.id < ${p.str(q.cursor[1])}))`
+    : "";
+  const rows = await src.select(
+    `SELECT ${EVENT_SELECT} ${base}${seek} ORDER BY e.timestamp DESC, e.id DESC LIMIT ${q.limit + 1}`,
+    p.params,
+  );
+  const items = rows.slice(0, q.limit).map(toStoredEvent);
+  const last = items.at(-1);
+  return {
+    items,
+    next: rows.length > q.limit && last ? encodeCursor([last.timestamp, last.id]) : null,
+  };
+}
+
+/** `exportEvents()` over `src.events`: oldest first, keyset pages of 500; `extra` as in {@link chEvents}. */
+export function chExport(
+  src: ChReportSource,
+  q: NormalizedExport,
+  extra: ((p: ChBinder) => string) | null = null,
+): AsyncIterable<StoredEvent> {
+  return (async function* () {
+    let after: [number, string] | null = null;
+    for (;;) {
+      const p = src.binder();
+      const seek = after
+        ? ` AND (e.timestamp > ${p.int(after[0])} OR (e.timestamp = ${p.int(after[0])} AND e.id > ${p.str(after[1])}))`
+        : "";
+      const rows = await src.select(
+        `SELECT ${EVENT_SELECT} FROM ${src.events} AS e WHERE ${eventListWhere(src, q, p)}${extra ? ` AND ${extra(p)}` : ""}${seek} ORDER BY e.timestamp ASC, e.id ASC LIMIT 500`,
+        p.params,
+      );
+      for (const r of rows) yield toStoredEvent(r);
+      if (rows.length < 500) return;
+      const last = toStoredEvent(rows.at(-1)!);
+      after = [last.timestamp, last.id];
+    }
+  })();
+}
+
+/**
+ * The bounded `eventNames()` scan: non-bot names over the 90 days up to the project's latest
+ * non-bot event (only `names` when given; stores with rollups pass the bookkeeping names).
+ */
+export async function chScanEventNames(
+  src: ChReportSource,
+  project: string,
+  names: readonly string[] | null,
+): Promise<EventNameStat[]> {
+  const p = src.binder();
+  const [latest] = await src.select(
+    `SELECT count() AS c, max(e.timestamp) AS mx FROM ${src.events} AS e WHERE e.project = ${p.str(project)} AND ${NOT_BOT}`,
+    p.params,
+  );
+  if (!latest || num(latest.c) === 0) return [];
+  const q = src.binder();
+  const only = names ? ` AND has(${q.strs(names)}, e.event)` : "";
+  const rows = await src.select(
+    `SELECT e.event AS event, e.type AS type, count() AS n, max(e.timestamp) AS last_seen FROM ${src.events} AS e WHERE e.project = ${q.str(project)}${only} AND e.timestamp >= ${q.int(num(latest.mx) - EVENT_NAME_WINDOW_MS)} AND ${NOT_BOT} GROUP BY e.event, e.type`,
+    q.params,
+  );
+  return rows.map((r) => ({
+    event: String(r.event),
+    type: r.type as EventType,
+    count: num(r.n),
+    lastSeen: num(r.last_seen),
+  }));
+}
+
+/** `propertyKeys()`: top-level `properties` keys of the latest 1000 non-bot events, sorted. */
+export async function chPropertyKeys(
+  src: ChReportSource,
+  project: string,
+  event?: string,
+  groupId?: string,
+): Promise<string[]> {
+  const p = src.binder();
+  const conds = [`e.project = ${p.str(project)}`, NOT_BOT];
+  if (event !== undefined) conds.push(`e.event = ${p.str(event)}`);
+  if (groupId !== undefined) conds.push(`e.group_id = ${p.str(groupId)}`);
+  const rows = await src.select(
+    `SELECT DISTINCT arrayJoin(JSONExtractKeys(s.properties)) AS key FROM (SELECT e.properties AS properties FROM ${src.events} AS e WHERE ${conds.join(" AND ")} ORDER BY e.timestamp DESC, e.id DESC LIMIT ${PROPERTY_KEY_SAMPLE}) AS s`,
+    p.params,
+  );
+  return rows.map((r) => String(r.key)).sort(cmpStr);
+}
+
+/**
+ * An identity map inlined as a subquery yielding `(distinct_id, person_id)` (for SQL APIs that
+ * can't join the identity tables, e.g. Tinybird with a companion store). `person_id` is
+ * `Nullable`, so a `LEFT JOIN` miss is NULL whatever `join_use_nulls` says.
+ */
+export function inlineIdentities(map: Iterable<readonly [string, string]>, p: ChBinder): string {
+  const rows = [...map].map(([d, u]) => `(${p.str(d)}, ${p.str(u)})`);
+  return `SELECT tupleElement(x, 1) AS distinct_id, tupleElement(x, 2) AS person_id FROM (SELECT arrayJoin(CAST([${rows.join(", ")}], 'Array(Tuple(String, Nullable(String)))')) AS x)`;
+}
+
+/** Persons inlined as a subquery yielding `(id, first_seen)` (retention's default cohort). */
+export function inlinePersons(
+  persons: Iterable<{ id: string; firstSeen: number }>,
+  p: ChBinder,
+): string {
+  const rows = [...persons].map((x) => `(${p.str(x.id)}, ${p.int(x.firstSeen)})`);
+  return `SELECT tupleElement(x, 1) AS id, tupleElement(x, 2) AS first_seen FROM (SELECT arrayJoin(CAST([${rows.join(", ")}], 'Array(Tuple(String, Int64))')) AS x)`;
 }
