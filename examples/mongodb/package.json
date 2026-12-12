@@ -1,0 +1,12 @@
+{
+  "name": "example-mongodb",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "bun run src/demo.ts"
+  },
+  "dependencies": {
+    "@xtandard/events": "file:../..",
+    "mongodb": "^6.10.0"
+  }
+}

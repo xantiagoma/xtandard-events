@@ -141,6 +141,16 @@
         "default": "./dist/entry-store-clickhouse.cjs"
       }
     },
+    "./store/mongodb": {
+      "import": {
+        "types": "./dist/entry-store-mongodb.d.mts",
+        "default": "./dist/entry-store-mongodb.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-store-mongodb.d.cts",
+        "default": "./dist/entry-store-mongodb.cjs"
+      }
+    },
     "./storage/memory": {
       "import": {
         "types": "./dist/entry-storage-memory.d.mts",
@@ -487,6 +497,7 @@
     "examples:browser": "bun scripts/example.ts browser",
     "examples:widget": "bun scripts/example.ts widget",
     "examples:clickhouse": "bun scripts/example.ts clickhouse",
+    "examples:mongodb": "bun scripts/example.ts mongodb",
     "examples:postgres": "bun scripts/example.ts postgres",
     "examples:mysql": "bun scripts/example.ts mysql",
     "examples:timescale": "bun scripts/example.ts timescale",
