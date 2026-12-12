@@ -79,6 +79,10 @@ export const EXAMPLES: Record<string, ExampleConfig> = {
     "clickhouse",
     "the ClickHouse store over fetch: migrate, ingest, every report, plain SQL, a GDPR erase (needs CLICKHOUSE_URL)",
   ),
+  mongodb: script(
+    "mongodb",
+    "the MongoDB store on MONGO_URL: migrate, ingest, every report, an aggregation pipeline, a GDPR erase (skips without it)",
+  ),
   ecosystem: script(
     "ecosystem",
     "webhooks destinations, usage metering, audit of a GDPR erase, an A/B test from flag exposures (in-memory fakes)",

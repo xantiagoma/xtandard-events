@@ -213,10 +213,11 @@ instead of people. → [Identity](./docs/IDENTITY.md)
 | `@xtandard/events/store/timescale`  | `createTimescaleEventStore({ db })`   | TimescaleDB: the Postgres store with events as a hypertable              |
 | `@xtandard/events/store/duckdb`     | `createDuckdbEventStore({ path })`    | in-process DuckDB (`@duckdb/node-api`), Parquet export / import          |
 | `@xtandard/events/store/clickhouse` | `createClickhouseEventStore({ url })` | ClickHouse over its HTTP interface (`fetch`, no driver), 23.3+ / Cloud   |
+| `@xtandard/events/store/mongodb`    | `createMongoEventStore({ db })`       | MongoDB 6.0+ (`mongodb` driver), every report an aggregation pipeline    |
 | `@xtandard/events/store/memory`     | `createMemoryEventStore()`            | tests, demos — the reference implementation                              |
 
-`migrate()` creates the tables (or take the Drizzle schemas into drizzle-kit); `store.kv()` keeps
-project config on the same database. Projects and write keys can also live on any of the family's
+`migrate()` creates the tables (or take the Drizzle schemas into drizzle-kit; MongoDB: the
+indexes); `store.kv()` keeps project config on the same database. Projects and write keys can also live on any of the family's
 ten KV drivers (`@xtandard/events/storage/*`). → [Event stores](./docs/STORE.md) ·
 [Storage](./docs/STORAGE.md)
 
