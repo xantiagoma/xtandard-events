@@ -26,6 +26,10 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
   amendment): a hook writing to another project no longer hangs forever on SQLite, PGlite or a
   single MySQL connection, and a MySQL deadlock retry no longer runs the hook twice. A locked scope
   commits its identity steps so far, asks the hook, and re-runs with the decision cached.
+- **store/clickhouse:** `consistency: "sequential"` sends `select_sequential_consistency=1` with
+  every request, so dedupe and identity reads see the last insert on ClickHouse Cloud and behind
+  load balancers (default `"eventual"`: nothing extra, right for one server). STORE.md no longer
+  claims Cloud works as is and gives the `insert_quorum` settings for self-managed replicas.
 
 ## v0.4.0
 

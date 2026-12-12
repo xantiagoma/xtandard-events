@@ -21,6 +21,18 @@ export interface ClickhouseHttpOptions {
   fetch?: typeof fetch;
   /** Extra ClickHouse settings sent with every request. */
   settings?: Record<string, string>;
+  /**
+   * Read-after-write across replicas. `"eventual"` (default) sends nothing extra: right for a
+   * single server, where every read sees every finished insert. `"sequential"` sends
+   * `select_sequential_consistency=1`, so a read sees every insert that finished before it on any
+   * replica — use it on ClickHouse Cloud (SharedMergeTree, where it is cheap: inserts are already
+   * quorum writes) and behind any load balancer, or the store's read-then-insert steps (dedupe,
+   * identity) can read a lagging replica. On a self-managed `Replicated*` cluster it only covers
+   * quorum inserts: add `settings: { insert_quorum: "auto", insert_quorum_parallel: "0" }`
+   * (sequential consistency needs non-parallel quorum inserts, which refuse a concurrent insert into
+   * the same table while one is pending), or pin each process to one replica.
+   */
+  consistency?: "eventual" | "sequential";
 }
 
 /** A failed ClickHouse request (HTTP status and the server's message). */
@@ -64,7 +76,15 @@ export function createClickhouseHttp(options: ClickhouseHttpOptions): Clickhouse
     "Content-Type": "text/plain; charset=utf-8",
   };
   if (options.password !== undefined) headers["X-ClickHouse-Key"] = options.password;
-  const settings = { ...BASE_SETTINGS, ...options.settings };
+  const consistency = options.consistency ?? "eventual";
+  if (consistency !== "eventual" && consistency !== "sequential") {
+    throw new TypeError(`consistency must be "eventual" or "sequential"`);
+  }
+  const settings = {
+    ...BASE_SETTINGS,
+    ...(consistency === "sequential" ? { select_sequential_consistency: "1" } : {}),
+    ...options.settings,
+  };
 
   async function request(
     sql: string,

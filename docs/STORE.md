@@ -385,10 +385,21 @@ const events = createEvents({ store, storage }); // config on any kit KV storage
   server-side query parameter (`{p0:String}` + `param_p0=…`), never spliced into SQL; inserts are
   `JSONEachRow`. `settings` adds ClickHouse settings to every request.
 - **Versions.** Tested on `clickhouse/clickhouse-server:24` (CI and locally); needs 23.3+
-  (lightweight `DELETE`, `ReplacingMergeTree(version, is_deleted)`, window functions). ClickHouse
-  Cloud works as is (its `MergeTree`s are replicated; the store disables insert block dedupe so
-  repeated rollup deltas aren't dropped). `clickhouseSchema({ enginePrefix: "Replicated" })` emits
-  `Replicated*` engines for a self-managed cluster with default replica macros.
+  (lightweight `DELETE`, `ReplacingMergeTree(version, is_deleted)`, window functions).
+  `clickhouseSchema({ enginePrefix: "Replicated" })` emits `Replicated*` engines for a self-managed
+  cluster with default replica macros.
+- **Replicas: `consistency`.** The store's dedupe and identity steps read, then insert, over
+  separate requests. On one server every read sees every finished insert, so the default
+  (`consistency: "eventual"`, nothing extra sent) is right. With **replicas behind a load
+  balancer** — ClickHouse Cloud (SharedMergeTree) or a `Replicated*` cluster — a read may land on a
+  replica that hasn't got the last insert yet: a split person for one distinct id, a duplicate
+  event from a retried batch. Set `consistency: "sequential"` there: every request carries
+  `select_sequential_consistency=1`. On Cloud that is all it takes (inserts are already quorum
+  writes; it adds some Keeper load per read; the store also disables insert block dedupe so
+  repeated rollup deltas aren't dropped). On a self-managed `Replicated*` cluster it only covers
+  quorum inserts: add `settings: { insert_quorum: "auto", insert_quorum_parallel: "0" }` (a pending
+  quorum insert then refuses a concurrent one into the same table), or pin each process to one
+  replica (session stickiness) instead.
 - **Capabilities.** Everything: rollups, trends, funnels, retention, timelines, `exactUniques`
   (`uniqExact`), `sql`.
 - `tablePrefix` (default `xtandard_events_`) names the tables; `clickhouseSchema()` returns the DDL
