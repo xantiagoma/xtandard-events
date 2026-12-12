@@ -82,7 +82,8 @@ the [CLI](./CLI.md).
 query engine reads — DuckDB, ClickHouse, BigQuery, Snowflake, Spark, pandas / Polars, Athena. A
 month of events is a single compressed file you can drop in a bucket and query in place.
 
-**With the DuckDB store** (`capabilities.parquet`), export and import are native:
+**With the DuckDB store** (`capabilities.parquet`), export and import are native — and over HTTP, `GET /api/projects/:p/export?format=parquet&from&to` (action
+`export:run`) streams the file (a temporary file, removed once sent):
 
 ```ts
 // A month to a local file (zstd), or straight to a bucket.

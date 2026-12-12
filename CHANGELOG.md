@@ -3,6 +3,14 @@
 All notable changes to `@xtandard/events`. Versions follow ZeroVer (`0.x`); entries are generated
 from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)).
 
+## Unreleased
+
+### 🚀 Enhancements
+
+- **server:** `GET /api/projects/:p/export?format=parquet` streams a Parquet file on stores with
+  `capabilities.parquet` (DuckDB; `501` otherwise), through a private temporary file removed once
+  sent; `format` defaults to `ndjson`.
+
 ## v0.5.0
 
 [compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.4.0...v0.5.0)

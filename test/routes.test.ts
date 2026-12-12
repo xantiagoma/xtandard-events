@@ -259,6 +259,9 @@ describe("query + admin API", () => {
     expect(lines[0]!.timestamp).toBeLessThan(lines[6]!.timestamp);
     expect((await handler.fetch(req("/api/projects/nope/export"))).status).toBe(404);
     expect((await handler.fetch(req("/api/projects/app/export?from=garbage"))).status).toBe(400);
+    expect((await handler.fetch(req("/api/projects/app/export?format=csv"))).status).toBe(400);
+    // The memory store has no Parquet: 501.
+    expect((await handler.fetch(req("/api/projects/app/export?format=parquet"))).status).toBe(501);
   });
 
   test("projects + write keys CRUD", async () => {

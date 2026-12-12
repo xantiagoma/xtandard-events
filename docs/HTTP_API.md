@@ -88,43 +88,43 @@ INVALID_MESSAGE` / `413 MESSAGE_TOO_LARGE` on the single-message routes.
 Every `/api/*` route is authorized with an action and a resource `{ type, project, id? }`
 ([AUTHORIZATION.md](./AUTHORIZATION.md)). Paths are relative to `basePath`.
 
-| Method + path                               | Action                | Returns                                                                                      |
-| ------------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------- |
-| `GET /config`, `GET /api/config`            | —                     | The panel bootstrap (below)                                                                  |
-| `GET /api/projects`                         | `projects:read`       | `{ projects }` (stored + declared in code, filtered by `events:read`)                        |
-| `POST /api/projects`                        | `projects:write`      | `201` the project. Body `{ id, name?, ipMode?, botMode?, clientGroups?, timezone? }`         |
-| `GET /api/projects/:p`                      | `projects:read`       | The project                                                                                  |
-| `PATCH /api/projects/:p`                    | `projects:write`      | The project. Body `{ name?, ipMode?, botMode?, clientGroups?, timezone? }`; declared → `423` |
-| `DELETE /api/projects/:p`                   | `projects:delete`     | `204`; its keys, events and persons are gone                                                 |
-| `GET /api/projects/:p/keys`                 | `keys:read`           | `{ keys }` (revoked ones included, `revokedAt` set)                                          |
-| `POST /api/projects/:p/keys`                | `keys:write`          | `201` the `WriteKey` (with `key`). Body `{ label? }`                                         |
-| `DELETE /api/projects/:p/keys/:key`         | `keys:write`          | The revoked `WriteKey` (soft: kept, ingest with it → `401`)                                  |
-| `POST /api/projects/:p/viewer-tokens`       | `viewer-token:create` | `201 { token, project, group?, allow, expiresAt }`; `expiresIn` above `maxExpiresIn` → `400` |
-| `POST /api/projects/:p/trends`              | `events:read`         | `TrendsResult` ([STORE.md](./STORE.md))                                                      |
-| `POST /api/projects/:p/funnel`              | `events:read`         | `FunnelResult`; `501` when the store has no funnels                                          |
-| `POST /api/projects/:p/retention`           | `events:read`         | `RetentionResult`                                                                            |
-| `POST /api/projects/:p/paths`               | `events:read`         | `PathsResult` ([REPORTS.md](./REPORTS.md#paths)); `501` when the store has no paths          |
-| `GET /api/projects/:p/cohorts`              | `events:read`         | `{ cohorts }` by name ([REPORTS.md](./REPORTS.md#saved-cohorts))                             |
-| `POST /api/projects/:p/cohorts`             | `cohorts:write`       | `201` the `Cohort`. Body `{ name, description?, filter }`                                    |
-| `POST /api/projects/:p/cohorts/preview`     | `events:read`         | `{ items, next, size }` of an unsaved `{ filter, asOf?, limit? }`; ids need `persons:read`   |
-| `GET /api/projects/:p/cohorts/:id`          | `events:read`         | The `Cohort`                                                                                 |
-| `PATCH /api/projects/:p/cohorts/:id`        | `cohorts:write`       | The `Cohort`. Body `{ name?, description?, filter? }` (`description: ""` clears it)          |
-| `DELETE /api/projects/:p/cohorts/:id`       | `cohorts:write`       | `204`                                                                                        |
-| `GET /api/projects/:p/cohorts/:id/members`  | `persons:read`        | `{ items, next, size }` person ids; `cursor`, `limit` (≤ 1000), `asOf`; also `events:read`   |
-| `POST /api/projects/:p/experiments`         | `events:read`         | `ExperimentReport` of a flag ([ECOSYSTEM.md](./ECOSYSTEM.md#flags--bridgesflags))            |
-| `GET /api/projects/:p/events`               | `events:read`         | `{ items, next }` newest first, or the live stream (`after`)                                 |
-| `GET /api/projects/:p/event-names`          | `events:read`         | `{ events: [{ event, type, count, lastSeen }] }` (bounded, cached 10 s)                      |
-| `GET /api/projects/:p/property-keys?event=` | `events:read`         | `{ keys }`: `properties.<key>` paths (a group viewer: its account's)                         |
-| `GET /api/projects/:p/catalog`              | `events:read`         | `{ events, unknown, onViolation }` (the tracking plan)                                       |
-| `GET /api/projects/:p/export?from&to`       | `export:run`          | NDJSON stream, oldest first, bots included                                                   |
-| `GET /api/projects/:p/persons`              | `persons:read`        | `{ items, next }`; `search`, `groupId`, `cursor`, `limit`                                    |
-| `GET /api/projects/:p/persons/:id`          | `persons:read`        | The person                                                                                   |
-| `GET /api/projects/:p/persons/:id/events`   | `persons:read`        | Its timeline (every distinct id), newest first                                               |
-| `DELETE /api/projects/:p/persons/:id`       | `persons:write`       | GDPR erase: `{ events, identities }` deleted                                                 |
-| `GET /api/projects/:p/persons/:id/export`   | `persons:export`      | GDPR access: `{ person, groups, events }` as a JSON download (streamed)                      |
-| `GET /api/projects/:p/groups`               | `persons:read`        | Accounts `{ items, next }`; `search`, `cursor`, `limit`                                      |
-| `GET /api/projects/:p/groups/:id`           | `persons:read`        | The account (`memberCount`, traits)                                                          |
-| `GET /api/projects/:p/groups/:id/events`    | `persons:read`        | The account's events, newest first                                                           |
+| Method + path                                | Action                | Returns                                                                                                                            |
+| -------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /config`, `GET /api/config`             | —                     | The panel bootstrap (below)                                                                                                        |
+| `GET /api/projects`                          | `projects:read`       | `{ projects }` (stored + declared in code, filtered by `events:read`)                                                              |
+| `POST /api/projects`                         | `projects:write`      | `201` the project. Body `{ id, name?, ipMode?, botMode?, clientGroups?, timezone? }`                                               |
+| `GET /api/projects/:p`                       | `projects:read`       | The project                                                                                                                        |
+| `PATCH /api/projects/:p`                     | `projects:write`      | The project. Body `{ name?, ipMode?, botMode?, clientGroups?, timezone? }`; declared → `423`                                       |
+| `DELETE /api/projects/:p`                    | `projects:delete`     | `204`; its keys, events and persons are gone                                                                                       |
+| `GET /api/projects/:p/keys`                  | `keys:read`           | `{ keys }` (revoked ones included, `revokedAt` set)                                                                                |
+| `POST /api/projects/:p/keys`                 | `keys:write`          | `201` the `WriteKey` (with `key`). Body `{ label? }`                                                                               |
+| `DELETE /api/projects/:p/keys/:key`          | `keys:write`          | The revoked `WriteKey` (soft: kept, ingest with it → `401`)                                                                        |
+| `POST /api/projects/:p/viewer-tokens`        | `viewer-token:create` | `201 { token, project, group?, allow, expiresAt }`; `expiresIn` above `maxExpiresIn` → `400`                                       |
+| `POST /api/projects/:p/trends`               | `events:read`         | `TrendsResult` ([STORE.md](./STORE.md))                                                                                            |
+| `POST /api/projects/:p/funnel`               | `events:read`         | `FunnelResult`; `501` when the store has no funnels                                                                                |
+| `POST /api/projects/:p/retention`            | `events:read`         | `RetentionResult`                                                                                                                  |
+| `POST /api/projects/:p/paths`                | `events:read`         | `PathsResult` ([REPORTS.md](./REPORTS.md#paths)); `501` when the store has no paths                                                |
+| `GET /api/projects/:p/cohorts`               | `events:read`         | `{ cohorts }` by name ([REPORTS.md](./REPORTS.md#saved-cohorts))                                                                   |
+| `POST /api/projects/:p/cohorts`              | `cohorts:write`       | `201` the `Cohort`. Body `{ name, description?, filter }`                                                                          |
+| `POST /api/projects/:p/cohorts/preview`      | `events:read`         | `{ items, next, size }` of an unsaved `{ filter, asOf?, limit? }`; ids need `persons:read`                                         |
+| `GET /api/projects/:p/cohorts/:id`           | `events:read`         | The `Cohort`                                                                                                                       |
+| `PATCH /api/projects/:p/cohorts/:id`         | `cohorts:write`       | The `Cohort`. Body `{ name?, description?, filter? }` (`description: ""` clears it)                                                |
+| `DELETE /api/projects/:p/cohorts/:id`        | `cohorts:write`       | `204`                                                                                                                              |
+| `GET /api/projects/:p/cohorts/:id/members`   | `persons:read`        | `{ items, next, size }` person ids; `cursor`, `limit` (≤ 1000), `asOf`; also `events:read`                                         |
+| `POST /api/projects/:p/experiments`          | `events:read`         | `ExperimentReport` of a flag ([ECOSYSTEM.md](./ECOSYSTEM.md#flags--bridgesflags))                                                  |
+| `GET /api/projects/:p/events`                | `events:read`         | `{ items, next }` newest first, or the live stream (`after`)                                                                       |
+| `GET /api/projects/:p/event-names`           | `events:read`         | `{ events: [{ event, type, count, lastSeen }] }` (bounded, cached 10 s)                                                            |
+| `GET /api/projects/:p/property-keys?event=`  | `events:read`         | `{ keys }`: `properties.<key>` paths (a group viewer: its account's)                                                               |
+| `GET /api/projects/:p/catalog`               | `events:read`         | `{ events, unknown, onViolation }` (the tracking plan)                                                                             |
+| `GET /api/projects/:p/export?from&to&format` | `export:run`          | NDJSON stream, oldest first, bots included; `format=parquet` streams a Parquet file (stores with `capabilities.parquet`, else 501) |
+| `GET /api/projects/:p/persons`               | `persons:read`        | `{ items, next }`; `search`, `groupId`, `cursor`, `limit`                                                                          |
+| `GET /api/projects/:p/persons/:id`           | `persons:read`        | The person                                                                                                                         |
+| `GET /api/projects/:p/persons/:id/events`    | `persons:read`        | Its timeline (every distinct id), newest first                                                                                     |
+| `DELETE /api/projects/:p/persons/:id`        | `persons:write`       | GDPR erase: `{ events, identities }` deleted                                                                                       |
+| `GET /api/projects/:p/persons/:id/export`    | `persons:export`      | GDPR access: `{ person, groups, events }` as a JSON download (streamed)                                                            |
+| `GET /api/projects/:p/groups`                | `persons:read`        | Accounts `{ items, next }`; `search`, `cursor`, `limit`                                                                            |
+| `GET /api/projects/:p/groups/:id`            | `persons:read`        | The account (`memberCount`, traits)                                                                                                |
+| `GET /api/projects/:p/groups/:id/events`     | `persons:read`        | The account's events, newest first                                                                                                 |
 
 Reports take the engine's queries as JSON bodies (`project` comes from the path):
 
