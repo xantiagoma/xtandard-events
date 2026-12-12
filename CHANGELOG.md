@@ -3,10 +3,26 @@
 All notable changes to `@xtandard/events`. Versions follow ZeroVer (`0.x`); entries are generated
 from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)).
 
-## Unreleased
+## v0.5.0
+
+[compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.4.0...v0.5.0)
 
 ### 🚀 Enhancements
 
+- **reports:** unordered funnels (`order: "unordered"`: steps in any order within the window),
+  saved cohorts (`did` / `didNot` with counts and windows, trait filters, `and` / `or`; stored on the
+  config storage; `cohort` on trends, funnels and retention; `events.cohorts.*`, HTTP routes, a
+  `cohorts:write` action) and paths / flows (`query.paths`: nodes, links with average times,
+  drop-off, top-N per step) — ADR 0016, hand-computed fixtures, on every store that can (flags
+  otherwise). Panel: Cohorts and Paths (SVG Sankey) views, a cohort picker, an any-order switch;
+  React `usePaths`, `useCohorts`, `useCohortMembers`.
+- **store/tinybird:** Tinybird event store (Events API writes, Query API reads with the shared
+  ClickHouse-SQL builder), identity through a companion store (`src/store/companion.ts`); live
+  conformance on `tinybird-local` in CI.
+- **store/analytics-engine:** Cloudflare Workers Analytics Engine store (sampled; trends, event
+  lists and timelines; no funnels / retention), identity through a companion; tested through a fake
+  SQL API on ClickHouse.
+- **store:** capability flags `dedupe` and `deletes`; the conformance suite skips by flag.
 - **bridges/audit:** `EVENTS_AUDIT_ACTIONS` (and `eventsAuditActions(prefix)`) — the bridge's
   action catalog, shaped like `@xtandard/audit`'s action specs, for
   `defineActions({ ...mine, ...EVENTS_AUDIT_ACTIONS })`; a test checks every emitted action is in
@@ -41,6 +57,9 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
   `PostgresEventsStorage`, `RedisEventsStorage`, `MongoEventsStorage`, `LibsqlEventsStorage`,
   `SqliteEventsStorage`, `DrizzleEventsStorage` and `CloudflareKvEventsStorage` are interfaces
   extending the kit's, and `createUnstorageStorage` returns the new `UnstorageEventsStorage`.
+- **deps:** `@xtandard/lib` is now `>=0.9.0 <1` (was `^0.9.0`, which excludes 0.10 under ZeroVer):
+  an app on a newer 0.x lib gets one copy, not two with clashing types. A `Compat` workflow
+  type-checks and tests against the latest lib and kit (on every push and weekly).
 - **deps:** `@xtandard/kit` `^0.1.5` (its `fix-elysia2-types` re-exports the pack's declarations;
   `scripts/link-declarations.ts` composes with it).
 - **ci:** `bun run test:consumer` (a job after `build`) type-checks a consumer of the packed tarball

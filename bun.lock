@@ -6,7 +6,7 @@
       "name": "@xtandard/events",
       "dependencies": {
         "@xtandard/kit": "^0.1.5",
-        "@xtandard/lib": "^0.9.0",
+        "@xtandard/lib": ">=0.9.0 <1",
         "valibot": "^1.0.0",
         "wouter": "^3.10.0",
       },
