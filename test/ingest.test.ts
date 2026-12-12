@@ -387,7 +387,11 @@ describe("ip", () => {
   test("truncateIp and dailySalt (links semantics)", () => {
     expect(truncateIp("203.0.113.42")).toBe("203.0.113.0");
     expect(truncateIp("2001:db8:85a3:0:0:8a2e:370:7334")).toBe("2001:db8:85a3::");
-    expect(truncateIp("1.2.3")).toBe("1.2.3");
+    expect(truncateIp("fe80::1%eth0")).toBe("fe80:0:0::");
+    // Fails closed (kit 0.1.4): a value that is not an address is never passed through.
+    for (const bad of ["1.2.3", "garbage", "256.1.1.1", "1::2::3", ""]) {
+      expect(truncateIp(bad)).toBeUndefined();
+    }
     expect(dailySalt("s", Date.UTC(2026, 0, 2, 23, 59))).toBe("s:2026-01-02");
     expect(dailySalt(undefined, 0)).toMatch(/^[0-9a-f]{32}:1970-01-01$/);
   });
