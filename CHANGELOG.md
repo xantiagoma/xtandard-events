@@ -3,7 +3,14 @@
 All notable changes to `@xtandard/events`. Versions follow ZeroVer (`0.x`); entries are generated
 from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)).
 
-## Unreleased
+## v0.1.1
+
+[compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.1.0...v0.1.1)
+
+### 🚀 Enhancements
+
+- **store:** optional capability flags for the 0.2 stores: `parquet`, `identity`
+  (`"native" | "companion"`), `timeZones`, `sampled`. All default to today's behaviour; see ADR 0013.
 
 ### 🩹 Fixes
 
@@ -15,7 +22,7 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
   `2001:db8:1::`), and IPv4-mapped addresses as IPv4. `clientIp` no longer stops at an empty
   forwarding header. Both come from the kit.
 
-### 🏡 Chore
+### 💅 Refactors
 
 - **deps:** `@xtandard/kit` `^0.1.3`. The bot, client-IP, IP-hash and geo helpers are now
   `@xtandard/kit/server/request-meta`'s, and `@xtandard/events` re-exports them under the same
