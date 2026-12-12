@@ -507,14 +507,15 @@
   "scripts": {
     "build": "bun run build:lib && bun run build:elysia2-types && bun run build:ui && bun run build:react",
     "build:lib": "vp pack",
-    "build:elysia2-types": "tsc -p tsconfig.elysia2.build.json && xtandard-kit fix-elysia2-types",
+    "build:elysia2-types": "tsc -p tsconfig.elysia2.build.json && xtandard-kit fix-elysia2-types && bun scripts/link-declarations.ts dist/types-elysia2 src/entry-elysia2.ts",
     "build:ui": "vite build --config vite.ui.config.ts",
     "dev:ui": "vite --config vite.ui.config.ts",
-    "build:react": "vite build --config vite.react.config.ts && xtandard-kit scope-embed-css --scope xtandard-events && tsc -p tsconfig.react.json",
+    "build:react": "vite build --config vite.react.config.ts && xtandard-kit scope-embed-css --scope xtandard-events && tsc -p tsconfig.react.json && bun scripts/link-declarations.ts dist/types-react src/entry-react-embed.ts",
     "test": "vp test run",
     "test:coverage": "vp test run --coverage",
     "test:bun": "bun test ./test/*.bun.test.ts",
     "test:e2e": "playwright test",
+    "test:consumer": "bun scripts/consumer-types.ts",
     "screenshots": "bun scripts/screenshots.ts",
     "lint": "vp lint",
     "format": "vp fmt",
@@ -548,7 +549,7 @@
     "examples:demos": "bun scripts/example.ts all --demo"
   },
   "dependencies": {
-    "@xtandard/kit": "^0.1.4",
+    "@xtandard/kit": "^0.1.5",
     "@xtandard/lib": "^0.9.0",
     "valibot": "^1.0.0",
     "wouter": "^3.10.0"
@@ -572,7 +573,7 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
     "@vitest/coverage-v8": "^4.1.6",
-    "@xtandard/audit": "^0.3.0",
+    "@xtandard/audit": "^0.3.1",
     "changelogen": "^0.6.2",
     "clsx": "^2.1",
     "drizzle-orm": "^0.45.2",

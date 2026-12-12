@@ -11,9 +11,11 @@
 export {
   createMysqlEventStore,
   eventsMysqlSchema,
+  type EventsMysqlSchema,
   type EventsMysqlSchemaOptions,
   type MysqlEventStoreOptions,
 } from "./store/mysql.ts";
 export type { MysqlCollation } from "./store/sql/dialect-mysql.ts";
-export type { DrizzleEventStore, TableNames } from "./store/drizzle-types.ts";
+export type { DrizzleEventStore, DrizzleEventsStorage, TableNames } from "./store/drizzle-types.ts";
+export type { DrizzleKvTable } from "./drizzle/table.ts";
 export { DEFAULT_TABLE_PREFIX } from "./store/sql/schema.ts";

@@ -50,16 +50,21 @@ export {
 export {
   KeyCollisionError,
   type DrizzleDialect,
-  type DrizzleKvTable,
   type DrizzleStorageOptions,
 } from "@xtandard/kit/storage/drizzle";
+export type { DrizzleKvTable } from "../drizzle/table.ts";
 
 /**
  * A compare-and-swap capable storage over a Drizzle table. For push
  * change-notifications, compose it with `withWatch` + a change source (e.g.
  * `pgListenNotify`) — `watch` is orthogonal to the adapter.
+ *
+ * The kit's `DrizzleKvStorage`, declared here so a host that emits declarations
+ * (`export const storage = createDrizzleStorage(…)`, `store.kv()`) can name it
+ * through `@xtandard/events` (with an isolated install the kit is not importable
+ * from the host: TS2742 / TS2883).
  */
-export type DrizzleEventsStorage = kit.DrizzleKvStorage;
+export interface DrizzleEventsStorage extends kit.DrizzleKvStorage {}
 
 /**
  * Create a Drizzle-backed {@link DrizzleEventsStorage}. No DDL, no
