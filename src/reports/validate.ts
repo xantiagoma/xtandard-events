@@ -19,6 +19,7 @@ import {
 } from "../store/contract.ts";
 import { compileWhere, requireField, type CompiledFilter, type FieldRef } from "./fields.ts";
 import { DAY_MS, toMs } from "./time.ts";
+import { bucketGrid, normalizeTimeZone, UTC, type BucketGrid } from "./zone.ts";
 
 /** The pseudo event matching any activity event (track / page / screen). */
 export const ANY_EVENT = "$any";
@@ -39,7 +40,10 @@ export const DEFAULT_BREAKDOWN_LIMIT = 10;
 export const MAX_BREAKDOWN_LIMIT = 50;
 
 /** The limits validation needs (a store's capabilities). */
-export type ReportLimits = Pick<EventStoreCapabilities, "maxFunnelSteps" | "maxRangeDays">;
+export type ReportLimits = Pick<
+  EventStoreCapabilities,
+  "maxFunnelSteps" | "maxRangeDays" | "timeZones"
+>;
 
 /** A validated breakdown. */
 export interface NormalizedBreakdown {
@@ -69,6 +73,10 @@ export interface NormalizedTrends {
   interval: Interval;
   series: NormalizedSeries[];
   breakdown: NormalizedBreakdown | null;
+  /** The IANA zone the buckets follow (`"UTC"` by default). */
+  timeZone: string;
+  /** The buckets of `[from, to)` in `timeZone` (ADR 0014). */
+  grid: BucketGrid;
 }
 
 /** A validated funnel step. */
@@ -100,6 +108,13 @@ export interface NormalizedRetention {
   returnEvent: string;
   periods: number;
   where: CompiledFilter | null;
+  /** The IANA zone the cohorts and periods follow (`"UTC"` by default). */
+  timeZone: string;
+  /**
+   * The cohort buckets of `[from, to)` (`grid.count`) followed by `periods − 1` more, so cohort
+   * `i`, period `k` is bucket `i + k` (ADR 0014).
+   */
+  grid: BucketGrid;
 }
 
 const invalid = (path: string, message: string): ValidationError =>
@@ -129,6 +144,14 @@ function requireInterval(interval: unknown): Interval {
   if (interval !== "day" && interval !== "week")
     throw invalid("interval", 'must be "day" or "week"');
   return interval;
+}
+
+function requireTimeZone(timeZone: unknown, limits: ReportLimits): string {
+  const zone = normalizeTimeZone(timeZone, "timeZone");
+  if (zone !== UTC && !limits.timeZones) {
+    throw new ReportLimitError("this store buckets in UTC only (capabilities.timeZones)");
+  }
+  return zone;
 }
 
 function requireEventName(event: unknown, path: string): string {
@@ -207,7 +230,17 @@ export function validateTrends(
       label: typeof s.label === "string" && s.label !== "" ? s.label : event,
     };
   });
-  return { project, from, to, interval, series, breakdown: normalizeBreakdown(q.breakdown) };
+  const timeZone = requireTimeZone(q.timeZone, limits);
+  return {
+    project,
+    from,
+    to,
+    interval,
+    series,
+    breakdown: normalizeBreakdown(q.breakdown),
+    timeZone,
+    grid: bucketGrid(timeZone, interval, from, to),
+  };
 }
 
 /** Validate and normalize a {@link FunnelQuery}. */
@@ -269,6 +302,7 @@ export function validateRetention(
     }
     periods = q.periods;
   }
+  const timeZone = requireTimeZone(q.timeZone, limits);
   return {
     project,
     from,
@@ -279,5 +313,7 @@ export function validateRetention(
       q.returnEvent === undefined ? ANY_EVENT : requireEventName(q.returnEvent, "returnEvent"),
     periods,
     where: compileWhere(q.where, "where"),
+    timeZone,
+    grid: bucketGrid(timeZone, interval, from, to, periods - 1),
   };
 }

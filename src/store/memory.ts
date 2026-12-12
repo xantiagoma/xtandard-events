@@ -22,7 +22,7 @@ import {
   referenceTrends,
   type ReportData,
 } from "../reports/reference.ts";
-import { bucketList, dayStart, iso } from "../reports/time.ts";
+import { dayStart } from "../reports/time.ts";
 import {
   ANY_EVENT,
   validateFunnel,
@@ -130,6 +130,7 @@ const countsInRollups = (e: StoredEvent): boolean => !e.bot && ACTIVITY_TYPES.in
 export function createMemoryEventStore(options: MemoryEventStoreOptions = {}): EventStore {
   const capabilities: EventStoreCapabilities = {
     ...DEFAULT_CAPABILITIES,
+    timeZones: true,
     ...options.capabilities,
   };
   const newId = options.generateId ?? newPersonId;
@@ -210,9 +211,10 @@ export function createMemoryEventStore(options: MemoryEventStoreOptions = {}): E
   }
 
   function trendsFromRollups(q: NormalizedTrends, s: ProjectState): TrendsResult {
-    const starts = bucketList(q.from, q.to, q.interval);
+    // rollups are UTC days: only a UTC grid reaches here (canUseRollups)
+    const { grid } = q;
     const lines = q.series.map((series, index) => {
-      const values = new Map<number, number>(starts.map((b) => [b, 0]));
+      const values = Array.from({ length: grid.count }, () => 0);
       let total = 0;
       for (const [key, count] of s.rollups) {
         const sep = key.indexOf("\u0000");
@@ -220,14 +222,13 @@ export function createMemoryEventStore(options: MemoryEventStoreOptions = {}): E
         const event = key.slice(sep + 1);
         if (day < q.from || day >= q.to) continue;
         if (series.event !== ANY_EVENT && event !== series.event) continue;
-        const b = q.interval === "day" ? day : starts.findLast((x) => x <= day)!;
-        values.set(b, values.get(b)! + count);
+        values[grid.indexOf(day)]! += count;
         total += count;
       }
       return {
         series: index,
         label: series.label,
-        buckets: starts.map((b) => ({ at: iso(b), value: values.get(b)! })),
+        buckets: values.map((value, i) => ({ at: grid.labels[i]!, value })),
         total,
       };
     });
