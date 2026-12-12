@@ -55,13 +55,19 @@
   (optional methods, gated conformance cases), the engine (`exportParquet` / `importParquet`) and
   the CLI (`--store duckdb:<file>`, `export --format parquet` for any store, `import --format
 parquet`). No `kv()` on DuckDB (no kit DuckDB KV driver): the CLI keeps config in the file driver.
+- Kit 0.1.3 (`server/request-meta`, socket IP as `info.ip`) and 0.1.4 (MariaDB Drizzle KV, truncateIp
+  fail-closed) released from CI by `events-kit`. Events 0.1.1 switched to request-meta (byte-identical
+  IP hashes pinned). Links PR #25 (request-meta) merged by t3k.
+- 0.2.0 released from CI: MySQL/MariaDB, TimescaleDB, DuckDB (+ Parquet), ClickHouse stores — full
+  conformance on each, live in CI. ADR 0013 (store matrix) + Timescale amendment.
+- In progress: MongoDB store (t12m), time zones (t12n, ADR 0014).
 
 ## 2026-12-11 — time-zone buckets (worker events-tz, ADR 0014)
 
 - Trends and retention bucket by local days / ISO weeks of an IANA zone: the query's `timeZone`,
-  else `Project.timezone` (now any IANA name, default UTC; editable in the panel). `src/reports/
-zone.ts` builds the grid from `Intl` (boundaries, `at` labels with offsets, offset spans); the
-  reference uses the boundaries, SQL stores group by `bucketExpr(t + CASE offset)` — no tz
+  else `Project.timezone` (now any IANA name, default UTC; editable in the panel).
+  `src/reports/zone.ts` builds the grid from `Intl` (boundaries, `at` labels with offsets, offset
+  spans); the reference uses the boundaries, SQL stores group by `bucketExpr(t + CASE offset)` — no tz
   database anywhere. Rollups answer UTC grids only. `capabilities.timeZones: true` on memory,
   Postgres, SQLite/libsql, DuckDB, MySQL, Timescale, ClickHouse.
 - Hand-computed `zoneFixtures` (New York spring/fall DST days and weeks, Kolkata +05:30, retention
