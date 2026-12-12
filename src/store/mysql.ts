@@ -28,6 +28,9 @@ import {
   mysqlDdl,
   mysqlDialect,
   mysqlExecutor,
+  mysqlLocksDdl,
+  mysqlLocksTable,
+  mysqlProjectLock,
   type MysqlCollation,
   type MysqlLikeDatabase,
 } from "./sql/dialect-mysql.ts";
@@ -50,7 +53,7 @@ export interface EventsMysqlSchemaOptions {
  * @example
  * ```ts
  * import { eventsMysqlSchema } from "@xtandard/events/store/mysql";
- * export const { events, identities, persons, groups, groupMembers, dailyRollups, kv } = eventsMysqlSchema();
+ * export const { events, identities, persons, groups, groupMembers, dailyRollups, kv, locks } = eventsMysqlSchema();
  * ```
  */
 export function eventsMysqlSchema(
@@ -163,7 +166,9 @@ export function eventsMysqlSchema(
     (x) => [primaryKey({ columns: [x.project, x.day, x.event] })],
   );
   const kv = mysqlKvTable(t.kv, { keyCollation: c });
-  return { events, identities, persons, groups, groupMembers, dailyRollups, kv };
+  // One row per project, locked by every identity transaction (ADR 0015).
+  const locks = mysqlTable(mysqlLocksTable(t), { project: key("project").notNull().primaryKey() });
+  return { events, identities, persons, groups, groupMembers, dailyRollups, kv, locks };
 }
 
 /** Options for {@link createMysqlEventStore}. */
@@ -212,7 +217,8 @@ export function createMysqlEventStore(options: MysqlEventStoreOptions): DrizzleE
     exec: mysqlExecutor(options.db as MysqlLikeDatabase),
     dialect: mysqlDialect(collation),
     tables,
-    ddl: mysqlDdl(tables, collation),
+    ddl: [...mysqlDdl(tables, collation), mysqlLocksDdl(tables, collation)],
+    projectLock: mysqlProjectLock(tables),
     capabilities: options.capabilities,
     generateId: options.generateId,
     now: options.now,

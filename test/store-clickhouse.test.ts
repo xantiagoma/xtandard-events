@@ -322,6 +322,94 @@ describe.skipIf(!url)("clickhouse (live CLICKHOUSE_URL)", () => {
       ...over,
     });
 
+    test("reconcilePersons repairs what racing processes leave (ADR 0015)", async () => {
+      const s = await makeLive();
+      // A second store object = a second process (its own in-process mutex).
+      const other = createClickhouseEventStore({ url: url!, ...auth, tablePrefix: prefix });
+      const p = project();
+      const { personId: anon } = await s.ensurePerson(p, "a", 1000);
+      const { personId: user } = await s.ensurePerson(p, "u", 2000);
+      // Process 1 merges anon into user; process 2 had read `a → anon` and links `x` to it.
+      await s.mergePersons(p, anon, user);
+      await other.linkIdentity(p, "x", anon);
+      // An identity to a person that never existed, and an empty person (a lost creation race).
+      await other.linkIdentity(p, "y", "prs_gone");
+      await s.http.insert(
+        s.tables.persons,
+        [
+          "project",
+          "id",
+          "traits",
+          "identified",
+          "first_seen",
+          "last_seen",
+          "created_at",
+          "version",
+          "is_deleted",
+        ],
+        [
+          {
+            project: p,
+            id: "prs_empty",
+            traits: "{}",
+            identified: false,
+            first_seen: 1,
+            last_seen: 1,
+            created_at: 1,
+            version: 1,
+            is_deleted: 0,
+          },
+        ],
+      );
+      await s.insertEvents([
+        event(p, 1, { distinctId: "y" }),
+        event(p, 2, { distinctId: "nobody" }),
+      ]);
+
+      expect(await s.reconcilePersons!(p, { graceMs: 0 })).toEqual({
+        emptyPersons: 1,
+        danglingIdentities: 2,
+        unresolvedEvents: 1,
+      });
+      const resolved = await s.resolve(p, ["a", "u", "x", "y"]);
+      expect(resolved.get("x")).toBe(user);
+      expect(resolved.get("y")).toBe("prs_gone");
+      expect((await s.getPerson(p, "prs_gone"))?.firstSeen).toBe(event(p, 1).timestamp);
+      expect(await s.getPerson(p, "prs_empty")).toBeNull();
+      expect(await s.reconcilePersons!(p, { graceMs: 0 })).toEqual({
+        emptyPersons: 0,
+        danglingIdentities: 0,
+        unresolvedEvents: 1,
+      });
+    });
+
+    test("rebuildRollups corrects stale rollups (ADR 0015)", async () => {
+      const s = await makeLive();
+      const p = project();
+      await s.insertEvents([event(p, 1), event(p, 2), event(p, 3, { event: "Bought" })]);
+      const day = Date.UTC(2026, 0, 5);
+      // A crash after the events, before the rollups: rows missing / wrong.
+      await s.http.insert(
+        s.tables.dailyRollups,
+        ["project", "day", "event", "count"],
+        [
+          { project: p, day, event: "Clicked", count: -1 },
+          { project: p, day: day + 86_400_000, event: "Ghost", count: 4 },
+        ],
+      );
+      expect(await s.rebuildRollups!(p)).toEqual({ rows: 2, fixed: 2 });
+      expect(await s.rebuildRollups!(p)).toEqual({ rows: 2, fixed: 0 });
+      const t = await s.trends({
+        project: p,
+        from: day,
+        to: day + 2 * 86_400_000,
+        interval: "day",
+        series: [{ event: "$any", math: "total" }],
+      });
+      expect(t.fromRollups).toBe(true);
+      expect(t.lines[0]!.buckets.map((b) => b.value)).toEqual([3, 0]);
+    });
+
     test("values with backslashes, quotes, tabs and newlines round-trip and filter exactly", async () => {
       const s = await makeLive();
       const p = project();

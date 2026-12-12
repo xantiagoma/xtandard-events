@@ -1,7 +1,8 @@
 /**
  * `xtandard-events` CLI. Operates on the same event store and config storage your app uses:
  *
- * - the **event store** via `--store memory | sqlite:<file> | postgres:<url>` (or `EVENTS_STORE`;
+ * - the **event store** via `--store memory | sqlite:<file> | postgres:<url> | …` (see
+ *   `openStore`; or `EVENTS_STORE`;
  *   with neither, `DATABASE_URL` / `POSTGRES_URL` selects Postgres, else
  *   `sqlite:./.events/events.db`). SQLite runs on `bun:sqlite` under Bun and on `@libsql/client`
  *   under Node;
@@ -11,7 +12,7 @@
  *
  * Every command migrates the store first (idempotent). Commands: `serve` (ingest + API + panel),
  * `import` (Segment / Jitsu dumps → `ingest`), `export` (NDJSON), `projects list|create`,
- * `keys create|list|revoke`, `migrate`.
+ * `keys create|list|revoke`, `maintenance rebuild-rollups|reconcile` (ADR 0015), `migrate`.
  *
  * @module
  */
@@ -372,7 +373,13 @@ Commands:
   keys create --project <id> [--label <l>]
                                       Create a write key (printed).
   keys revoke <key>                   Revoke a write key.
-  migrate                             Create the event-store tables (every command does it too).
+  maintenance rebuild-rollups --project <id>
+                                      Recount the daily rollups from the events (MongoDB,
+                                      ClickHouse: a crash can leave them stale).
+  maintenance reconcile --project <id> [--grace-ms <n>]
+                                      Repair persons / identities left by racing writers or a
+                                      crash (ClickHouse, MongoDB); counts unresolved events.
+  migrate                            Create the event-store tables (every command does it too).
 
 Global options:
   --store <spec>                      memory | sqlite:<file> | postgres:<url> | timescale:<url> |
@@ -445,7 +452,7 @@ export interface CliIo {
   onServe?: (server: RunningServer) => void;
 }
 
-const COMMANDS = ["serve", "import", "export", "projects", "keys", "migrate"];
+const COMMANDS = ["serve", "import", "export", "projects", "keys", "maintenance", "migrate"];
 const CLI_ACTOR = { id: "cli", type: "system" as const, name: "xtandard-events CLI" };
 
 /** Most bytes per ingest call (Segment's batch limit is 500 KB). */
@@ -641,6 +648,37 @@ export async function run(argv: string[], io: CliIo = {}): Promise<number> {
           return 0;
         }
         throw new UsageError(`Unknown subcommand "keys ${sub ?? ""}" (list | create | revoke)`);
+      }
+      case "maintenance": {
+        const sub = _[1];
+        const usage =
+          "xtandard-events maintenance rebuild-rollups|reconcile --project <id> [--grace-ms <n>]";
+        if (sub !== "rebuild-rollups" && sub !== "reconcile") {
+          throw new UsageError(`Unknown subcommand "maintenance ${sub ?? ""}"\nUsage: ${usage}`);
+        }
+        required(flags, ["project"], usage);
+        const projectId = str(flags.project)!;
+        if (sub === "rebuild-rollups") {
+          const result = await events.maintenance.rebuildRollups(projectId);
+          if (flags.json === true) print(result);
+          else out(`rollups of ${projectId}: ${result.rows} rows, ${result.fixed} fixed\n`);
+          return 0;
+        }
+        const grace = str(flags["grace-ms"]);
+        if (grace !== undefined && !/^\d+$/.test(grace)) {
+          throw new UsageError(`--grace-ms must be a whole number of milliseconds, got "${grace}"`);
+        }
+        const result = await events.maintenance.reconcilePersons(
+          projectId,
+          grace === undefined ? {} : { graceMs: Number(grace) },
+        );
+        if (flags.json === true) print(result);
+        else {
+          out(
+            `persons of ${projectId}: ${result.emptyPersons} empty removed, ${result.danglingIdentities} dangling identities fixed, ${result.unresolvedEvents} unresolved events\n`,
+          );
+        }
+        return 0;
       }
     }
     return 1;

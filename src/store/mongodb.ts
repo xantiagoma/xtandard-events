@@ -69,6 +69,7 @@ import {
   activityTypeOf,
   canUseRollups,
   compareEventNames,
+  diffRollups,
   EVENT_NAME_WINDOW_MS,
   newPersonId,
   NON_ACTIVITY_EVENTS,
@@ -92,6 +93,8 @@ export interface MongoCollectionNames {
   dailyRollups: string;
   /** The kit KV collection (`store.kv()`). */
   kv: string;
+  /** Project write leases (`withProjectLock()`, ADR 0015): `{ _id: project, owner, expiresAt }`. */
+  locks: string;
 }
 
 /** Collection names for `prefix` (`[A-Za-z_][A-Za-z0-9_]*`, else an `Error`). */
@@ -111,6 +114,7 @@ export function mongoCollectionNames(
     groupMembers: `${prefix}group_members`,
     dailyRollups: `${prefix}daily_rollups`,
     kv: `${prefix}kv`,
+    locks: `${prefix}locks`,
   };
 }
 
@@ -132,6 +136,13 @@ export interface MongoEventStoreOptions {
   generateId?: () => string;
   /** Clock for identity `createdAt` ordering and new groups. Default `Date.now`. */
   now?: () => number;
+  /**
+   * How long a project write lease lasts without renewal (ms). The holder renews it every third
+   * of this while it works; a crashed holder's lease lapses after it. Default 30 000.
+   */
+  lockLeaseMs?: number;
+  /** How long a writer waits for another process's lease before failing (ms). Default 60 000. */
+  lockTimeoutMs?: number;
 }
 
 /** A MongoDB-backed {@link EventStore} with its collection names and a KV storage on the same db. */
@@ -220,7 +231,16 @@ const INDEXES: Record<keyof Omit<MongoCollectionNames, "kv">, IndexDescription[]
     { key: { project: 1, personId: 1, lastSeen: 1 }, name: "person_idx" },
   ],
   dailyRollups: [{ key: { project: 1, day: 1, event: 1 }, name: "day_event_idx", unique: true }],
+  // Lapsed leases are only garbage: acquiring checks `expiresAt` itself.
+  locks: [{ key: { expiresAt: 1 }, name: "expires_idx", expireAfterSeconds: 3600 }],
 };
+
+/** A project write lease (ADR 0015). */
+interface LockDoc extends Document {
+  _id: string;
+  owner: string;
+  expiresAt: Date;
+}
 
 const EVENT_FIELDS = [
   "id",
@@ -319,6 +339,8 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
     timeZones: true,
     // Reachable through aggregation pipelines (docs/STORE.md), not SQL.
     sql: false,
+    // A lease document per project (mutual exclusion across processes; no rollback).
+    identityLocks: true,
     ...options.capabilities,
   };
   const newId = options.generateId ?? newPersonId;
@@ -1568,5 +1590,250 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
       await closeConn();
     },
   };
+
+  // ── multi-writer (ADR 0015) ──────────────────────────────────────────────────────────────
+
+  const leaseMs = Math.max(1000, options.lockLeaseMs ?? 30_000);
+  const lockTimeoutMs = options.lockTimeoutMs ?? 60_000;
+  const locks = () => conn.collection<LockDoc>(names.locks);
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  // Server time (`$$NOW`) for expiry, so app servers' clock skew doesn't matter.
+  const renewed = [{ $set: { expiresAt: { $add: ["$$NOW", leaseMs] } } }];
+
+  /** Take the project's lease: insert it, or take it over once lapsed. Returns the owner token. */
+  async function acquire(project: string): Promise<string> {
+    const owner = newPersonId().replace(/^prs_/, "lck_");
+    const c = await locks();
+    const deadline = Date.now() + lockTimeoutMs;
+    for (let attempt = 0; ; attempt++) {
+      const take = [{ $set: { owner, expiresAt: { $add: ["$$NOW", leaseMs] } } }];
+      // Take over a lapsed lease (atomic per document: one taker wins).
+      const lapsed = await c.updateOne(
+        { _id: project, $expr: { $lte: ["$expiresAt", "$$NOW"] } },
+        take,
+      );
+      if (lapsed.modifiedCount === 1) return owner;
+      try {
+        // Or create it: the filter never matches a held lease, so the upsert inserts — and the
+        // insert fails on `_id` while another process holds it.
+        await c.updateOne({ _id: project, owner: "" }, take, { upsert: true });
+        return owner;
+      } catch (error) {
+        if (!isDuplicateKey(error)) throw error;
+      }
+      if (Date.now() > deadline) {
+        throw new Error(
+          `${SUBPATH}: timed out after ${lockTimeoutMs} ms waiting for the write lock of project ${JSON.stringify(project)}`,
+        );
+      }
+      await sleep(Math.min(2 ** attempt * 5, 200) * (0.5 + Math.random()));
+    }
+  }
+
+  store.withProjectLock = async (project, fn) => {
+    const owner = await acquire(project);
+    let lost = false;
+    const timer = setInterval(() => {
+      void locks()
+        .then((c) => c.updateOne({ _id: project, owner }, renewed))
+        .then((r) => {
+          if (r.matchedCount === 0) lost = true;
+        })
+        .catch(() => undefined);
+    }, leaseMs / 3);
+    try {
+      // The view: this store, re-entrant for the locked project.
+      const view: EventStore = Object.create(store) as EventStore;
+      view.withProjectLock = (p, f) => (p === project ? f(view) : store.withProjectLock!(p, f));
+      return await fn(view);
+    } finally {
+      clearInterval(timer);
+      await (await locks()).deleteOne({ _id: project, owner }).catch(() => undefined);
+      if (lost) {
+        console.warn(
+          `[${SUBPATH}] the write lease of project ${JSON.stringify(project)} lapsed while held (a stall longer than lockLeaseMs): run reconcilePersons() and rebuildRollups()`,
+        );
+      }
+    }
+  };
+
+  store.reconcilePersons = async (project, opts = {}) => {
+    const graceMs = opts.graceMs ?? 60_000;
+    const persons = await C.persons();
+    const identities = await C.identities();
+    // Identities whose person is missing (a crash, or a lapsed lease): give them a person again.
+    const dangling = await identities
+      .aggregate<{ _id: string; ids: string[] }>(
+        [
+          { $match: { project } },
+          {
+            $lookup: {
+              from: names.persons,
+              let: { p: "$personId" },
+              pipeline: [
+                {
+                  $match: {
+                    $expr: { $and: [{ $eq: ["$project", project] }, { $eq: ["$id", "$$p"] }] },
+                  },
+                },
+                { $project: { _id: 1 } },
+              ],
+              as: "person",
+            },
+          },
+          { $match: { person: { $size: 0 } } },
+          { $group: { _id: "$personId", ids: { $push: "$distinctId" } } },
+        ],
+        AGG,
+      )
+      .toArray();
+    const events = await C.events();
+    let danglingIdentities = 0;
+    for (const d of dangling) {
+      danglingIdentities += d.ids.length;
+      const [range] = await events
+        .aggregate<{ first: number; last: number }>([
+          { $match: { project, distinctId: { $in: d.ids } } },
+          { $group: { _id: null, first: { $min: "$timestamp" }, last: { $max: "$timestamp" } } },
+        ])
+        .toArray();
+      const t = now();
+      await upsertRetry(() =>
+        persons.updateOne(
+          { project, id: d._id },
+          {
+            $setOnInsert: {
+              traits: {},
+              identified: false,
+              firstSeen: range?.first ?? t,
+              lastSeen: range?.last ?? t,
+              createdAt: t,
+            },
+          },
+          { upsert: true },
+        ),
+      );
+    }
+    // Persons no identity maps to (a crash between creating a person and claiming its id).
+    const empty = await persons
+      .aggregate<{ id: string }>(
+        [
+          { $match: { project, createdAt: { $lte: now() - graceMs } } },
+          {
+            $lookup: {
+              from: names.identities,
+              let: { p: "$id" },
+              pipeline: [
+                {
+                  $match: {
+                    $expr: {
+                      $and: [{ $eq: ["$project", project] }, { $eq: ["$personId", "$$p"] }],
+                    },
+                  },
+                },
+                { $limit: 1 },
+                { $project: { _id: 1 } },
+              ],
+              as: "ids",
+            },
+          },
+          { $match: { ids: { $size: 0 } } },
+          { $project: { _id: 0, id: 1 } },
+        ],
+        AGG,
+      )
+      .toArray();
+    for (const p of empty) {
+      // Re-check: a writer may have linked an id since the scan.
+      if ((await identities.countDocuments({ project, personId: p.id }, { limit: 1 })) > 0) {
+        continue;
+      }
+      await (await C.members()).deleteMany({ project, personId: p.id });
+      await persons.deleteOne({ project, id: p.id });
+    }
+    const [unresolved] = await events
+      .aggregate<{ n: number }>(
+        [
+          { $match: { project, bot: false } },
+          { $group: { _id: "$distinctId", n: { $sum: 1 } } },
+          {
+            $lookup: {
+              from: names.identities,
+              let: { d: "$_id" },
+              pipeline: [
+                {
+                  $match: {
+                    $expr: {
+                      $and: [{ $eq: ["$project", project] }, { $eq: ["$distinctId", "$$d"] }],
+                    },
+                  },
+                },
+                { $limit: 1 },
+                { $project: { _id: 1 } },
+              ],
+              as: "ids",
+            },
+          },
+          { $match: { ids: { $size: 0 } } },
+          { $group: { _id: null, n: { $sum: "$n" } } },
+        ],
+        AGG,
+      )
+      .toArray();
+    return {
+      emptyPersons: empty.length,
+      danglingIdentities,
+      unresolvedEvents: unresolved?.n ?? 0,
+    };
+  };
+
+  if (capabilities.rollups) {
+    store.rebuildRollups = async (project) => {
+      const fresh = (
+        await (
+          await C.events()
+        )
+          .aggregate<{ _id: { day: number; event: string }; n: number }>(
+            [
+              { $match: { project, bot: false, type: { $in: [...ACTIVITY_TYPES] } } },
+              {
+                $group: {
+                  _id: { day: bucketExpr("$timestamp", "day"), event: "$event" },
+                  n: { $sum: 1 },
+                },
+              },
+            ],
+            AGG,
+          )
+          .toArray()
+      ).map((r) => ({ day: num(r._id.day), event: String(r._id.event), count: num(r.n) }));
+      const rollups = await C.rollups();
+      const current = (await rollups.find({ project }).toArray()).map((r) => ({
+        day: num(r.day),
+        event: String(r.event),
+        count: num(r.count),
+      }));
+      const fixes = diffRollups(current, fresh);
+      if (fixes.length > 0) {
+        await rollups.bulkWrite(
+          fixes.map(
+            (f): AnyBulkWriteOperation<RollupDoc> =>
+              f.count === 0
+                ? { deleteMany: { filter: { project, day: f.day, event: f.event } } }
+                : {
+                    // `$inc` by the difference: an insert racing the rebuild still counts.
+                    updateOne: {
+                      filter: { project, day: f.day, event: f.event },
+                      update: { $inc: { count: f.delta } },
+                      upsert: true,
+                    },
+                  },
+          ),
+          { ordered: false },
+        );
+      }
+      return { rows: fresh.length, fixed: fixes.length };
+    };
+  }
   return store;
 }

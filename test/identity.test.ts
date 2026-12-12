@@ -6,6 +6,7 @@ import {
   type MergeEvent,
 } from "../src/identity.ts";
 import { createMemoryEventStore } from "../src/store/memory.ts";
+import type { EventStore } from "../src/store/contract.ts";
 
 const P = "p";
 
@@ -313,5 +314,95 @@ describe("identity: traits, seen, groups", () => {
     expect(results).toEqual(["a", "b", "c", "x"]);
     expect(order.indexOf("end a")).toBeLessThan(order.indexOf("start b"));
     expect(order.indexOf("start c")).toBeLessThan(order.indexOf("end a"));
+  });
+});
+
+describe("identity: store project locks (ADR 0015)", () => {
+  /** The memory store with a recording `withProjectLock` (the view is a marked wrapper). */
+  function lockingStore() {
+    const base = createMemoryEventStore();
+    const calls: string[] = [];
+    const store: EventStore = {
+      ...base,
+      capabilities: { ...base.capabilities, identityLocks: true },
+      async withProjectLock(project, fn) {
+        calls.push(`lock ${project}`);
+        try {
+          return await fn({
+            ...base,
+            mergePersons: async (...a) => {
+              calls.push("view.mergePersons");
+              return base.mergePersons(...a);
+            },
+          });
+        } finally {
+          calls.push(`unlock ${project}`);
+        }
+      },
+    };
+    return { store, calls };
+  }
+  const input = (over: Partial<IdentityInput>): IdentityInput => ({
+    project: P,
+    type: "identify",
+    distinctId: "u",
+    userId: null,
+    anonymousId: null,
+    previousId: null,
+    groupId: null,
+    contextGroupId: null,
+    timestamp: 1000,
+    traits: null,
+    context: {},
+    ...over,
+  });
+
+  test("serialize runs inside the store's lock, on its view; after-hooks wait for the commit", async () => {
+    const { store, calls } = lockingStore();
+    const identity = createIdentity(store, {
+      afterMerge: () => void calls.push("afterMerge"),
+    });
+    await identity.serialize(P, (scope) =>
+      scope.apply(input({ anonymousId: "a", type: "track", distinctId: "a" })),
+    );
+    await identity.serialize(P, (scope) => scope.apply(input({ userId: "u" })));
+    await identity.serialize(P, async (scope) => {
+      await scope.apply(input({ userId: "u", anonymousId: "a" }));
+      calls.push("inside");
+    });
+    expect(calls.slice(-5)).toEqual([
+      `lock ${P}`,
+      "view.mergePersons",
+      "inside",
+      `unlock ${P}`,
+      "afterMerge",
+    ]);
+  });
+
+  test("a failed (rolled-back) scope drops its after-hooks", async () => {
+    const { store, calls } = lockingStore();
+    const identity = createIdentity(store, { afterMerge: () => void calls.push("afterMerge") });
+    await identity.serialize(P, (s) =>
+      s.apply(input({ anonymousId: "a", type: "track", distinctId: "a" })),
+    );
+    await identity.serialize(P, (s) => s.apply(input({ userId: "u" })));
+    await expect(
+      identity.serialize(P, async (s) => {
+        await s.apply(input({ userId: "u", anonymousId: "a" }));
+        throw new Error("insert failed");
+      }),
+    ).rejects.toThrow("insert failed");
+    expect(calls).toContain("view.mergePersons");
+    expect(calls).not.toContain("afterMerge");
+  });
+
+  test("without identityLocks the lock is never taken", async () => {
+    const { store, calls } = lockingStore();
+    const identity = createIdentity(
+      { ...store, capabilities: { ...store.capabilities, identityLocks: false } },
+      {},
+    );
+    await identity.serialize(P, (s) => s.apply(input({ userId: "u" })));
+    expect(calls).toEqual([]);
   });
 });

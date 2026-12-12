@@ -83,3 +83,16 @@ parquet`). No `kv()` on DuckDB (no kit DuckDB KV driver): the CLI keeps config i
 - Hand-computed `zoneFixtures` (New York spring/fall DST days and weeks, Kolkata +05:30, retention
   day + week) in the conformance suite; a property test checks key == boundary bucket for every
   `Intl` zone.
+
+## 2026-12-11 — multi-writer identity (worker events-mw, ADR 0015)
+
+- `capabilities.identityLocks` / `transactions` + optional `withProjectLock(project, fn(view))`:
+  Postgres / Timescale advisory xact lock, MySQL / MariaDB lock row (`<prefix>locks`), SQLite
+  `BEGIN IMMEDIATE` + busy timeout, MongoDB lease document. The engine runs identity + insert,
+  erases, project deletes and maintenance in it (in-process mutex kept as the fast path);
+  after-merge hooks fire after commit.
+- ClickHouse / MongoDB: `reconcilePersons` (dangling identities via `$merged_into` breadcrumbs or a
+  re-created person, empty persons, unresolved-event count) and `rebuildRollups`;
+  `events.maintenance.*`, CLI `maintenance rebuild-rollups|reconcile`.
+- Parallel-writer harness: 4 Bun processes per run, determined + chaos scenarios; green on SQLite,
+  Postgres, Timescale, MySQL, MariaDB, MongoDB. With locks off the same workload breaks invariants.
