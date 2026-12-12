@@ -3,6 +3,30 @@
 All notable changes to `@xtandard/events`. Versions follow ZeroVer (`0.x`); entries are generated
 from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)).
 
+## v0.3.0
+
+[compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.2.0...v0.3.0)
+
+### 🚀 Enhancements
+
+- **store/mongodb:** MongoDB 6.0+ event store with aggregation-pipeline reports — trends, funnels
+  (`$setWindowFields`), retention, timelines — passing the full conformance suite live in CI;
+  `store.kv()` on the kit's Mongo KV.
+- **reports:** time-zone buckets (ADR 0014): trends and retention bucket by local days / ISO weeks of
+  any IANA zone (`timeZone` on the query, else the project's `timezone`, default `UTC`), DST-correct;
+  bucket labels carry the offset (`2026-03-08T00:00:00.000-05:00`; UTC output is unchanged). Every
+  store implements it (`capabilities.timeZones`), with no time-zone database in SQL; hand-computed
+  New York DST and Kolkata fixtures in the conformance suite. Rollups still answer UTC queries only.
+- **ui:** the project's time zone in project settings and a per-report override; React hooks pass
+  `timeZone` through.
+- **cli:** `--store timescale:<url> | mysql:<url> | mariadb:<url> | clickhouse:<url> | mongodb:<url>`
+  (also through `EVENTS_STORE` in Docker).
+
+### 📖 Documentation
+
+- ADR 0014 (time zones); STORE.md MongoDB section and ADR 0013 amendment; REPORTS, HTTP_API, UI and
+  CLI docs.
+
 ## v0.2.0
 
 [compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.1.1...v0.2.0)
