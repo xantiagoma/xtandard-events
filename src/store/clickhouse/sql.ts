@@ -21,12 +21,19 @@ import { sqlTextOp, type CompiledCond, type CompiledWhere } from "@xtandard/lib/
 import { ACTIVITY_TYPES, type EventType, type JsonObject, type StoredEvent } from "../../schema.ts";
 import type { CompiledFilter, FieldRef } from "../../reports/fields.ts";
 import type { NormalizedEventList, NormalizedExport } from "../../reports/list.ts";
-import { byFirstCountThenValue, funnelSteps } from "../../reports/reference.ts";
+import {
+  buildPaths,
+  byFirstCountThenValue,
+  funnelSteps,
+  type RawPathLink,
+} from "../../reports/reference.ts";
+import { leafRange, type CohortScope, type NormalizedCohort } from "../../reports/cohorts.ts";
 import { bucketMs, DAY_MS } from "../../reports/time.ts";
 import type { BucketGrid, OffsetSpan } from "../../reports/zone.ts";
 import {
   ANY_EVENT,
   type NormalizedFunnel,
+  type NormalizedPaths,
   type NormalizedRetention,
   type NormalizedSeries,
   type NormalizedTrends,
@@ -37,6 +44,7 @@ import {
   type FunnelLine,
   type FunnelResult,
   type Interval,
+  type PathsResult,
   type RetentionResult,
   type TrendsLine,
 } from "../contract.ts";
@@ -169,14 +177,18 @@ export const jsonBreakdown = (col: string, path: readonly string[], p: ChBinder)
   return `multiIf(JSONType(${a}) = 'String', JSONExtractString(${a}), JSONType(${a}) IN ('Int64', 'UInt64', 'Double', 'Bool'), JSONExtractRaw(${a}), NULL)`;
 };
 
-const jsonCol = (ref: Extract<FieldRef, { type: "json" }>): string => `e.${ref.root}`;
+const jsonCol = (ref: Extract<FieldRef, { type: "json" }>, alias = "e"): string =>
+  `${alias}.${ref.root}`;
 
-/** The value a filter of `kind` reads (see `src/reports/fields.ts`). */
-export function fieldExpr(ref: FieldRef, kind: string, p: ChBinder): string {
+/**
+ * The value a filter of `kind` reads (see `src/reports/fields.ts`). JSON paths read `alias`'s
+ * columns (default `e`; `p` reads a persons row's `traits`).
+ */
+export function fieldExpr(ref: FieldRef, kind: string, p: ChBinder, alias = "e"): string {
   if (ref.type === "column") return COLUMN_SQL[ref.column]!;
-  if (kind === "number") return jsonNumber(jsonCol(ref), ref.path, p);
-  if (kind === "boolean") return jsonBool(jsonCol(ref), ref.path, p);
-  return jsonText(jsonCol(ref), ref.path, p);
+  if (kind === "number") return jsonNumber(jsonCol(ref, alias), ref.path, p);
+  if (kind === "boolean") return jsonBool(jsonCol(ref, alias), ref.path, p);
+  return jsonText(jsonCol(ref, alias), ref.path, p);
 }
 
 /** A numeric `properties.` value (for `sum`). */
@@ -231,13 +243,13 @@ export function localExpr(expr: string, spans: readonly OffsetSpan[]): string {
 export const bucketKeyExpr = (expr: string, grid: BucketGrid): string =>
   bucketExpr(localExpr(expr, grid.spans), grid.interval);
 
-/** Render a compiled filter, or `1 = 1` when there is none. */
-export function filterExpr(filter: CompiledFilter | null, p: ChBinder): string {
+/** Render a compiled filter, or `1 = 1` when there is none (JSON paths read `alias`'s columns). */
+export function filterExpr(filter: CompiledFilter | null, p: ChBinder, alias = "e"): string {
   if (!filter) return "(1 = 1)";
   const render = (w: CompiledWhere): string => {
     switch (w.type) {
       case "cond":
-        return condExpr(filter, w.cond, p);
+        return condExpr(filter, w.cond, p, alias);
       case "not":
         return `(NOT ${render(w.node)})`;
       case "and":
@@ -256,10 +268,10 @@ function value(v: unknown, p: ChBinder): string {
   return p.str(String(v));
 }
 
-function condExpr(filter: CompiledFilter, c: CompiledCond, p: ChBinder): string {
+function condExpr(filter: CompiledFilter, c: CompiledCond, p: ChBinder, alias: string): string {
   const field = filter.fields[c.field];
   if (!field) throw new Error(`unknown compiled field ${c.field}`);
-  const x = fieldExpr(field.ref, field.kind, p);
+  const x = fieldExpr(field.ref, field.kind, p, alias);
   switch (c.op) {
     case "eq":
       return `(${x} = ${value(c.value, p)})`;
@@ -405,6 +417,11 @@ export interface ChReportSource {
   identities: ((project: string, p: ChBinder) => string) | null;
   /** Persons as a subquery yielding `(id, first_seen)` (retention's default cohort), or `null`. */
   persons: ((project: string, p: ChBinder) => string) | null;
+  /**
+   * Persons as a subquery yielding `(id, traits)` (cohort filters, ADR 0016). Absent: the
+   * source has no cohorts.
+   */
+  personTraits?: (project: string, p: ChBinder) => string;
   /** A fresh binder per statement. */
   binder(): ChBinder;
   /** Run a `SELECT` and return its rows. */
@@ -420,6 +437,58 @@ const personExpr = (src: ChReportSource): string =>
   src.identities ? PERSON_EXPR : "e.distinct_id";
 
 const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+// ─── Cohorts (ADR 0016) ─────────────────────────────────────────────────────────────────────
+
+/** A boolean over a persons row `p` (`id`, `traits`): whether it matches `f` as of `asOf`. */
+export function cohortPredicate(
+  src: ChReportSource,
+  project: string,
+  f: NormalizedCohort,
+  asOf: number,
+  p: ChBinder,
+): string {
+  switch (f.type) {
+    case "and":
+    case "or":
+      return `(${f.filters.map((x) => cohortPredicate(src, project, x, asOf, p)).join(f.type === "and" ? " AND " : " OR ")})`;
+    case "traits":
+      return filterExpr(f.where, p, "p");
+    case "did":
+    case "didNot": {
+      if (!src.identities) throw new Error("cohort filters need an identities source");
+      const { from, to } = leafRange(f, asOf);
+      const since = from === null ? "" : ` AND e.timestamp >= ${p.int(from)}`;
+      const having =
+        f.type === "did" && f.atLeast > 1 ? ` HAVING count() >= ${p.int(f.atLeast)}` : "";
+      const sub = `SELECT i.person_id FROM ${src.events} AS e INNER JOIN (${src.identities(project, p)}) AS i ON i.distinct_id = e.distinct_id WHERE e.project = ${p.str(project)} AND ${NOT_BOT} AND ${matchExpr(f.event, p)} AND ${filterExpr(f.where, p)} AND e.timestamp < ${p.int(to)}${since} GROUP BY i.person_id${having}`;
+      return f.type === "did" ? `(p.id IN (${sub}))` : `(p.id NOT IN (${sub}))`;
+    }
+  }
+}
+
+/** `SELECT p.id` of a cohort's members. */
+export function cohortMembersSql(
+  src: ChReportSource,
+  project: string,
+  scope: CohortScope,
+  p: ChBinder,
+): string {
+  if (!src.personTraits) throw new Error("cohort filters need a personTraits source");
+  return `SELECT p.id FROM (${src.personTraits(project, p)}) AS p WHERE ${cohortPredicate(src, project, scope.filter, scope.asOf, p)}`;
+}
+
+/** A condition on events row `e`: its distinct id maps to a member (`1 = 1` without a cohort). */
+export function cohortEventCond(
+  src: ChReportSource,
+  project: string,
+  scope: CohortScope | null,
+  p: ChBinder,
+): string {
+  if (scope === null) return "(1 = 1)";
+  if (!src.identities) throw new Error("cohort filters need an identities source");
+  return `(e.distinct_id IN (SELECT distinct_id FROM (${src.identities(project, p)}) WHERE person_id IN (${cohortMembersSql(src, project, scope, p)})))`;
+}
 
 // ─── Trends ─────────────────────────────────────────────────────────────────────────────────
 
@@ -439,7 +508,7 @@ function seriesSource(
           ? "e.group_id"
           : personExpr(src);
   const bv = q.breakdown ? `, ${breakdownExpr(q.breakdown.field, p)} AS bv` : "";
-  return `SELECT ${bucketKeyExpr("e.timestamp", q.grid)} AS b${bv}, ${v} AS v FROM ${src.events} AS e ${needPerson ? identityJoin(src, q.project, p) : ""} WHERE e.project = ${p.str(q.project)} AND ${NOT_BOT} AND e.timestamp >= ${p.int(q.from)} AND e.timestamp < ${p.int(q.to)} AND ${matchExpr(s.event, p)} AND ${filterExpr(s.where, p)}`;
+  return `SELECT ${bucketKeyExpr("e.timestamp", q.grid)} AS b${bv}, ${v} AS v FROM ${src.events} AS e ${needPerson ? identityJoin(src, q.project, p) : ""} WHERE e.project = ${p.str(q.project)} AND ${NOT_BOT} AND e.timestamp >= ${p.int(q.from)} AND e.timestamp < ${p.int(q.to)} AND ${matchExpr(s.event, p)} AND ${filterExpr(s.where, p)} AND ${cohortEventCond(src, q.project, q.cohort, p)}`;
 }
 
 const aggOf = (s: NormalizedSeries): string =>
@@ -556,11 +625,12 @@ export function funnelSql(src: ChReportSource, q: NormalizedFunnel, p: ChBinder)
   const join = q.unit === "person" ? identityJoin(src, q.project, p) : "";
   const unitCond = q.unit === "group" ? " AND e.group_id IS NOT NULL" : "";
   const ctes: string[] = [];
+  const cc = cohortEventCond(src, q.project, q.cohort, p);
   q.steps.forEach((step, k) => {
     const range =
       k === 0
-        ? `e.timestamp >= ${p.int(q.from)} AND e.timestamp < ${p.int(q.to)}`
-        : `e.timestamp > ${p.int(q.from)} AND e.timestamp < ${p.int(q.to)} + ${W}`;
+        ? `e.timestamp >= ${p.int(q.from)} AND e.timestamp < ${p.int(q.to)} AND ${cc}`
+        : `e.timestamp > ${p.int(q.from)} AND e.timestamp < ${p.int(q.to)} + ${W} AND ${cc}`;
     const extra = k === 0 ? `, e.id AS id, ${bv} AS bv` : "";
     ctes.push(
       `s${k} AS (SELECT ${unit} AS u, e.timestamp AS t${extra} FROM ${src.events} AS e ${join} WHERE e.project = ${p.str(q.project)} AND ${NOT_BOT} AND ${matchExpr(step.event, p)} AND ${filterExpr(step.where, p)} AND ${range}${unitCond})`,
@@ -601,11 +671,85 @@ export function funnelSql(src: ChReportSource, q: NormalizedFunnel, p: ChBinder)
   return `WITH ${ctes.join(", ")} SELECT bv, ${cols.join(", ")} FROM r WHERE rn = 1 GROUP BY bv`;
 }
 
+/**
+ * The unordered funnel statement (ADR 0016; the shape of `src/store/sql/reports2.ts`): every
+ * step event in `[from, to)` anchors; step k's first event at or after the anchor is a running
+ * `min` scanned newest first with event rows before anchor rows at equal times; the completed
+ * times are sorted by rank; the deepest, earliest, smallest-id anchor wins. Same output columns
+ * as {@link funnelSql}.
+ */
+export function unorderedFunnelSql(src: ChReportSource, q: NormalizedFunnel, p: ChBinder): string {
+  const n = q.steps.length;
+  const W = p.int(q.windowMs);
+  const bv = q.breakdown ? breakdownExpr(q.breakdown.field, p) : "''";
+  const unit = q.unit === "group" ? "assumeNotNull(e.group_id)" : personExpr(src);
+  const join = q.unit === "person" ? identityJoin(src, q.project, p) : "";
+  const unitCond = q.unit === "group" ? " AND e.group_id IS NOT NULL" : "";
+  const cc = cohortEventCond(src, q.project, q.cohort, p);
+  const ctes: string[] = [];
+  q.steps.forEach((step, k) => {
+    ctes.push(
+      `s${k} AS (SELECT ${unit} AS u, e.timestamp AS t, e.id AS id, ${bv} AS bv FROM ${src.events} AS e ${join} WHERE e.project = ${p.str(q.project)} AND ${NOT_BOT} AND ${matchExpr(step.event, p)} AND ${filterExpr(step.where, p)} AND e.timestamp >= ${p.int(q.from)} AND e.timestamp < ${p.int(q.to)} + ${W} AND ${cc}${unitCond})`,
+    );
+  });
+  const to = p.int(q.to);
+  const anchors = q.steps
+    .map((_, k) => `SELECT u, t, id, bv FROM s${k} WHERE t < ${to}`)
+    .join(" UNION ALL ");
+  ctes.push(
+    `a AS (SELECT DISTINCT u, CAST(t, 'Nullable(Int64)') AS ta, CAST(id, 'Nullable(String)') AS id, CAST(bv, 'Nullable(String)') AS bv FROM (${anchors}))`,
+  );
+  const NI = "CAST(NULL, 'Nullable(Int64)')";
+  const NS = "CAST(NULL, 'Nullable(String)')";
+  for (let k = 0; k < n; k++) {
+    const fs = Array.from({ length: k }, (_, j) => `f${j}`);
+    const carried = ["ta", "id", "bv", ...fs];
+    const nulls = [NI, NS, NS, ...fs.map(() => NI)]
+      .map((x, j) => `${x} AS ${carried[j]}`)
+      .join(", ");
+    const prev = k === 0 ? "a" : `c${k - 1}`;
+    ctes.push(
+      `v${k} AS (SELECT u, CAST(ta, 'Nullable(Int64)') AS tt, 1 AS kind, ${carried.join(", ")} FROM ${prev} UNION ALL SELECT u, CAST(t, 'Nullable(Int64)') AS tt, 0 AS kind, ${nulls} FROM s${k})`,
+    );
+    ctes.push(
+      `c${k} AS (SELECT u, ${carried.join(", ")}, if(nx IS NULL OR nx > ta + ${W}, ${NI}, nx) AS f${k} FROM (SELECT *, min(if(kind = 0, tt, NULL)) OVER (PARTITION BY u ORDER BY tt DESC, kind ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS nx FROM v${k}) WHERE kind = 1)`,
+    );
+  }
+  const f = (j: number) => `f${j}`;
+  const depth = Array.from({ length: n }, (_, j) => `toInt64(${f(j)} IS NOT NULL)`).join(" + ");
+  const rank = (j: number) =>
+    Array.from({ length: n }, (_, i) => i)
+      .filter((i) => i !== j)
+      .map(
+        (i) =>
+          `if(${f(i)} IS NOT NULL AND ${f(j)} IS NOT NULL AND (${f(i)} < ${f(j)}${i < j ? ` OR ${f(i)} = ${f(j)}` : ""}), 1, 0)`,
+      )
+      .join(" + ") || "0";
+  const ranks = Array.from({ length: n }, (_, j) => `toInt64(${rank(j)}) AS r${j}`).join(", ");
+  ctes.push(`dr AS (SELECT *, ${depth} AS depth, ${ranks} FROM c${n - 1})`);
+  const sorted = Array.from(
+    { length: n },
+    (_, m) =>
+      `multiIf(${Array.from({ length: n }, (_, j) => `${f(j)} IS NOT NULL AND r${j} = ${m}, ${f(j)}`).join(", ")}, ${NI}) AS t${m}`,
+  ).join(", ");
+  ctes.push(`d AS (SELECT u, ta, id, bv, depth, ${sorted} FROM dr)`);
+  ctes.push(
+    `r AS (SELECT *, row_number() OVER (PARTITION BY u ORDER BY depth DESC, ta ASC, id ASC) AS rn FROM d)`,
+  );
+  const cols = ["count() AS n0"];
+  for (let k = 1; k < n; k++) {
+    cols.push(`countIf(depth >= ${k + 1}) AS n${k}`);
+    cols.push(`sumIf(t${k} - t${k - 1}, depth >= ${k + 1}) AS d${k}`);
+  }
+  return `WITH ${ctes.join(", ")} SELECT bv, ${cols.join(", ")} FROM r WHERE rn = 1 GROUP BY bv`;
+}
+
 /** Funnels (see {@link funnelSql}); breakdown ranking and `$other` as in the reference. */
 export async function chFunnel(src: ChReportSource, q: NormalizedFunnel): Promise<FunnelResult> {
   const n = q.steps.length;
   const p = src.binder();
-  const rows = await src.select(funnelSql(src, q, p), p.params);
+  const statement = q.order === "unordered" ? unorderedFunnelSql(src, q, p) : funnelSql(src, q, p);
+  const rows = await src.select(statement, p.params);
   const parsed = rows.map((r) => ({
     bv: String(r.bv),
     counts: Array.from({ length: n }, (_, k) => num(r[`n${k}`] ?? 0)),
@@ -629,6 +773,64 @@ export async function chFunnel(src: ChReportSource, q: NormalizedFunnel): Promis
   return result;
 }
 
+// ─── Paths ──────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The paths statement (ADR 0016; the shape of `src/store/sql/reports2.ts`): rows
+ * `(kind, step, a, b, n, s)` — `kind = 0` the anchors' events (step 0), `kind = 1` the raw links
+ * with summed ms. `row_number` numbers, `lagInFrame` collapses repeats, `leadInFrame` reads the
+ * next step.
+ */
+export function pathsSql(src: ChReportSource, q: NormalizedPaths, p: ChBinder): string {
+  const after = q.direction === "after";
+  const W = p.int(q.windowMs);
+  const unit = q.unit === "group" ? "assumeNotNull(e.group_id)" : personExpr(src);
+  const join = q.unit === "person" ? identityJoin(src, q.project, p) : "";
+  const unitCond = q.unit === "group" ? " AND e.group_id IS NOT NULL" : "";
+  const exclude = q.exclude.length ? ` AND NOT has(${p.strs(q.exclude)}, e.event)` : "";
+  const am = q.anchor === null ? "1" : `toUInt8(${matchExpr(q.anchor, p)})`;
+  const from = p.int(q.from);
+  const to = p.int(q.to);
+  const range = after
+    ? `e.timestamp >= ${from} AND e.timestamp < ${to} + ${W}`
+    : `e.timestamp >= ${from} - ${W} AND e.timestamp < ${to}`;
+  const side = after
+    ? `(pe.t > an.ta OR (pe.t = an.ta AND pe.id >= an.ida)) AND pe.t <= an.ta + ${W}`
+    : `(pe.t < an.ta OR (pe.t = an.ta AND pe.id <= an.ida)) AND pe.t >= an.ta - ${W}`;
+  const dir = after ? "t ASC, id ASC" : "t DESC, id DESC";
+  const collapse = q.collapseRepeats ? " WHERE NOT (rn0 > 1 AND pv = ev)" : "";
+  return `WITH pe AS (SELECT ${unit} AS u, e.timestamp AS t, e.id AS id, e.event AS ev, ${am} AS am FROM ${src.events} AS e ${join} WHERE e.project = ${p.str(q.project)} AND ${NOT_BOT} AND e.type IN ${ACTIVITY_SQL} AND ${filterExpr(q.where, p)}${exclude} AND ${cohortEventCond(src, q.project, q.cohort, p)} AND ${range}${unitCond}),
+an AS (SELECT u, t AS ta, id AS ida FROM (SELECT u, t, id, row_number() OVER (PARTITION BY u ORDER BY t ASC, id ASC) AS rn FROM pe WHERE am = 1 AND t >= ${from} AND t < ${to}) WHERE rn = 1),
+sq AS (SELECT pe.u AS u, pe.t AS t, pe.id AS id, pe.ev AS ev FROM pe INNER JOIN an ON an.u = pe.u WHERE ${side}),
+cl AS (SELECT u, t, id, ev, row_number() OVER (PARTITION BY u ORDER BY ${dir}) AS rn0, lagInFrame(ev) OVER (PARTITION BY u ORDER BY ${dir} ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS pv FROM sq),
+nb AS (SELECT u, t, ev, toInt64(row_number() OVER (PARTITION BY u ORDER BY ${dir})) - 1 AS step FROM cl${collapse}),
+nx AS (SELECT u, t, ev, step, leadInFrame(CAST(ev, 'Nullable(String)')) OVER (PARTITION BY u ORDER BY step ASC ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS nev, leadInFrame(CAST(t, 'Nullable(Int64)')) OVER (PARTITION BY u ORDER BY step ASC ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS nt FROM nb WHERE step < ${q.steps})
+SELECT toUInt8(0) AS kind, step, ev AS a, ev AS b, count() AS n, toInt64(0) AS s FROM nx WHERE step = 0 GROUP BY step, ev
+UNION ALL
+SELECT toUInt8(1) AS kind, step, ev AS a, assumeNotNull(nev) AS b, count() AS n, toInt64(sum(abs(assumeNotNull(nt) - t))) AS s FROM nx WHERE nev IS NOT NULL GROUP BY step, ev, nev`;
+}
+
+/** Paths (see {@link pathsSql}); the top-N relabeling is `buildPaths`. */
+export async function chPaths(src: ChReportSource, q: NormalizedPaths): Promise<PathsResult> {
+  const p = src.binder();
+  const rows = await src.select(pathsSql(src, q, p), p.params);
+  const step0 = new Map<string, number>();
+  const links: RawPathLink[] = [];
+  for (const r of rows) {
+    if (num(r.kind) === 0) step0.set(String(r.a), num(r.n));
+    else {
+      links.push({
+        step: num(r.step),
+        from: String(r.a),
+        to: String(r.b),
+        count: num(r.n),
+        sumMs: num(r.s ?? 0),
+      });
+    }
+  }
+  return buildPaths(q, step0, links);
+}
+
 // ─── Retention ──────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -642,14 +844,16 @@ export function retentionSql(src: ChReportSource, q: NormalizedRetention, p: ChB
   const proj = p.str(q.project);
   const join = identityJoin(src, q.project, p);
   const person = personExpr(src);
+  const cc = cohortEventCond(src, q.project, q.cohort, p);
   let entry: string;
   if (q.startEvent === null) {
     if (!src.persons) throw new Error("retention without startEvent needs a persons source");
-    entry = `SELECT id AS u, first_seen AS t FROM (${src.persons(q.project, p)}) WHERE first_seen >= ${p.int(q.from)} AND first_seen < ${p.int(q.to)}`;
+    const members = q.cohort ? ` AND id IN (${cohortMembersSql(src, q.project, q.cohort, p)})` : "";
+    entry = `SELECT id AS u, first_seen AS t FROM (${src.persons(q.project, p)}) WHERE first_seen >= ${p.int(q.from)} AND first_seen < ${p.int(q.to)}${members}`;
   } else {
-    entry = `SELECT u, t FROM (SELECT ${person} AS u, min(e.timestamp) AS t FROM ${src.events} AS e ${join} WHERE e.project = ${proj} AND ${NOT_BOT} AND ${matchExpr(q.startEvent, p)} AND ${filterExpr(q.where, p)} GROUP BY u) WHERE t >= ${p.int(q.from)} AND t < ${p.int(q.to)}`;
+    entry = `SELECT u, t FROM (SELECT ${person} AS u, min(e.timestamp) AS t FROM ${src.events} AS e ${join} WHERE e.project = ${proj} AND ${NOT_BOT} AND ${matchExpr(q.startEvent, p)} AND ${filterExpr(q.where, p)} AND ${cc} GROUP BY u) WHERE t >= ${p.int(q.from)} AND t < ${p.int(q.to)}`;
   }
-  const ret = `SELECT ${person} AS u, e.timestamp AS t, ${bucketKeyExpr("e.timestamp", grid)} AS rk FROM ${src.events} AS e ${identityJoin(src, q.project, p)} WHERE e.project = ${proj} AND ${NOT_BOT} AND ${matchExpr(q.returnEvent, p)} AND ${filterExpr(q.where, p)} AND e.timestamp >= ${p.int(grid.starts[0]!)} AND e.timestamp < ${p.int(grid.end)}`;
+  const ret = `SELECT ${person} AS u, e.timestamp AS t, ${bucketKeyExpr("e.timestamp", grid)} AS rk FROM ${src.events} AS e ${identityJoin(src, q.project, p)} WHERE e.project = ${proj} AND ${NOT_BOT} AND ${matchExpr(q.returnEvent, p)} AND ${filterExpr(q.where, p)} AND ${cc} AND e.timestamp >= ${p.int(grid.starts[0]!)} AND e.timestamp < ${p.int(grid.end)}`;
   return `WITH c AS (SELECT u, t, ${bucketKeyExpr("t", grid)} AS cs FROM (${entry})), rt AS (${ret})
 SELECT cs, toInt64(-1) AS k, count() AS n FROM c GROUP BY cs
 UNION ALL
