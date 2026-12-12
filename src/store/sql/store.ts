@@ -131,7 +131,8 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
     members: sql.raw(tables.groupMembers),
     rollups: sql.raw(tables.dailyRollups),
   };
-  const chunkRows = d.engine === "pg" ? 500 : 40;
+  // SQLite caps bound parameters per statement (999 on old builds): 40 rows × 20 columns.
+  const chunkRows = d.engine === "sqlite" ? 40 : 500;
   const notBot = d.notBot("e");
   const identityJoin = sql`LEFT JOIN ${T.identities} i ON i.project = e.project AND i.distinct_id = e.distinct_id`;
 

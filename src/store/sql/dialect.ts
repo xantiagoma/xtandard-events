@@ -16,8 +16,8 @@ import { ANY_EVENT } from "../../reports/validate.ts";
 import type { Interval } from "../contract.ts";
 import { NONE_VALUE } from "../contract.ts";
 
-/** The two SQL engines. */
-export type SqlEngine = "pg" | "sqlite";
+/** The SQL engines the shared store runs on. */
+export type SqlEngine = "pg" | "sqlite" | "duckdb";
 
 const SEGMENT = /^[A-Za-z0-9_$-]+$/;
 
