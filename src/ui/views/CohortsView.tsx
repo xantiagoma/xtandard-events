@@ -173,11 +173,8 @@ function CohortEditor({
   const invalidate = () => queryClient.invalidateQueries({ queryKey: keys.cohorts(project) });
   const save = useMutation({
     mutationFn: () => {
-      const body = {
-        name: name.trim(),
-        ...(description.trim() ? { description: description.trim() } : {}),
-        filter: filter!,
-      };
+      // `""` clears a saved description.
+      const body = { name: name.trim(), description: description.trim(), filter: filter! };
       return cohort ? updateCohort(project, cohort.id, body) : createCohort(project, body);
     },
     onSuccess: async (c) => {

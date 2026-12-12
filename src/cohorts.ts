@@ -30,7 +30,7 @@ export interface Cohort {
 export interface CreateCohortInput {
   /** 1–200 characters. */
   name: string;
-  /** At most 1000 characters. */
+  /** At most 1000 characters; `""` = none (on update: clears it). */
   description?: string;
   filter: CohortFilter;
 }
@@ -149,7 +149,7 @@ export function createCohortRegistry(options: CohortRegistryOptions): CohortRegi
         id: newId(),
         project,
         name: input.name.trim(),
-        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.description ? { description: input.description } : {}),
         filter,
         createdAt: at,
         updatedAt: at,
@@ -169,6 +169,8 @@ export function createCohortRegistry(options: CohortRegistryOptions): CohortRegi
         ...(filter !== undefined ? { filter } : {}),
         updatedAt: iso(),
       };
+      // An empty description clears it.
+      if (next.description === "") delete next.description;
       return [next, previous];
     },
 

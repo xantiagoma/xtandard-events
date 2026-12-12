@@ -54,6 +54,10 @@ describe("engine cohorts (ADR 0016)", () => {
 
     const u = await events.cohorts.update("default", c.id, { name: "Purchasers" });
     expect(u).toMatchObject({ id: c.id, name: "Purchasers", filter: c.filter });
+    const described = await events.cohorts.update("default", c.id, { description: "Paid once" });
+    expect(described.description).toBe("Paid once");
+    const cleared = await events.cohorts.update("default", c.id, { description: "" });
+    expect(cleared).not.toHaveProperty("description");
     await events.cohorts.delete("default", b.id);
     expect((await events.cohorts.list("default")).map((x) => x.id)).toEqual([c.id]);
     await expect(events.cohorts.delete("default", b.id)).rejects.toMatchObject({
@@ -65,6 +69,8 @@ describe("engine cohorts (ADR 0016)", () => {
     expect(types(before)).toEqual([
       "cohort.create",
       "cohort.create",
+      "cohort.update",
+      "cohort.update",
       "cohort.update",
       "cohort.delete",
     ]);
