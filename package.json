@@ -101,6 +101,16 @@
         "default": "./dist/entry-store-sqlite.cjs"
       }
     },
+    "./store/mysql": {
+      "import": {
+        "types": "./dist/entry-store-mysql.d.mts",
+        "default": "./dist/entry-store-mysql.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-store-mysql.d.cts",
+        "default": "./dist/entry-store-mysql.cjs"
+      }
+    },
     "./storage/memory": {
       "import": {
         "types": "./dist/entry-storage-memory.d.mts",
@@ -509,6 +519,7 @@
     "express": "^4.0.0 || ^5.0.0",
     "hono": "^4.0.0",
     "mongodb": "^5.0.0 || ^6.0.0",
+    "mysql2": "^3.0.0",
     "pg": "^8.0.0",
     "react": "^18.0.0 || ^19.0.0",
     "react-dom": "^18.0.0 || ^19.0.0",
@@ -532,6 +543,9 @@
       "optional": true
     },
     "mongodb": {
+      "optional": true
+    },
+    "mysql2": {
       "optional": true
     },
     "pg": {

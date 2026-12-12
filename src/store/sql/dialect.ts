@@ -21,7 +21,8 @@ export type SqlEngine = "pg" | "sqlite" | "mysql";
 
 const SEGMENT = /^[A-Za-z0-9_$-]+$/;
 
-function checkPath(path: readonly string[]): void {
+/** Throw unless every JSON path segment matches `[A-Za-z0-9_$-]+` (safe to inline). */
+export function checkPath(path: readonly string[]): void {
   if (path.length === 0 || !path.every((s) => SEGMENT.test(s))) {
     throw new Error(`invalid JSON path ${JSON.stringify(path)}`);
   }
