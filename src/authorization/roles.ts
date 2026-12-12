@@ -8,7 +8,7 @@
  * | Role      | Grants                                                                          |
  * | --------- | ------------------------------------------------------------------------------- |
  * | `viewer`  | reports, events, persons, accounts, projects and keys (read-only)               |
- * | `analyst` | viewer + exports (`persons:export`, `export:run`) and minting viewer tokens      |
+ * | `analyst` | viewer + exports, minting viewer tokens and saving cohorts (`cohorts:write`)     |
  * | `admin`   | `"*"`: everything (deleting persons, projects and write keys included)          |
  *
  * `readonly` denies every mutating action regardless of role.
@@ -44,12 +44,13 @@ export type RolePolicy = KitRolePolicy<EventsAction>;
 /** Reports, events, persons, accounts, projects and keys, read-only. */
 export const VIEWER_ACTIONS: readonly EventsAction[] = READ_ACTIONS;
 
-/** Viewer + exports and viewer tokens. */
+/** Viewer + exports, viewer tokens and saved cohorts. */
 export const ANALYST_ACTIONS: readonly EventsAction[] = [
   ...READ_ACTIONS,
   "persons:export",
   "export:run",
   "viewer-token:create",
+  "cohorts:write",
 ];
 
 /** The default role policy (see the module table). */

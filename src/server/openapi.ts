@@ -64,6 +64,12 @@ const where: Schema = {
     "AND list of `@xtandard/lib/filters` column filters over `event`, `type`, `distinctId`, `userId`, `anonymousId`, `groupId`, `country`, `region`, `city`, `properties.<path>`, `context.<path>`, `traits.<path>`.",
 };
 const breakdown: Schema = obj({ field: str, limit: int }, ["field"]);
+/** `cohort` on a report body (ADR 0016). */
+const cohortRef: Schema = {
+  oneOf: [str, ref("CohortFilter")],
+  description:
+    "Only persons in this cohort (a saved cohort id, or an inline filter), membership as of `to`. Needs `capabilities.cohorts`.",
+};
 const ipMode: Schema = { type: "string", enum: ["hash", "drop", "keep"] };
 const botMode: Schema = { type: "string", enum: ["drop", "keep"] };
 const clientGroups: Schema = {
@@ -242,6 +248,7 @@ const schemas: Record<string, Schema> = {
       breakdown,
       where,
       timeZone,
+      cohort: cohortRef,
     },
     ["from", "to", "interval", "series"],
   ),
@@ -278,8 +285,15 @@ const schemas: Record<string, Schema> = {
       },
       windowMs: { ...int, description: "Default 14 days, max 90 days." },
       unit: { type: "string", enum: ["person", "group"] },
+      order: {
+        type: "string",
+        enum: ["ordered", "unordered"],
+        description:
+          'Default `"ordered"`. `"unordered"`: steps in any order within the window (`capabilities.unorderedFunnels`).',
+      },
       breakdown,
       where,
+      cohort: cohortRef,
     },
     ["from", "to", "steps"],
   ),
@@ -413,8 +427,113 @@ const schemas: Record<string, Schema> = {
       periods: { ...int, minimum: 1, maximum: 26 },
       where,
       timeZone,
+      cohort: cohortRef,
     },
     ["from", "to", "interval"],
+  ),
+  PathsQuery: obj(
+    {
+      from: timeInput,
+      to: timeInput,
+      start: { ...str, description: "Paths after each unit's first `start` event." },
+      end: {
+        ...str,
+        description: "Paths before each unit's first `end` event (not with `start`).",
+      },
+      steps: { ...int, minimum: 2, maximum: 6, description: "Default 4 (the anchor included)." },
+      windowMs: { ...int, description: "Inclusive, from the anchor. Default 1 day, max 30 days." },
+      unit: { type: "string", enum: ["person", "group"] },
+      where,
+      limit: { ...int, minimum: 1, maximum: 50, description: "Events per step. Default 10." },
+      collapseRepeats: bool,
+      exclude: { ...strings, maxItems: 20 },
+      cohort: cohortRef,
+    },
+    ["from", "to"],
+  ),
+  PathsResult: obj(
+    {
+      direction: { type: "string", enum: ["after", "before"] },
+      units: int,
+      nodes: {
+        type: "array",
+        items: obj({ step: int, event: str, count: int, dropOff: int }, [
+          "step",
+          "event",
+          "count",
+          "dropOff",
+        ]),
+      },
+      links: {
+        type: "array",
+        items: obj({ step: int, from: str, to: str, count: int, avgSeconds: num }, [
+          "step",
+          "from",
+          "to",
+          "count",
+          "avgSeconds",
+        ]),
+      },
+    },
+    ["direction", "units", "nodes", "links"],
+  ),
+  CohortFilter: {
+    description:
+      "A person filter (ADR 0016): `did` / `didNot` an event (`atLeast`, `within` days, `where`), `traits` (`traits.<path>` filters), or `and` / `or` of filters. At most 20 nodes, depth 4.",
+    oneOf: [
+      obj(
+        {
+          type: { const: "did" },
+          event: str,
+          atLeast: { ...int, minimum: 1, maximum: 10000 },
+          within: { ...int, minimum: 1 },
+          where,
+        },
+        ["type", "event"],
+      ),
+      obj({ type: { const: "didNot" }, event: str, within: { ...int, minimum: 1 }, where }, [
+        "type",
+        "event",
+      ]),
+      obj({ type: { const: "traits" }, where }, ["type", "where"]),
+      obj(
+        {
+          type: { type: "string", enum: ["and", "or"] },
+          filters: { type: "array", minItems: 1, items: ref("CohortFilter") },
+        },
+        ["type", "filters"],
+      ),
+    ],
+  },
+  Cohort: obj(
+    {
+      id: str,
+      project: str,
+      name: str,
+      description: str,
+      filter: ref("CohortFilter"),
+      createdAt: time,
+      updatedAt: time,
+    },
+    ["id", "project", "name", "filter", "createdAt", "updatedAt"],
+  ),
+  CohortList: obj({ cohorts: arrayOf("Cohort") }, ["cohorts"]),
+  CreateCohort: obj({ name: str, description: str, filter: ref("CohortFilter") }, [
+    "name",
+    "filter",
+  ]),
+  UpdateCohort: obj({ name: str, description: str, filter: ref("CohortFilter") }),
+  CohortPreview: obj(
+    { filter: ref("CohortFilter"), asOf: timeInput, limit: { ...int, minimum: 1, maximum: 1000 } },
+    ["filter"],
+  ),
+  CohortMembers: obj(
+    {
+      items: { ...strings, description: "Person ids, by id." },
+      next: { ...nullableStr, description: "Next cursor." },
+      size: int,
+    },
+    ["items", "next", "size"],
   ),
   RetentionResult: obj(
     {
@@ -692,7 +811,8 @@ export function buildOpenApiDocument(options: OpenApiOptions = {}): Record<strin
     ...(options.basePath !== undefined ? { basePath: options.basePath } : {}),
     tags: [
       { name: "panel", description: "Bootstrap, health, this document" },
-      { name: "reports", description: "Trends, funnels, retention, experiments" },
+      { name: "reports", description: "Trends, funnels, retention, paths, experiments" },
+      { name: "cohorts", description: "Saved cohorts: person filters reports can name" },
       { name: "events", description: "Event lists, live stream, pickers, NDJSON export" },
       { name: "persons", description: "Persons, timelines, GDPR export and erase" },
       { name: "groups", description: "Accounts (Segment groups)" },

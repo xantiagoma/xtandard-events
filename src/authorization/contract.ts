@@ -29,6 +29,7 @@ const ACTIONS = defineActions({
     "keys:read",
     "keys:write",
     "viewer-token:create",
+    "cohorts:write",
   ],
   mutating: [
     "persons:write",
@@ -36,6 +37,7 @@ const ACTIONS = defineActions({
     "projects:delete",
     "keys:write",
     "viewer-token:create",
+    "cohorts:write",
   ],
 });
 
@@ -50,7 +52,8 @@ export type EventsResourceType =
   | "group"
   | "export"
   | "key"
-  | "viewer-token";
+  | "viewer-token"
+  | "cohort";
 
 /**
  * The resource an action targets: its type, the project (absent only on `GET /api/projects` and

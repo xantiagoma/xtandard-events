@@ -49,6 +49,34 @@ export const viewerTokenBodySchema = v.object({
   expiresIn: v.optional(v.union([nonEmpty, v.pipe(v.number(), v.integer(), v.minValue(1))])),
 });
 
+const cohortName = v.pipe(
+  v.string(),
+  v.minLength(1, "must not be empty"),
+  v.maxLength(200, "must be at most 200 characters"),
+);
+const cohortDescription = v.pipe(v.string(), v.maxLength(1000, "must be at most 1000 characters"));
+
+/** `POST /api/projects/:project/cohorts`: `{ name, description?, filter }` (the engine checks `filter`). */
+export const createCohortBodySchema = v.object({
+  name: cohortName,
+  description: v.optional(cohortDescription),
+  filter: v.record(v.string(), v.unknown()),
+});
+
+/** `PATCH /api/projects/:project/cohorts/:id`: the fields to change. */
+export const updateCohortBodySchema = v.object({
+  name: v.optional(cohortName),
+  description: v.optional(cohortDescription),
+  filter: v.optional(v.record(v.string(), v.unknown())),
+});
+
+/** `POST /api/projects/:project/cohorts/preview`: an unsaved filter, as of `asOf` (default now). */
+export const cohortPreviewBodySchema = v.object({
+  filter: v.record(v.string(), v.unknown()),
+  asOf: v.optional(v.union([nonEmpty, v.number()])),
+  limit: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(1000))),
+});
+
 /** A report body (`TrendsQuery` / `FunnelQuery` / `RetentionQuery` without `project`). */
 export const reportBodySchema = v.record(v.string(), v.unknown());
 
