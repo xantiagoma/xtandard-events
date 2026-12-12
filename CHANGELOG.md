@@ -11,6 +11,11 @@ from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)
   action catalog, shaped like `@xtandard/audit`'s action specs, for
   `defineActions({ ...mine, ...EVENTS_AUDIT_ACTIONS })`; a test checks every emitted action is in
   it. Cohort changes are now audited by default.
+- **bridges/audit:** changes without an operator (identity merges during ingest, calls without
+  `{ actor }`) are recorded with `SYSTEM_ACTOR` (`{ id: "system:events", type: "system" }`) —
+  `@xtandard/audit` rejects actor-less events; `systemActor` overrides it, `false` omits it.
+- **bridges/audit:** `AuditRecorderLike.record` takes `never`, so a typed `AuditCore<typeof actions>`
+  is assignable.
 
 ### 📖 Documentation
 

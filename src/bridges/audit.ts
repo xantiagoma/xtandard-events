@@ -64,10 +64,18 @@ export interface AuditRecordInputLike {
   description?: string;
 }
 
-/** Anything with an `@xtandard/audit`-compatible `record`. */
+/**
+ * Anything with an `@xtandard/audit`-compatible `record`. The parameter is `never` so a typed
+ * `AuditCore<typeof actions>` (whose `record` only accepts its catalog's actions) is assignable;
+ * the bridge passes an {@link AuditRecordInputLike} whose actions are in
+ * {@link EVENTS_AUDIT_ACTIONS} — merge that into your catalog.
+ */
 export interface AuditRecorderLike {
-  record(input: AuditRecordInputLike): unknown;
+  record(input: never): unknown;
 }
+
+/** The actor recorded for changes no operator made (merges during ingest, unattributed calls). */
+export const SYSTEM_ACTOR: Readonly<AuditActorLike> = { id: "system:events", type: "system" };
 
 /** The `after` hook types the audit bridge records (every type but `ingest`). */
 export type AuditedEventType = Exclude<AfterEventType, "ingest">;
@@ -162,6 +170,12 @@ export interface AuditHooksOptions {
   actionPrefix?: string;
   /** Only record these hook event types. Default: {@link AUDITED_EVENT_TYPES}. */
   events?: readonly AuditedEventType[];
+  /**
+   * The actor of changes without an operator (identity merges during ingest, calls without
+   * `{ actor }`): `@xtandard/audit` rejects actor-less events. Default {@link SYSTEM_ACTOR}
+   * (`{ id: "system:events", type: "system" }`); `false` leaves the actor out.
+   */
+  systemActor?: AuditActorLike | false;
 }
 
 const actorOf = (actor: Actor | null): AuditActorLike | undefined => {
@@ -289,9 +303,12 @@ export function auditHooks(audit: AuditRecorderLike, options: AuditHooksOptions 
       };
       const tenant = typeof options.tenant === "function" ? options.tenant(event) : options.tenant;
       if (tenant) input.tenant = tenant;
-      const actor = "actor" in event ? actorOf(event.actor) : undefined;
+      const system = options.systemActor === undefined ? SYSTEM_ACTOR : options.systemActor;
+      const actor =
+        ("actor" in event ? actorOf(event.actor) : undefined) ??
+        (system ? { ...system } : undefined);
       if (actor) input.actor = actor;
-      await audit.record(input);
+      await (audit.record as (input: AuditRecordInputLike) => unknown)(input);
     },
   };
 }

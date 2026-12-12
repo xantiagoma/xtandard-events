@@ -98,6 +98,21 @@ describe("EVENTS_AUDIT_ACTIONS", () => {
 });
 
 describe("auditHooks", () => {
+  test("systemActor: custom, or false to leave the actor out", async () => {
+    const recorded: AuditRecordInputLike[] = [];
+    const audit = { record: (input: AuditRecordInputLike) => void recorded.push(input) };
+    const custom = setup({ hooks: auditHooks(audit, { systemActor: { id: "svc:ingest" } }) });
+    await custom.events.track({ anonymousId: "a", event: "X" });
+    await custom.events.track({ userId: "u", event: "X" });
+    await custom.events.identify({ anonymousId: "a", userId: "u" }); // merge: no operator
+    expect(recorded.at(-1)!.actor).toEqual({ id: "svc:ingest" });
+    const none = setup({ hooks: auditHooks(audit, { systemActor: false }) });
+    await none.events.track({ anonymousId: "b", event: "X" });
+    await none.events.track({ userId: "v", event: "X" });
+    await none.events.identify({ anonymousId: "b", userId: "v" });
+    expect(recorded.at(-1)!.actor).toBeUndefined();
+  });
+
   test("records merges, erase, export, project and key changes; never ingest", async () => {
     const recorded: AuditRecordInputLike[] = [];
     const audit = { record: (input: AuditRecordInputLike) => void recorded.push(input) };
@@ -137,7 +152,8 @@ describe("auditHooks", () => {
       "ios",
     ]);
     const [merged, exported, erased, created, updated, keyCreated] = recorded;
-    expect(merged!.actor).toBeUndefined(); // merges are ingest-driven
+    // Merges are ingest-driven: no operator, so the system actor (audit rejects actor-less events).
+    expect(merged!.actor).toEqual({ id: "system:events", type: "system" });
     expect(merged!.targets).toEqual([
       { type: "person", id: person.id },
       { type: "person", id: expect.any(String) },

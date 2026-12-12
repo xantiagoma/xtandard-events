@@ -9,6 +9,7 @@ export {
   AUDITED_EVENT_TYPES,
   auditHooks,
   EVENTS_AUDIT_ACTIONS,
+  SYSTEM_ACTOR,
   eventsAuditActions,
 } from "./bridges/audit.ts";
 export type {

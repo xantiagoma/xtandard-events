@@ -53,10 +53,12 @@ await events.persons.delete("default", personId, { actor: { id: "admin_1" } });
 | `cohort.delete`        | `events.cohort_deleted`       | the same                         | the same                                            |
 
 `ingest` is never audited — it is the data, not an admin action. The actor comes from the
-operation's `{ actor }` option (the panel passes the signed-in operator); merges have none (they
-happen during ingest). Options: `tenant` (fixed, or per event; default: the audit log's ambient
+operation's `{ actor }` option (the panel passes the signed-in operator); changes without one
+(merges during ingest, calls without `{ actor }`) get the system actor `{ id: "system:events",
+type: "system" }`, since `@xtandard/audit` rejects actor-less events — `systemActor` sets another,
+`false` leaves it out. Options: `tenant` (fixed, or per event; default: the audit log's ambient
 tenant), `actionPrefix` (default `"events."`), `events` (the hook types to record; default
-`AUDITED_EVENT_TYPES`, all of the above).
+`AUDITED_EVENT_TYPES`, all of the above), `systemActor`.
 
 ### A typed audit catalog
 

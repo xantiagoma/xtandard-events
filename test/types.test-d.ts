@@ -119,3 +119,11 @@ describe("bridges accept the engine structurally", () => {
     auditHooks({ record: () => {} }, { events: ["ingest"] });
   });
 });
+
+// The audit bridge accepts a typed audit core (its `record` only takes catalog actions).
+import { auditHooks as auditHooksForTypes } from "../src/bridges/audit.ts";
+{
+  type TypedInput = { action: "invoice.paid" | "events.person_deleted"; actor: { id: string } };
+  const typedCore = { record: async (_input: TypedInput) => ({ id: "aud_1" }) };
+  expectTypeOf(auditHooksForTypes(typedCore)).toHaveProperty("after");
+}
