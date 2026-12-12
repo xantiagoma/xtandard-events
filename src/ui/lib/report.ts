@@ -9,6 +9,7 @@ import type { ColumnFilter } from "@xtandard/lib/filters";
 import type {
   FunnelQuery,
   Interval,
+  PathsQuery,
   RetentionQuery,
   TrendsQuery,
   TrendsSeries,
@@ -38,6 +39,8 @@ export interface InsightsState {
   chart: "line" | "bar";
   /** IANA zone of the buckets; `""` = the project's. */
   timeZone: string;
+  /** A saved cohort id; `""` for everyone (ADR 0016). */
+  cohort: string;
 }
 
 /** The Funnels builder. */
@@ -46,9 +49,13 @@ export interface FunnelsState {
   /** Conversion window in ms. */
   windowMs: number;
   unit: "person" | "group";
+  /** `"unordered"`: the steps in any order (ADR 0016). */
+  order: "ordered" | "unordered";
   breakdown: string;
   where: Where;
   range: DateRange;
+  /** A saved cohort id; `""` for everyone. */
+  cohort: string;
 }
 
 /** The Retention builder. */
@@ -62,7 +69,34 @@ export interface RetentionState {
   range: DateRange;
   /** IANA zone of the cohorts; `""` = the project's. */
   timeZone: string;
+  /** A saved cohort id; `""` for everyone. */
+  cohort: string;
 }
+
+/** The Paths builder (ADR 0016). */
+export interface PathsState {
+  /** Paths after this event, or before it (`direction: "before"`); `"$any"` = each unit's first. */
+  anchor: string;
+  direction: "after" | "before";
+  steps: number;
+  windowMs: number;
+  unit: "person" | "group";
+  /** Events per step. */
+  limit: number;
+  collapseRepeats: boolean;
+  exclude: string[];
+  where: Where;
+  range: DateRange;
+  cohort: string;
+}
+
+export const PATH_WINDOW_OPTIONS: { value: number; label: string }[] = [
+  { value: 30 * 60_000, label: "30 minutes" },
+  { value: 60 * 60_000, label: "1 hour" },
+  { value: 24 * 60 * 60_000, label: "1 day" },
+  { value: 7 * 24 * 60 * 60_000, label: "7 days" },
+  { value: 30 * 24 * 60 * 60_000, label: "30 days" },
+];
 
 export const MATH_OPTIONS: { value: MathKey; label: string }[] = [
   { value: "total", label: "Total events" },
@@ -135,6 +169,7 @@ export function normalizeInsights(raw: unknown, defaultEvent = "$any"): Insights
     range: normalizeRange(r.range),
     chart: r.chart === "bar" ? "bar" : "line",
     timeZone: zoneOf(r.timeZone),
+    cohort: str(r.cohort),
   };
 }
 
@@ -150,9 +185,11 @@ export function normalizeFunnels(raw: unknown, maxSteps = 6): FunnelsState {
     steps,
     windowMs,
     unit: r.unit === "group" ? "group" : "person",
+    order: r.order === "unordered" ? "unordered" : "ordered",
     breakdown: str(r.breakdown),
     where: normalizeWhere(r.where),
     range: normalizeRange(r.range),
+    cohort: str(r.cohort),
   };
 }
 
@@ -172,6 +209,31 @@ export function normalizeRetention(raw: unknown): RetentionState {
     where: normalizeWhere(r.where),
     range: normalizeRange(r.range, { preset: iv === "week" ? "90d" : "30d" }),
     timeZone: zoneOf(r.timeZone),
+    cohort: str(r.cohort),
+  };
+}
+
+/** Normalize Paths state from the URL. */
+export function normalizePaths(raw: unknown): PathsState {
+  const r = isObj(raw) ? raw : {};
+  const int = (v: unknown, min: number, max: number, fallback: number): number =>
+    typeof v === "number" && Number.isInteger(v) ? Math.min(max, Math.max(min, v)) : fallback;
+  return {
+    anchor: str(r.anchor) || "$any",
+    direction: r.direction === "before" ? "before" : "after",
+    steps: int(r.steps, 2, 6, 4),
+    windowMs: PATH_WINDOW_OPTIONS.some((w) => w.value === r.windowMs)
+      ? (r.windowMs as number)
+      : DAY,
+    unit: r.unit === "group" ? "group" : "person",
+    limit: int(r.limit, 1, 50, 8),
+    collapseRepeats: r.collapseRepeats === true,
+    exclude: (Array.isArray(r.exclude) ? r.exclude : [])
+      .filter((x): x is string => typeof x === "string" && x !== "")
+      .slice(0, 20),
+    where: normalizeWhere(r.where),
+    range: normalizeRange(r.range),
+    cohort: str(r.cohort),
   };
 }
 
@@ -226,6 +288,7 @@ export function trendsBody(
     series,
     ...(state.breakdown.trim() ? { breakdown: { field: state.breakdown.trim() } } : {}),
     ...(state.where.length ? { where: state.where } : {}),
+    ...(state.cohort ? { cohort: state.cohort } : {}),
   };
 }
 
@@ -245,8 +308,10 @@ export function funnelBody(
     steps: steps.map((event) => ({ event })),
     windowMs: state.windowMs,
     unit: state.unit,
+    ...(state.order === "unordered" ? { order: "unordered" as const } : {}),
     ...(state.breakdown.trim() ? { breakdown: { field: state.breakdown.trim() } } : {}),
     ...(state.where.length ? { where: state.where } : {}),
+    ...(state.cohort ? { cohort: state.cohort } : {}),
   };
 }
 
@@ -265,5 +330,28 @@ export function retentionBody(
     returnEvent: state.returnEvent,
     ...(state.startEvent ? { startEvent: state.startEvent } : {}),
     ...(state.where.length ? { where: state.where } : {}),
+    ...(state.cohort ? { cohort: state.cohort } : {}),
+  };
+}
+
+/** The `POST paths` body (the range is local days of `projectZone`). */
+export function pathsBody(
+  state: PathsState,
+  now?: number,
+  projectZone = "UTC",
+): Omit<PathsQuery, "project"> {
+  return {
+    ...rangeBounds(state.range, now, projectZone),
+    ...(state.anchor && state.anchor !== "$any"
+      ? { [state.direction === "before" ? "end" : "start"]: state.anchor }
+      : {}),
+    steps: state.steps,
+    windowMs: state.windowMs,
+    unit: state.unit,
+    limit: state.limit,
+    ...(state.collapseRepeats ? { collapseRepeats: true } : {}),
+    ...(state.exclude.length ? { exclude: state.exclude } : {}),
+    ...(state.where.length ? { where: state.where } : {}),
+    ...(state.cohort ? { cohort: state.cohort } : {}),
   };
 }

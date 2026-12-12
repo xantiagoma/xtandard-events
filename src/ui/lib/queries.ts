@@ -26,6 +26,9 @@ export const keys = {
   group: (project: string, id: string) => ["group", project, id] as const,
   events: (project: string) => ["events", project] as const,
   keys: (project: string) => ["keys", project] as const,
+  cohorts: (project: string) => ["cohorts", project] as const,
+  cohortMembers: (project: string, id: string, cursor: string) =>
+    ["cohort-members", project, id, cursor] as const,
 };
 
 /** The project's event names (pickers), by volume. */
