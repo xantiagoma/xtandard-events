@@ -30,13 +30,29 @@ import { ACTIVITY_TYPES, type EventType, type JsonObject, type StoredEvent } fro
 import { decodeCursor, encodeCursor } from "../reports/cursor.ts";
 import type { CompiledFilter } from "../reports/fields.ts";
 import { listLimit, normalizeEventList, normalizeExport } from "../reports/list.ts";
-import { byFirstCountThenValue, funnelSteps } from "../reports/reference.ts";
+import {
+  buildPaths,
+  byFirstCountThenValue,
+  funnelSteps,
+  type RawPathLink,
+} from "../reports/reference.ts";
+import {
+  leafRange,
+  normalizeCohortFilter,
+  normalizeCohortMembers,
+  pageMembers,
+  type CohortScope,
+  type NormalizedCohort,
+} from "../reports/cohorts.ts";
 import { bucketMs, dayStart, weekStart } from "../reports/time.ts";
 import {
   ANY_EVENT,
   validateFunnel,
+  validatePaths,
   validateRetention,
   validateTrends,
+  type NormalizedFunnel,
+  type NormalizedPaths,
   type NormalizedSeries,
   type NormalizedTrends,
 } from "../reports/validate.ts";
@@ -50,6 +66,7 @@ import {
   type FunnelResult,
   type Group,
   type Page,
+  type PathsResult,
   type Person,
   type TrendsLine,
 } from "./contract.ts";
@@ -74,6 +91,7 @@ import {
   newPersonId,
   NON_ACTIVITY_EVENTS,
   PROPERTY_KEY_SAMPLE,
+  REPORTS_0_2,
 } from "./shared.ts";
 
 const SUBPATH = "@xtandard/events/store/mongodb";
@@ -341,6 +359,7 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
     sql: false,
     // A lease document per project (mutual exclusion across processes; no rollback).
     identityLocks: true,
+    ...REPORTS_0_2,
     ...options.capabilities,
   };
   const newId = options.generateId ?? newPersonId;
@@ -520,6 +539,9 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
   // ── trends ───────────────────────────────────────────────────────────────────────────────
 
   /** The rows of one series: `b` (bucket), optionally `bv`, and the value `v` per math. */
+  /** A trends query's cohort restriction (set by `trendsAgg` before the series run). */
+  const trendsCohort = new WeakMap<NormalizedTrends, Document>();
+
   function seriesPipeline(q: NormalizedTrends, s: NormalizedSeries): Document[] {
     const stages: Document[] = [
       {
@@ -529,6 +551,7 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
           timestamp: { $gte: q.from, $lt: q.to },
           ...matchEventQuery(s.event),
           ...exprMatch(filterExpr(s.where)),
+          ...trendsCohort.get(q),
         },
       },
     ];
@@ -622,6 +645,7 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
   }
 
   async function trendsAgg(q: NormalizedTrends): Promise<TrendsLine[]> {
+    if (q.cohort) trendsCohort.set(q, (await cohortScope(q.project, q.cohort)).match);
     const lines: TrendsLine[] = [];
     for (const [index, s] of q.series.entries()) {
       if (!q.breakdown) {
@@ -702,6 +726,366 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
     ...extra,
     ...exprMatch(filterExpr(where)),
   });
+
+  // ── cohorts, unordered funnels, paths (ADR 0016) ─────────────────────────────────────────
+
+  /**
+   * Per person, the count of a `did` / `didNot` leaf's events in its range (unmapped distinct
+   * ids count for no one): one aggregation per leaf.
+   */
+  async function leafCounts(
+    project: string,
+    leaf: Extract<NormalizedCohort, { type: "did" | "didNot" }>,
+    asOf: number,
+  ): Promise<Map<string, number>> {
+    const { from, to } = leafRange(leaf, asOf);
+    const rows = await (
+      await C.events()
+    )
+      .aggregate(
+        [
+          {
+            $match: stepMatch(project, leaf.event, leaf.where, {
+              timestamp: from === null ? { $lt: to } : { $gte: from, $lt: to },
+            }),
+          },
+          { $group: { _id: "$distinctId", n: { $sum: 1 } } },
+          {
+            $lookup: {
+              from: names.identities,
+              localField: "_id",
+              foreignField: "distinctId",
+              pipeline: [{ $match: { project } }, { $project: { _id: 0, personId: 1 } }],
+              as: "_i",
+            },
+          },
+          { $unwind: "$_i" },
+          { $group: { _id: "$_i.personId", n: { $sum: "$n" } } },
+        ],
+        AGG,
+      )
+      .toArray();
+    return new Map(rows.map((r) => [String(r._id), num(r.n)]));
+  }
+
+  /**
+   * The person ids matching a cohort as of `asOf`: each leaf is one query (events grouped per
+   * person, or a persons match on traits); `and` / `or` are set algebra here.
+   */
+  async function cohortMemberIds(
+    project: string,
+    filter: NormalizedCohort,
+    asOf: number,
+  ): Promise<Set<string>> {
+    let universe: Promise<Set<string>> | undefined;
+    const all = () =>
+      (universe ??= C.persons()
+        .then((c) => c.find({ project }).project<{ id: string }>({ _id: 0, id: 1 }).toArray())
+        .then((rows) => new Set(rows.map((r) => r.id))));
+    const evaluate = async (f: NormalizedCohort): Promise<Set<string>> => {
+      switch (f.type) {
+        case "and":
+        case "or": {
+          const parts = await Promise.all(f.filters.map(evaluate));
+          if (f.type === "or") return new Set(parts.flatMap((s) => [...s]));
+          const [first, ...rest] = parts;
+          return new Set([...first!].filter((id) => rest.every((s) => s.has(id))));
+        }
+        case "traits": {
+          const rows = await (
+            await C.persons()
+          )
+            .find({ project, ...exprMatch(filterExpr(f.where)) })
+            .project<{ id: string }>({ _id: 0, id: 1 })
+            .toArray();
+          return new Set(rows.map((r) => r.id));
+        }
+        case "did":
+        case "didNot": {
+          const [counts, persons] = await Promise.all([leafCounts(project, f, asOf), all()]);
+          return new Set(
+            [...persons].filter((id) =>
+              f.type === "did" ? (counts.get(id) ?? 0) >= f.atLeast : !counts.has(id),
+            ),
+          );
+        }
+      }
+    };
+    return evaluate(filter);
+  }
+
+  /** The cohort restriction of a report: `{ ids, match }` (`match` limits events' distinct ids). */
+  async function cohortScope(
+    project: string,
+    scope: CohortScope | null,
+  ): Promise<{ ids: string[] | null; match: Document }> {
+    if (scope === null) return { ids: null, match: {} };
+    const ids = [...(await cohortMemberIds(project, scope.filter, scope.asOf))];
+    const rows = await (
+      await C.identities()
+    )
+      .find({ project, personId: { $in: ids } })
+      .project<{ distinctId: string }>({ _id: 0, distinctId: 1 })
+      .toArray();
+    return { ids, match: { distinctId: { $in: rows.map((r) => r.distinctId) } } };
+  }
+
+  /**
+   * The unordered funnel (ADR 0016): every step event in `[from, to)` anchors; per step, a range
+   * window `[0, unbounded]` over the unit's events sorted by time gives the first step-k time at
+   * or after the anchor; the completed times sorted give the chain. Rows `{ _id: bv, n…, d… }`.
+   */
+  async function unorderedFunnelRows(q: NormalizedFunnel, cm: Document): Promise<Document[]> {
+    const n = q.steps.length;
+    const W = q.windowMs;
+    const unit = q.unit === "group" ? { u: "$groupId" } : { d: "$distinctId" };
+    const scope: Document = {
+      project: q.project,
+      bot: false,
+      timestamp: { $gte: q.from, $lt: q.to + W },
+      ...(q.unit === "group" ? { groupId: { $ne: null } } : {}),
+      ...cm,
+      $or: q.steps.map((s) => matchEventQuery(s.event)),
+    };
+    const ks = Array.from({ length: n }, (_, k) => k);
+    const sums: Document = { n0: { $sum: 1 } };
+    for (let k = 1; k < n; k++) {
+      const done = { $gte: ["$depth", k + 1] };
+      sums[`n${k}`] = { $sum: { $cond: [done, 1, 0] } };
+      sums[`d${k}`] = {
+        $sum: {
+          $cond: [
+            done,
+            { $subtract: [{ $arrayElemAt: ["$ts", k] }, { $arrayElemAt: ["$ts", k - 1] }] },
+            0,
+          ],
+        },
+      };
+    }
+    const stages: Document[] = [
+      { $match: scope },
+      {
+        $project: {
+          _id: 0,
+          ...unit,
+          t: "$timestamp",
+          id: 1,
+          bv: q.breakdown ? breakdownValue(q.breakdown.field) : "",
+          ...Object.fromEntries(
+            q.steps.map((s, k) => [
+              `s${k}`,
+              {
+                $cond: [
+                  { $and: [matchEventExpr(s.event), filterExpr(s.where) ?? true] },
+                  "$timestamp",
+                  null,
+                ],
+              },
+            ]),
+          ),
+        },
+      },
+      ...(q.unit === "person" ? personOfRows(q.project, scope) : []),
+      {
+        $setWindowFields: {
+          partitionBy: "$u",
+          sortBy: { t: 1 },
+          output: Object.fromEntries(
+            ks.map((k) => [`f${k}`, { $min: `$s${k}`, window: { range: [0, "unbounded"] } }]),
+          ),
+        },
+      },
+      // Anchors: step events in [from, to).
+      { $match: { t: { $lt: q.to }, $or: ks.map((k) => ({ [`s${k}`]: { $ne: null } })) } },
+      {
+        $set: {
+          ts: {
+            $sortArray: {
+              input: {
+                $filter: {
+                  input: ks.map((k) => ({
+                    $cond: [
+                      {
+                        $and: [
+                          { $ne: [{ $ifNull: [`$f${k}`, null] }, null] },
+                          { $lte: [`$f${k}`, { $add: ["$t", W] }] },
+                        ],
+                      },
+                      `$f${k}`,
+                      null,
+                    ],
+                  })),
+                  cond: { $ne: ["$$this", null] },
+                },
+              },
+              sortBy: 1,
+            },
+          },
+        },
+      },
+      { $set: { depth: { $size: "$ts" } } },
+      {
+        $group: {
+          _id: "$u",
+          best: {
+            $top: {
+              sortBy: { depth: -1, t: 1, id: 1 },
+              output: { depth: "$depth", bv: "$bv", ts: "$ts" },
+            },
+          },
+        },
+      },
+      { $replaceWith: "$best" },
+      { $group: { _id: "$bv", ...sums } },
+    ];
+    return (await C.events()).aggregate(stages, AGG).toArray();
+  }
+
+  /**
+   * Paths (ADR 0016): the unit's anchor is a `$min` window over `{ t, id }`; `$documentNumber`
+   * numbers the sequence, `$shift` collapses repeats and reads the next step; a `$facet` returns
+   * the step-0 counts and the raw links, relabeled by `buildPaths`.
+   */
+  async function pathsAgg(q: NormalizedPaths, cm: Document): Promise<PathsResult> {
+    const after = q.direction === "after";
+    const W = q.windowMs;
+    const unit = q.unit === "group" ? { u: "$groupId" } : { d: "$distinctId" };
+    const scope: Document = {
+      project: q.project,
+      bot: false,
+      type: { $in: [...ACTIVITY_TYPES] },
+      timestamp: after ? { $gte: q.from, $lt: q.to + W } : { $gte: q.from - W, $lt: q.to },
+      ...(q.unit === "group" ? { groupId: { $ne: null } } : {}),
+      ...(q.exclude.length ? { event: { $nin: q.exclude } } : {}),
+      ...cm,
+      ...exprMatch(filterExpr(q.where)),
+    };
+    const isAnchor = {
+      $and: [
+        q.anchor === null ? true : matchEventExpr(q.anchor),
+        { $gte: ["$timestamp", q.from] },
+        { $lt: ["$timestamp", q.to] },
+      ],
+    };
+    // `$documentNumber` takes one sort key: `o = { t, id }` compares field by field.
+    const order = { o: after ? 1 : -1 };
+    const [cmpT, cmpId, edge] = after
+      ? (["$gt", "$gte", { $lte: ["$t", { $add: ["$an.t", W] }] }] as const)
+      : (["$lt", "$lte", { $gte: ["$t", { $subtract: ["$an.t", W] }] }] as const);
+    const stages: Document[] = [
+      { $match: scope },
+      {
+        $project: {
+          _id: 0,
+          ...unit,
+          t: "$timestamp",
+          id: 1,
+          ev: "$event",
+          o: { t: "$timestamp", id: "$id" },
+          a: { $cond: [isAnchor, { t: "$timestamp", id: "$id" }, null] },
+        },
+      },
+      ...(q.unit === "person" ? personOfRows(q.project, scope) : []),
+      {
+        $setWindowFields: {
+          partitionBy: "$u",
+          output: { an: { $min: "$a", window: { documents: ["unbounded", "unbounded"] } } },
+        },
+      },
+      { $match: { an: { $ne: null } } },
+      {
+        $match: {
+          $expr: {
+            $and: [
+              {
+                $or: [
+                  { [cmpT]: ["$t", "$an.t"] },
+                  { $and: [{ $eq: ["$t", "$an.t"] }, { [cmpId]: ["$id", "$an.id"] }] },
+                ],
+              },
+              edge,
+            ],
+          },
+        },
+      },
+      {
+        $setWindowFields: {
+          partitionBy: "$u",
+          sortBy: order,
+          output: {
+            rn0: { $documentNumber: {} },
+            pv: { $shift: { output: "$ev", by: -1, default: null } },
+          },
+        },
+      },
+      ...(q.collapseRepeats
+        ? [
+            {
+              $match: {
+                $expr: { $not: [{ $and: [{ $gt: ["$rn0", 1] }, { $eq: ["$pv", "$ev"] }] }] },
+              },
+            },
+          ]
+        : []),
+      {
+        $setWindowFields: {
+          partitionBy: "$u",
+          sortBy: order,
+          output: { rn: { $documentNumber: {} } },
+        },
+      },
+      { $set: { step: { $subtract: ["$rn", 1] } } },
+      { $match: { step: { $lt: q.steps } } },
+      {
+        $setWindowFields: {
+          partitionBy: "$u",
+          sortBy: { step: 1 },
+          output: {
+            nev: { $shift: { output: "$ev", by: 1, default: null } },
+            nt: { $shift: { output: "$t", by: 1, default: null } },
+          },
+        },
+      },
+      {
+        $facet: {
+          s0: [{ $match: { step: 0 } }, { $group: { _id: "$ev", n: { $sum: 1 } } }],
+          links: [
+            { $match: { nev: { $ne: null } } },
+            {
+              $group: {
+                _id: { step: "$step", a: "$ev", b: "$nev" },
+                n: { $sum: 1 },
+                s: { $sum: { $abs: { $subtract: ["$nt", "$t"] } } },
+              },
+            },
+          ],
+        },
+      },
+    ];
+    const [out] = await (await C.events()).aggregate(stages, AGG).toArray();
+    const step0 = new Map<string, number>(
+      ((out?.s0 ?? []) as Document[]).map((r) => [String(r._id), num(r.n)]),
+    );
+    const links: RawPathLink[] = ((out?.links ?? []) as Document[]).map((r) => ({
+      step: num(r._id.step),
+      from: String(r._id.a),
+      to: String(r._id.b),
+      count: num(r.n),
+      sumMs: num(r.s),
+    }));
+    return buildPaths(q, step0, links);
+  }
+
+  /** The persons of one account, for `cohortMembers({ groupId })`. */
+  async function groupPersonIds(project: string, groupId: string): Promise<Set<string>> {
+    const rows = await (
+      await C.members()
+    )
+      .find({ project, groupId })
+      .project<{ personId: string }>({ _id: 0, personId: 1 })
+      .toArray();
+    return new Set(rows.map((r) => r.personId));
+  }
 
   // ── the store ────────────────────────────────────────────────────────────────────────────
 
@@ -1152,9 +1536,10 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
       const q = validateFunnel(query, capabilities);
       const n = q.steps.length;
       const W = q.windowMs;
+      const { match: cm } = await cohortScope(q.project, q.cohort);
       // Rows carry `u` (account) or `d` (distinct id, resolved to a person after the union).
       const unit = q.unit === "group" ? { u: "$groupId" } : { d: "$distinctId" };
-      const unitMatch = q.unit === "group" ? { groupId: { $ne: null } } : {};
+      const unitMatch = { ...(q.unit === "group" ? { groupId: { $ne: null } } : {}), ...cm };
       const first = q.steps[0]!;
       // Candidate rows: first-step events in [from, to), carrying the chain t0 … t(n-1).
       const candidates: Document[] = [
@@ -1218,6 +1603,7 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
               project: q.project,
               bot: false,
               timestamp: { $gte: q.from, $lt: q.to + W },
+              ...cm,
               $or: q.steps.map((s) => matchEventQuery(s.event)),
             })
           : []),
@@ -1295,7 +1681,10 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
         { $replaceWith: "$best" },
         { $group: { _id: "$bv", ...sums } },
       );
-      const rows = await (await C.events()).aggregate(stages, AGG).toArray();
+      const rows =
+        q.order === "unordered"
+          ? await unorderedFunnelRows(q, cm)
+          : await (await C.events()).aggregate(stages, AGG).toArray();
       const parsed = rows.map((r) => ({
         bv: String(r._id),
         counts: Array.from({ length: n }, (_, k) => num(r[`n${k}`] ?? 0)),
@@ -1324,20 +1713,27 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
       // keys are local wall-clock ms floored to a day / week: period k = (key − cohort key) / P
       const P = bucketMs(q.interval);
       const { grid } = q;
+      const { ids, match: cm } = await cohortScope(q.project, q.cohort);
       // Entry rows {u, e}: the person's firstSeen, or its first startEvent over all history.
       const entry =
         q.startEvent === null
           ? {
               coll: names.persons,
               pipeline: [
-                { $match: { project: q.project, firstSeen: { $gte: q.from, $lt: q.to } } },
+                {
+                  $match: {
+                    project: q.project,
+                    firstSeen: { $gte: q.from, $lt: q.to },
+                    ...(ids === null ? {} : { id: { $in: ids } }),
+                  },
+                },
                 { $project: { _id: 0, u: "$id", e: "$firstSeen" } },
               ],
             }
           : {
               coll: names.events,
               pipeline: [
-                { $match: stepMatch(q.project, q.startEvent, q.where) },
+                { $match: stepMatch(q.project, q.startEvent, q.where, cm) },
                 { $group: { _id: "$distinctId", e: { $min: "$timestamp" } } },
                 ...resolveStages(q.project, "_id"),
                 { $group: { _id: "$u", e: { $min: "$e" } } },
@@ -1350,6 +1746,7 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
         {
           $match: stepMatch(q.project, q.returnEvent, q.where, {
             timestamp: { $gte: grid.starts[0]!, $lt: grid.end },
+            ...cm,
           }),
         },
         {
@@ -1414,6 +1811,30 @@ export function createMongoEventStore(options: MongoEventStoreOptions): MongoEve
         if (i >= 0 && k >= 0 && k < q.periods) cohorts[i]!.counts[k] = num(r.n);
       }
       return { interval: q.interval, periods: q.periods, cohorts };
+    },
+
+    async paths(query) {
+      const q = validatePaths(query, capabilities);
+      return pathsAgg(q, (await cohortScope(q.project, q.cohort)).match);
+    },
+
+    async cohortMembers(project, filter, options) {
+      const f = normalizeCohortFilter(filter, capabilities.maxRangeDays);
+      const q = normalizeCohortMembers(options, now());
+      const ids = await cohortMemberIds(project, f, q.asOf);
+      const group = q.groupId === null ? null : await groupPersonIds(project, q.groupId);
+      return pageMembers(ids, q, (id) => group?.has(id) ?? false);
+    },
+
+    async cohortCount(project, filter, options) {
+      const f = normalizeCohortFilter(filter, capabilities.maxRangeDays);
+      const q = normalizeCohortMembers(options, now());
+      const ids = await cohortMemberIds(project, f, q.asOf);
+      if (q.groupId === null) return ids.size;
+      const group = await groupPersonIds(project, q.groupId);
+      let n = 0;
+      for (const id of ids) if (group.has(id)) n++;
+      return n;
     },
 
     async eventNames(project) {
