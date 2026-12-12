@@ -151,6 +151,26 @@
         "default": "./dist/entry-store-mongodb.cjs"
       }
     },
+    "./store/tinybird": {
+      "import": {
+        "types": "./dist/entry-store-tinybird.d.mts",
+        "default": "./dist/entry-store-tinybird.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-store-tinybird.d.cts",
+        "default": "./dist/entry-store-tinybird.cjs"
+      }
+    },
+    "./store/analytics-engine": {
+      "import": {
+        "types": "./dist/entry-store-analytics-engine.d.mts",
+        "default": "./dist/entry-store-analytics-engine.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-store-analytics-engine.d.cts",
+        "default": "./dist/entry-store-analytics-engine.cjs"
+      }
+    },
     "./storage/memory": {
       "import": {
         "types": "./dist/entry-storage-memory.d.mts",
