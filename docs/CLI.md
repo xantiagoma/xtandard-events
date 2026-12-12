@@ -121,6 +121,22 @@ xtandard-events keys revoke wk_…
 
 Projects declared in code (`WRITE_KEY`) are listed but read-only.
 
+### `maintenance`
+
+```sh
+xtandard-events maintenance rebuild-rollups --project web --store clickhouse:http://default:pw@ch:8123/default
+xtandard-events maintenance reconcile --project web [--grace-ms 60000] [--json] --store mongodb:mongodb://db/app
+```
+
+Repairs for stores whose writes are not atomic or not locked across processes (ADR 0015; see
+[STORE.md](./STORE.md#several-writers-adr-0015)). `rebuild-rollups` recounts the daily rollups
+from the events and fixes the rows that differ (MongoDB, ClickHouse: a crash between an insert and
+its rollup update leaves them stale). `reconcile` deletes persons left without identities (older
+than `--grace-ms`, default 60 s), re-points or re-creates the person of identities whose person
+is missing, and reports events that resolve to no person (ClickHouse, MongoDB). Both run under the
+project's write lock, are idempotent and safe while ingesting; on the SQL stores there is nothing
+to repair (exit code 1, "UnsupportedError").
+
 ### `migrate`
 
 ```sh

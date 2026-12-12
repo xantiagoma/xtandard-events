@@ -35,6 +35,8 @@ _accounts_, not ids. Rewriting events on every merge is slow and loses history.
 6. **Concurrency.** `ensurePerson` is insert-if-absent on the unique key; a lost race re-reads.
    Merges are idempotent re-points. Ingest within one process is serialized per project for
    identity steps (a small async mutex); across processes, last writer wins on traits.
+   _Superseded for multi-process writers by [ADR 0015](./0015-multi-writer-identity.md): stores
+   with `identityLocks` serialize a project's identity work across processes._
 
 ## Consequences
 
