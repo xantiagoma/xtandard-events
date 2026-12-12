@@ -24,7 +24,7 @@ import * as kit from "@xtandard/kit/storage/sqlite";
 export type SqliteStorageOptions = kit.SqliteStorageOptions;
 
 /** A compare-and-swap capable storage backed by SQLite, plus `close()`. */
-export type SqliteEventsStorage = kit.SqliteKvStorage;
+export interface SqliteEventsStorage extends kit.SqliteKvStorage {}
 
 /**
  * Create a SQLite-backed {@link SqliteEventsStorage}. The table is created

@@ -14,10 +14,12 @@ export {
   createTimescaleEventStore,
   DEFAULT_CHUNK_INTERVAL_MS,
   eventsTimescaleSchema,
+  type EventsTimescaleSchema,
   timescaleTableNames,
   type TimescaleEventStore,
   type TimescaleEventStoreOptions,
   type TimescaleTableNames,
 } from "./store/timescale.ts";
-export type { DrizzleEventStore, TableNames } from "./store/drizzle-types.ts";
+export type { DrizzleEventStore, DrizzleEventsStorage, TableNames } from "./store/drizzle-types.ts";
+export type { DrizzleKvTable } from "./drizzle/table.ts";
 export { DEFAULT_TABLE_PREFIX } from "./store/sql/schema.ts";

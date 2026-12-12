@@ -11,7 +11,9 @@
 export {
   createSqliteEventStore,
   eventsSqliteSchema,
+  type EventsSqliteSchema,
   type SqliteEventStoreOptions,
 } from "./store/sqlite.ts";
-export type { DrizzleEventStore, TableNames } from "./store/drizzle-types.ts";
+export type { DrizzleEventStore, DrizzleEventsStorage, TableNames } from "./store/drizzle-types.ts";
+export type { DrizzleKvTable } from "./drizzle/table.ts";
 export { DEFAULT_TABLE_PREFIX } from "./store/sql/schema.ts";

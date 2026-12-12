@@ -44,7 +44,7 @@ export type { RedisLike } from "@xtandard/kit/storage/redis";
 export type RedisStorageOptions = kit.RedisStorageOptions;
 
 /** A watchable, compare-and-swap capable storage backed by Redis, plus `close()`. */
-export type RedisEventsStorage = kit.RedisKvStorage;
+export interface RedisEventsStorage extends kit.RedisKvStorage {}
 
 const SUBPATH = "@xtandard/events/storage/redis";
 

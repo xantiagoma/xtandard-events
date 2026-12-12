@@ -1,0 +1,19 @@
+{
+  // A consumer of the BUILT package. `scripts/consumer-types.ts` copies this fixture to a temp dir
+  // and installs the packed tarball there with an isolated layout: the package's own dependencies
+  // (`@xtandard/kit`, …) are nested under it, so the consumer cannot import them directly.
+  "compilerOptions": {
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "target": "ESNext",
+    "module": "Preserve",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "jsx": "react-jsx",
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": []
+  },
+  "include": ["src/adapters.ts", "src/react-embed.tsx"]
+}

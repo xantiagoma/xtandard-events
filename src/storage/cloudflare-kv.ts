@@ -31,9 +31,22 @@
  * @module
  */
 
-export {
-  createCloudflareKvStorage,
-  type CloudflareKvStorage as CloudflareKvEventsStorage,
-  type CloudflareKvStorageOptions,
-  type KVNamespaceLike,
+import * as kit from "@xtandard/kit/storage/cloudflare-kv";
+
+export type {
+  CloudflareKvStorageOptions,
+  KVNamespaceLike,
 } from "@xtandard/kit/storage/cloudflare-kv";
+
+/**
+ * The Workers KV storage. Declared here so a host that emits declarations can name it through
+ * `@xtandard/events` (TS2742 / TS2883 otherwise).
+ */
+export interface CloudflareKvEventsStorage extends kit.CloudflareKvStorage {}
+
+/** Create a {@link CloudflareKvEventsStorage} over a Workers KV namespace binding. */
+export function createCloudflareKvStorage(
+  options: kit.CloudflareKvStorageOptions,
+): CloudflareKvEventsStorage {
+  return kit.createCloudflareKvStorage(options);
+}
