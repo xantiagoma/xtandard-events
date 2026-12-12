@@ -1,6 +1,6 @@
 {
   "name": "@xtandard/events",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Embeddable event tracking and product analytics as a library: a Segment-compatible ingest API, identity resolution for users and accounts, trends, funnels, retention and timelines on your own Postgres or SQLite, an embeddable React dashboard and a per-tenant widget.",
   "keywords": [
     "amplitude-alternative",
@@ -129,6 +129,16 @@
       "require": {
         "types": "./dist/entry-store-duckdb.d.cts",
         "default": "./dist/entry-store-duckdb.cjs"
+      }
+    },
+    "./store/clickhouse": {
+      "import": {
+        "types": "./dist/entry-store-clickhouse.d.mts",
+        "default": "./dist/entry-store-clickhouse.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-store-clickhouse.d.cts",
+        "default": "./dist/entry-store-clickhouse.cjs"
       }
     },
     "./store/mongodb": {
@@ -486,6 +496,7 @@
     "examples:segment-node": "bun scripts/example.ts segment-node",
     "examples:browser": "bun scripts/example.ts browser",
     "examples:widget": "bun scripts/example.ts widget",
+    "examples:clickhouse": "bun scripts/example.ts clickhouse",
     "examples:postgres": "bun scripts/example.ts postgres",
     "examples:mysql": "bun scripts/example.ts mysql",
     "examples:timescale": "bun scripts/example.ts timescale",
@@ -494,7 +505,7 @@
     "examples:demos": "bun scripts/example.ts all --demo"
   },
   "dependencies": {
-    "@xtandard/kit": "^0.1.3",
+    "@xtandard/kit": "^0.1.4",
     "@xtandard/lib": "^0.9.0",
     "valibot": "^1.0.0",
     "wouter": "^3.10.0"

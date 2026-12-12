@@ -29,6 +29,7 @@ week-1 cohort of 3 → 2). The server examples share the engine and panel option
 | [`mysql/`](./mysql)               | The Drizzle MySQL / MariaDB store on `MYSQL_URL`: every report, plain SQL with `JSON_EXTRACT`, a GDPR erase.     |
 | [`timescale/`](./timescale)       | The TimescaleDB store (events hypertable) on `TIMESCALE_URL`: every report, `time_bucket` SQL, a GDPR erase.     |
 | [`duckdb/`](./duckdb)             | The DuckDB store on a file: every report, plain SQL, a Parquet export queried directly and loaded back.          |
+| [`clickhouse/`](./clickhouse)     | The ClickHouse store over `fetch`: migrations, every report, plain SQL, a GDPR erase (needs `CLICKHOUSE_URL`).   |
 | [`ecosystem/`](./ecosystem)       | Webhooks destinations, usage metering, an audited GDPR erase and an A/B test read out from flag exposures.       |
 
 The HTTP examples (`bun`, `hono`, `express`, `elysia`, `next`) run the same scenario
@@ -50,7 +51,7 @@ Names: `bun` (`bun run examples:bun`), `hono` (`examples:hono`), `express` (`exa
 `elysia` (`examples:elysia`), `next` (`examples:next`), `segment-node` (`examples:segment-node`),
 `browser` (`examples:browser`), `widget` (`examples:widget`), `postgres` (`examples:postgres`),
 `mysql` (`examples:mysql`, needs `MYSQL_URL`), `timescale` (`examples:timescale`, needs
-`TIMESCALE_URL`), `duckdb` (`examples:duckdb`), `ecosystem` (`examples:ecosystem`). `bun run test` runs every demo too (`test/examples.test.ts`).
+`TIMESCALE_URL`), `duckdb` (`examples:duckdb`), `clickhouse` (`examples:clickhouse`), `ecosystem` (`examples:ecosystem`). `bun run test` runs every demo too (`test/examples.test.ts`).
 
 In this repo the examples run **from source** — no build, no per-example install:
 [`tsconfig.json`](./tsconfig.json) maps every `@xtandard/events/*` import to `src/` (Bun honors

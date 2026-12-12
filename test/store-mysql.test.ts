@@ -47,18 +47,24 @@ function liveSuite(label: string, url: string | undefined, collation: MysqlColla
     runEventStoreConformance({ describe, test, expect }, make, { name: label });
 
     describe(`${label} extras`, () => {
-      // MariaDB: the kit's Drizzle KV upsert uses `CAST(… AS json)`, which MariaDB lacks (kit gap).
-      test.skipIf(label === "mariadb")(
-        "kv() is a kit KV storage on the same database",
-        async () => {
-          const s = await make();
-          await s.kv().setItem("evt/projects/Acme", { id: "Acme" });
-          await s.kv().setItem("evt/projects/acme", { id: "acme" });
-          expect(await s.kv().getItem("evt/projects/Acme")).toEqual({ id: "Acme" });
-          const [rows] = await pool!.query(`SELECT COUNT(*) AS n FROM ${s.tables.kv}`);
-          expect(Number((rows as { n: number }[])[0]!.n)).toBe(2);
-        },
-      );
+      // On MariaDB too since @xtandard/kit 0.1.4 (its Drizzle KV no longer needs `CAST(… AS json)`).
+      test("kv() is a kit KV storage on the same database", async () => {
+        const s = await make();
+        await s.kv().setItem("evt/projects/Acme", { id: "Acme" });
+        await s.kv().setItem("evt/projects/acme", { id: "acme" });
+        await s.kv().setItem("evt/projects/acme", { id: "acme", v: 2 });
+        expect(await s.kv().getItem("evt/projects/Acme")).toEqual({ id: "Acme" });
+        expect(await s.kv().getItem("evt/projects/acme")).toEqual({ id: "acme", v: 2 });
+        expect(
+          await s.kv().compareAndSwap?.({
+            key: "evt/projects/acme",
+            expected: { v: 2, id: "acme" },
+            next: { id: "acme", v: 3 },
+          }),
+        ).toBe(true);
+        const [rows] = await pool!.query(`SELECT COUNT(*) AS n FROM ${s.tables.kv}`);
+        expect(Number((rows as { n: number }[])[0]!.n)).toBe(2);
+      });
 
       test("ids are case-sensitive (binary collation)", async () => {
         const s = await make();

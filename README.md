@@ -204,14 +204,15 @@ instead of people. → [Identity](./docs/IDENTITY.md)
 
 ## Event stores
 
-| Subpath                            | Factory                             | Runs on                                                                  |
-| ---------------------------------- | ----------------------------------- | ------------------------------------------------------------------------ |
-| `@xtandard/events/store/postgres`  | `createPostgresEventStore({ db })`  | any Drizzle `pg-core` db: node-postgres, postgres.js, PGlite, Bun SQL    |
-| `@xtandard/events/store/sqlite`    | `createSqliteEventStore({ db })`    | any Drizzle `sqlite-core` db: bun:sqlite, better-sqlite3, libsql / Turso |
-| `@xtandard/events/store/mysql`     | `createMysqlEventStore({ db })`     | a Drizzle `mysql-core` db (mysql2) on MySQL 8.0+ or MariaDB 10.6+        |
-| `@xtandard/events/store/timescale` | `createTimescaleEventStore({ db })` | TimescaleDB: the Postgres store with events as a hypertable              |
-| `@xtandard/events/store/duckdb`    | `createDuckdbEventStore({ path })`  | in-process DuckDB (`@duckdb/node-api`), Parquet export / import          |
-| `@xtandard/events/store/memory`    | `createMemoryEventStore()`          | tests, demos — the reference implementation                              |
+| Subpath                             | Factory                               | Runs on                                                                  |
+| ----------------------------------- | ------------------------------------- | ------------------------------------------------------------------------ |
+| `@xtandard/events/store/postgres`   | `createPostgresEventStore({ db })`    | any Drizzle `pg-core` db: node-postgres, postgres.js, PGlite, Bun SQL    |
+| `@xtandard/events/store/sqlite`     | `createSqliteEventStore({ db })`      | any Drizzle `sqlite-core` db: bun:sqlite, better-sqlite3, libsql / Turso |
+| `@xtandard/events/store/mysql`      | `createMysqlEventStore({ db })`       | a Drizzle `mysql-core` db (mysql2) on MySQL 8.0+ or MariaDB 10.6+        |
+| `@xtandard/events/store/timescale`  | `createTimescaleEventStore({ db })`   | TimescaleDB: the Postgres store with events as a hypertable              |
+| `@xtandard/events/store/duckdb`     | `createDuckdbEventStore({ path })`    | in-process DuckDB (`@duckdb/node-api`), Parquet export / import          |
+| `@xtandard/events/store/clickhouse` | `createClickhouseEventStore({ url })` | ClickHouse over its HTTP interface (`fetch`, no driver), 23.3+ / Cloud   |
+| `@xtandard/events/store/memory`     | `createMemoryEventStore()`            | tests, demos — the reference implementation                              |
 
 `migrate()` creates the tables (or take the Drizzle schemas into drizzle-kit); `store.kv()` keeps
 project config on the same database. Projects and write keys can also live on any of the family's

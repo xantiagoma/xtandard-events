@@ -75,6 +75,10 @@ export const EXAMPLES: Record<string, ExampleConfig> = {
     "duckdb",
     "the DuckDB store: every report on a DuckDB file, plain SQL, a Parquet export queried directly and re-imported",
   ),
+  clickhouse: script(
+    "clickhouse",
+    "the ClickHouse store over fetch: migrate, ingest, every report, plain SQL, a GDPR erase (needs CLICKHOUSE_URL)",
+  ),
   ecosystem: script(
     "ecosystem",
     "webhooks destinations, usage metering, audit of a GDPR erase, an A/B test from flag exposures (in-memory fakes)",
