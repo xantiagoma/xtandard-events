@@ -26,6 +26,8 @@ week-1 cohort of 3 → 2). The server examples share the engine and panel option
 | [`browser/`](./browser)           | The official analytics.js in a page: settings and events from your server.                                       |
 | [`widget/`](./widget)             | A host page with `<EventsWidget>` and a per-account viewer token minted by the host's own route.                 |
 | [`postgres/`](./postgres)         | The Drizzle Postgres store on PGlite: migrations, every report, the same numbers in plain SQL, a GDPR erase.     |
+| [`mysql/`](./mysql)               | The Drizzle MySQL / MariaDB store on `MYSQL_URL`: every report, plain SQL with `JSON_EXTRACT`, a GDPR erase.     |
+| [`timescale/`](./timescale)       | The TimescaleDB store (events hypertable) on `TIMESCALE_URL`: every report, `time_bucket` SQL, a GDPR erase.     |
 | [`ecosystem/`](./ecosystem)       | Webhooks destinations, usage metering, an audited GDPR erase and an A/B test read out from flag exposures.       |
 
 The HTTP examples (`bun`, `hono`, `express`, `elysia`, `next`) run the same scenario
@@ -46,7 +48,8 @@ bun run examples:demos                 # every demo, one after another
 Names: `bun` (`bun run examples:bun`), `hono` (`examples:hono`), `express` (`examples:express`),
 `elysia` (`examples:elysia`), `next` (`examples:next`), `segment-node` (`examples:segment-node`),
 `browser` (`examples:browser`), `widget` (`examples:widget`), `postgres` (`examples:postgres`),
-`ecosystem` (`examples:ecosystem`). `bun run test` runs every demo too (`test/examples.test.ts`).
+`mysql` (`examples:mysql`, needs `MYSQL_URL`), `timescale` (`examples:timescale`, needs
+`TIMESCALE_URL`), `ecosystem` (`examples:ecosystem`). `bun run test` runs every demo too (`test/examples.test.ts`).
 
 In this repo the examples run **from source** — no build, no per-example install:
 [`tsconfig.json`](./tsconfig.json) maps every `@xtandard/events/*` import to `src/` (Bun honors

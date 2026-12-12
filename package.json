@@ -467,6 +467,8 @@
     "examples:browser": "bun scripts/example.ts browser",
     "examples:widget": "bun scripts/example.ts widget",
     "examples:postgres": "bun scripts/example.ts postgres",
+    "examples:mysql": "bun scripts/example.ts mysql",
+    "examples:timescale": "bun scripts/example.ts timescale",
     "examples:ecosystem": "bun scripts/example.ts ecosystem",
     "examples:demos": "bun scripts/example.ts all --demo"
   },

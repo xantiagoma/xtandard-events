@@ -2,15 +2,17 @@
 
 Events, identities, persons, accounts and daily rollups live behind one port, the **`EventStore`**
 (`src/store/contract.ts`, ADR 0003). Project config and write keys don't: they are on kit KV storage
-(ADR 0002, [STORAGE.md](./STORAGE.md)). Three stores ship with 0.1:
+(ADR 0002, [STORAGE.md](./STORAGE.md)). The bundled stores (ADR 0013 lists the 0.2+ matrix):
 
-| Subpath                           | Factory                            | Runs on                                                                  |
-| --------------------------------- | ---------------------------------- | ------------------------------------------------------------------------ |
-| `@xtandard/events/store/memory`   | `createMemoryEventStore()`         | plain arrays and maps (tests, demos, one small process)                  |
-| `@xtandard/events/store/postgres` | `createPostgresEventStore({ db })` | any Drizzle `pg-core` db: node-postgres, postgres.js, PGlite, Bun SQL    |
-| `@xtandard/events/store/sqlite`   | `createSqliteEventStore({ db })`   | any Drizzle `sqlite-core` db: bun:sqlite, better-sqlite3, libsql / Turso |
+| Subpath                            | Factory                             | Runs on                                                                   |
+| ---------------------------------- | ----------------------------------- | ------------------------------------------------------------------------- |
+| `@xtandard/events/store/memory`    | `createMemoryEventStore()`          | plain arrays and maps (tests, demos, one small process)                   |
+| `@xtandard/events/store/postgres`  | `createPostgresEventStore({ db })`  | any Drizzle `pg-core` db: node-postgres, postgres.js, PGlite, Bun SQL     |
+| `@xtandard/events/store/sqlite`    | `createSqliteEventStore({ db })`    | any Drizzle `sqlite-core` db: bun:sqlite, better-sqlite3, libsql / Turso  |
+| `@xtandard/events/store/mysql`     | `createMysqlEventStore({ db })`     | a Drizzle `mysql-core` db (mysql2) on MySQL 8.0+ or MariaDB 10.6+         |
+| `@xtandard/events/store/timescale` | `createTimescaleEventStore({ db })` | a Drizzle `pg-core` db on TimescaleDB: the Postgres store on a hypertable |
 
-All three pass the same conformance suite, including report fixtures whose expected numbers were
+All of them pass the same conformance suite, including report fixtures whose expected numbers were
 computed by hand.
 
 ## The port
@@ -125,6 +127,123 @@ await store.migrate();
   `LIKE` / `lower()`, which fold **ASCII letters only**: `"É"` and `"é"` differ on SQLite, not on
   Postgres or the memory store.
 
+## MySQL / MariaDB
+
+```ts
+import { drizzle } from "drizzle-orm/mysql2";
+import mysql from "mysql2/promise";
+import { createMysqlEventStore } from "@xtandard/events/store/mysql";
+
+const pool = mysql.createPool(process.env.MYSQL_URL!);
+const store = createMysqlEventStore({ db: drizzle({ client: pool }) });
+await store.migrate(); // CREATE TABLE IF NOT EXISTS, indexes inline — idempotent
+```
+
+- **Servers.** MySQL 8.0+ or MariaDB 10.6+ (CTEs, window functions and `JSON_TABLE` are required),
+  InnoDB with the default `DYNAMIC` row format. Tested on `mysql:8` and `mariadb:11`; `mysql2` is
+  an optional peer.
+- **Pass a pool.** Transactions take a pooled connection; on a single connection the store
+  serializes its own transactions in-process. They run at `READ COMMITTED` (what the shared SQL
+  assumes, as on Postgres) and are retried when InnoDB picks them as a deadlock victim. With
+  statement-based binary logging (`binlog_format=STATEMENT`) InnoDB refuses writes at
+  `READ COMMITTED`: use `ROW` or `MIXED` (the defaults).
+- **Text.** Every text column is utf8mb4 with a binary collation, so ids, event names and JSON text
+  compare by code point and case-sensitively, as on Postgres (MySQL's default `utf8mb4_0900_ai_ci`
+  would merge `Acme` and `acme`). The default, `collation: "utf8mb4_bin"`, is PAD SPACE: ids that
+  differ only by trailing spaces collide. For new tables pass a NO PAD one —
+  `"utf8mb4_0900_bin"` (MySQL 8.0+) or `"utf8mb4_nopad_bin"` (MariaDB) — to the store and to
+  `eventsMysqlSchema(prefix, { collation })`.
+- **Lengths.** Ids and names are `varchar(255)` (ingest caps them at 200 characters); the widest
+  index, `(project, group_id, person_id)`, is 3060 bytes of the 3072 InnoDB allows. JSON is `json`
+  (MySQL's binary JSON; MariaDB's checked `LONGTEXT`), times are `bigint` epoch ms, booleans
+  `boolean` (`tinyint(1)`).
+- **SQL differences the dialect handles.** `JSON_EXTRACT` / `JSON_UNQUOTE` / `JSON_TYPE` for typed
+  reads, `JSON_TABLE(JSON_KEYS(…))` for property keys, `LIKE … ESCAPE '!'` (independent of
+  `NO_BACKSLASH_ESCAPES`), `DIV` for bucket arithmetic, `ON DUPLICATE KEY UPDATE` (a no-op update
+  where Postgres has `DO NOTHING`, so other errors aren't hidden as `INSERT IGNORE` would), and no
+  `RETURNING`: an insert is read back by its event id. Case-insensitive matching uses MySQL's
+  `LOWER()` (full Unicode case mapping).
+- `eventsMysqlSchema(prefix?, { collation? })` returns the tables as Drizzle `mysql-core` schema.
+  MySQL index names are per table, so they are short (`ts_idx`, `person_idx`, …).
+- `store.kv()` is the kit's Drizzle KV driver on `<prefix>kv`. **MariaDB:** its writes need a kit
+  fix (the driver's collision guard uses `CAST(… AS json)`, which MariaDB lacks); reads work, and
+  projects passed as `createEvents({ projects })` never write. Until then use another `storage` on
+  MariaDB if you manage projects at runtime.
+- **SQL access:** the Postgres queries below work with `JSON_UNQUOTE(JSON_EXTRACT(properties,
+'$.plan'))` for `properties->>'plan'`, `bot = 0` for `bot = false`, unquoted `type` /
+  `timestamp`, and `SUM(…)` / a join instead of `COUNT(*) FILTER (…)`.
+
+Tests: `test/store-mysql.test.ts` runs the suite on `MYSQL_URL` (the kit CI's `mysql:8` service)
+and `MARIADB_URL` (the `stores` workflow's `mariadb:11`). Locally:
+
+```bash
+docker run -d --name xtandard-events-mysql-test -e MYSQL_ROOT_PASSWORD=root -p 3306:3306 mysql:8
+MYSQL_URL=mysql://root:root@127.0.0.1:3306/mysql bunx vp test run test/store-mysql.test.ts
+docker rm -f xtandard-events-mysql-test
+```
+
+## TimescaleDB
+
+```ts
+import { drizzle } from "drizzle-orm/node-postgres";
+import { createTimescaleEventStore } from "@xtandard/events/store/timescale";
+
+const store = createTimescaleEventStore({ db: drizzle(process.env.TIMESCALE_URL!) });
+await store.migrate(); // extension, tables, create_hypertable(… if_not_exists) — idempotent
+```
+
+The Postgres store (same dialect, same reports) with the events table as a **hypertable** on its
+epoch-ms `timestamp`:
+
+- **Chunks.** `create_hypertable(events, 'timestamp', chunk_time_interval => 604800000)` — 7 days
+  (`chunkIntervalMs` to change it, at creation only). Time-range reports touch only the chunks in
+  range. An integer `now` function (`<prefix>events_now_ms()`, epoch ms) is registered with
+  `set_integer_now_func`, so the usual policies work on the integer time column:
+
+  ```sql
+  -- keep 400 days of raw events
+  SELECT add_retention_policy('xtandard_events_events', drop_after => 400 * 86400000::bigint);
+  -- compress chunks older than 30 days
+  ALTER TABLE xtandard_events_events SET (timescaledb.compress, timescaledb.compress_segmentby = 'project');
+  SELECT add_compression_policy('xtandard_events_events', compress_after => 30 * 86400000::bigint);
+  ```
+
+  Dropped chunks leave `daily_rollups` and persons alone: the rollup fast path (plain daily
+  totals, `eventNames()`) keeps counting dropped days while the other reports no longer see them.
+  Compressed chunks still serve every read; `deletePerson` on compressed chunks needs
+  TimescaleDB 2.11+ (DML on compressed data).
+
+- **Idempotency.** A hypertable's unique indexes must include the time column, and a retried
+  message can carry another skew-corrected timestamp, so `(project, message_id)` keys live in a
+  plain `<prefix>message_ids` table: the insert transaction claims them (`ON CONFLICT DO NOTHING
+RETURNING`) and inserts only the claimed events. `deletePerson` and `deleteProject` remove the
+  keys with the events. The events key is `(project, timestamp, id)`.
+- **Rollups stay a table, not a continuous aggregate.** The trends fast path and `eventNames()`
+  promise exact counts at every moment: `daily_rollups` is written in the insert transaction and
+  decremented by `deletePerson` in the erase transaction. A continuous aggregate reflects inserts
+  and deletes below its watermark only after a refresh, `refresh_continuous_aggregate()` cannot run
+  inside a transaction, and refreshing the touched days after every batch would recompute whole
+  days across every project. So the flags stay the Postgres ones (`rollups: true`, exact). For
+  dashboards that tolerate lag, a continuous aggregate over the hypertable is yours to add:
+
+  ```sql
+  CREATE MATERIALIZED VIEW daily_activity WITH (timescaledb.continuous) AS
+  SELECT project, time_bucket(86400000, "timestamp") AS day, event, COUNT(*) AS n
+  FROM xtandard_events_events WHERE bot = false AND "type" IN ('track', 'page', 'screen')
+  GROUP BY project, day, event;
+  ```
+
+- **Existing Postgres tables** can't be converted in place: the `store/postgres` events table has a
+  primary key and a unique index without the time column. Create the Timescale layout (another
+  `tablePrefix`) and copy with `INSERT … SELECT` plus the message ids.
+- `eventsTimescaleSchema(prefix?)` returns the layout as Drizzle schema (drizzle-kit does not create
+  hypertables: run `create_hypertable` in a custom migration). `store.tables.messageIds` names the
+  key table.
+
+Tests: `test/store-timescale.test.ts` runs the suite on PGlite with the same layout but no extension
+(so the main CI covers the message-key path) and on `TIMESCALE_URL`
+(`timescale/timescaledb:latest-pg16`, the `stores` workflow).
+
 ## Table layout
 
 Every table carries `project`; every query filters on it first.
@@ -138,6 +257,10 @@ Every table carries `project`; every query filters on it first.
 | `xtandard_events_group_members` | `(project, group_id, person_id)` | `first_seen`, `last_seen`; index `(project, person_id, last_seen)`                                                                                                                                                                                                                                                                                                                                    |
 | `xtandard_events_daily_rollups` | `(project, day, event)`          | `count` — non-bot track / page / screen events per UTC day (`day` = epoch ms of midnight)                                                                                                                                                                                                                                                                                                             |
 | `xtandard_events_kv`            | `key`                            | `value` — kit KV storage (projects, write keys)                                                                                                                                                                                                                                                                                                                                                       |
+
+The TimescaleDB layout keys events by `(project, timestamp, id)` (a hypertable) and adds
+`xtandard_events_message_ids` `(project, message_id)`; MySQL uses the same tables and columns with
+per-table index names.
 
 Events are never updated. Identity merges re-point `identities` rows, so every past report sees a
 merge at once.
@@ -221,7 +344,10 @@ runEventStoreConformance({ describe, test, expect }, async () => myStore, { name
 4. Implement it in the memory store (call the reference) and in `src/store/sql/store.ts` (bounded,
    parameterized SQL; dialect differences go in `src/store/sql/dialect.ts`).
 5. Run the conformance suite on every store: memory, PGlite (`test/store-postgres.test.ts`),
-   bun:sqlite (`test/store-sqlite.bun.test.ts`) and libsql (`test/store-libsql.test.ts`).
+   bun:sqlite (`test/store-sqlite.bun.test.ts`), libsql (`test/store-libsql.test.ts`), MySQL /
+   MariaDB (`test/store-mysql.test.ts`, live) and TimescaleDB (`test/store-timescale.test.ts`).
+   Dialect-specific SQL lives in the dialect (`src/store/sql/dialect-mysql.ts` for MySQL), not in
+   the report SQL.
 
 ## Engine differences worth knowing
 
@@ -230,6 +356,8 @@ runEventStoreConformance({ describe, test, expect }, async () => myStore, { name
   memory store follows Postgres.
 - **Floats.** `sum` and averages can differ in the last bits between engines (summation order).
 - **Large or exotic numbers** in breakdowns (`1e21`) print as each engine's JSON text.
+- **MySQL / MariaDB** compare text by code point through a binary collation (PAD SPACE by
+  default, see above) and fold case with `LOWER()` for `ilike` and search, like Postgres.
 - **Concurrency.** `ensurePerson` is insert-if-absent on the identities key, so concurrent first
   sightings agree on one person. Trait updates are read-modify-write: across processes the last
   writer wins (ADR 0004).
