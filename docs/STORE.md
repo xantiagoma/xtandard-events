@@ -766,6 +766,17 @@ so:
 - `events()` / timelines / export page by `(timestamp, id)` in SQL; JSON filters run on the rows
   (scanning at most `maxRows` per call).
 
+**Literals.** The SQL API has no bound parameters, so every value (project, event names, group
+and distinct ids, cursor ids) is inlined as a string literal by `aeString`. Analytics Engine's
+parser is Cloudflare's own: ClickHouse-like, but its documentation says to escape a quote the
+standard SQL way. The store doesn't depend on which reading is right: it **doubles quotes**
+(`'` → `''`, never `\'`) and **escapes backslashes** (`\` → `\\`). Under ClickHouse rules that
+decodes to the value exactly; under standard rules a backslash is a plain character, so a value
+containing one would be compared with its backslashes doubled (no match), but in neither reading
+can a quote end the literal early (`' OR 1=1 --` stays a string). Values with control characters
+(NUL, newlines, tabs, ESC, DEL) have no escape both readings share and are refused with a
+`ValidationError` before any request.
+
 **Live use.** Writes happen in a Worker (the binding); reads go to
 `https://api.cloudflare.com/client/v4/accounts/<accountId>/analytics_engine/sql` and work from
 anywhere (the same Worker, a Node server, the CLI). Data points become queryable after a few

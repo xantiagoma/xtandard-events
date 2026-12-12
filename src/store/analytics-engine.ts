@@ -46,6 +46,7 @@
  * @module
  */
 
+import { ValidationError } from "@xtandard/kit/util";
 import { ReportLimitError } from "../errors.ts";
 import type { EventType, JsonObject, StoredEvent } from "../schema.ts";
 import { encodeCursor, type Keyset } from "../reports/cursor.ts";
@@ -55,7 +56,7 @@ import { referenceTrends } from "../reports/reference.ts";
 import { DAY_MS } from "../reports/time.ts";
 import { ANY_EVENT, type NormalizedSeries, type NormalizedTrends } from "../reports/validate.ts";
 import { ACTIVITY_TYPES } from "../schema.ts";
-import { identifier, num, quoteString, type ChRow } from "./clickhouse/sql.ts";
+import { identifier, num, type ChRow } from "./clickhouse/sql.ts";
 import {
   createCompanionEventStore,
   type CompanionBackend,
@@ -246,7 +247,32 @@ const SLOT_MS = 15 * 60_000;
 /** How many sampled events (`Σ _sample_interval`) a row-reading report may stand for, per `maxRows`. */
 const WEIGHT_FACTOR = 10;
 const ACTIVITY_SQL = `(${ACTIVITY_TYPES.map((t) => `'${t}'`).join(", ")})`;
-const list = (xs: readonly string[]) => `(${xs.map(quoteString).join(", ")})`;
+// oxlint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f]/;
+
+/**
+ * An Analytics Engine string literal. The SQL API has no bound parameters, and its parser is
+ * Cloudflare's own: ClickHouse-like, but documented to escape a quote the standard SQL way. So
+ * the literal is written to be safe under **both** readings: quotes are doubled (`'` → `''`,
+ * never `\'`) and backslashes are escaped (`\` → `\\`). Under ClickHouse rules that decodes to
+ * the value; under standard rules a backslash is a plain character, so the stored value would be
+ * read with doubled backslashes (no match), but no quote can ever end the literal early. Control
+ * characters (NUL, newlines, tabs, ESC, DEL) have no portable escape in either reading and are
+ * refused with a `ValidationError`.
+ */
+export function aeString(value: string): string {
+  if (CONTROL.test(value)) {
+    throw new ValidationError([
+      {
+        path: "value",
+        message: "Analytics Engine values can't contain control characters (U+0000–U+001F, U+007F)",
+      },
+    ]);
+  }
+  return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
+}
+
+const list = (xs: readonly string[]) => `(${xs.map(aeString).join(", ")})`;
 
 /**
  * Create a Workers Analytics Engine {@link EventStore}. Writes need `dataset`; reads need
@@ -299,9 +325,9 @@ export function createAnalyticsEngineEventStore(
       `Analytics Engine: the ${what} reads more than ${maxRows} rows (maxRows): narrow the range or the filters`,
     );
 
-  const base = (project: string) => `index1 = ${quoteString(project)}`;
+  const base = (project: string) => `index1 = ${aeString(project)}`;
   const matchSql = (name: string) =>
-    name === ANY_EVENT ? `blob3 IN ${ACTIVITY_SQL}` : `blob4 = ${quoteString(name)}`;
+    name === ANY_EVENT ? `blob3 IN ${ACTIVITY_SQL}` : `blob4 = ${aeString(name)}`;
 
   /**
    * Rows matching `conds`, ordered by `(time column, id)` from `start` (exclusive), kept when
@@ -323,7 +349,7 @@ export function createAnalyticsEngineEventStore(
     for (;;) {
       const seek = after
         ? [
-            `(${by} ${cmp} ${after[0]} OR (${by} = ${after[0]} AND blob1 ${cmp} ${quoteString(after[1])}))`,
+            `(${by} ${cmp} ${after[0]} OR (${by} = ${after[0]} AND blob1 ${cmp} ${aeString(after[1])}))`,
           ]
         : [];
       const rows = await sql(
@@ -352,8 +378,8 @@ export function createAnalyticsEngineEventStore(
     if (q.to !== null) conds.push(`double1 < ${q.to}`);
     if ("includeBots" in q) {
       if (!q.includeBots) conds.push("double4 = 0");
-      if (q.groupId !== null) conds.push(`blob8 = ${quoteString(q.groupId)}`);
-      if (q.distinctId !== null) conds.push(`blob5 = ${quoteString(q.distinctId)}`);
+      if (q.groupId !== null) conds.push(`blob8 = ${aeString(q.groupId)}`);
+      if (q.distinctId !== null) conds.push(`blob5 = ${aeString(q.distinctId)}`);
       if (q.events !== null) conds.push(q.events.length ? `blob4 IN ${list(q.events)}` : "1 = 0");
       if (q.types !== null) conds.push(q.types.length ? `blob3 IN ${list(q.types)}` : "1 = 0");
     }
@@ -576,8 +602,8 @@ export function createAnalyticsEngineEventStore(
 
     async propertyKeys(project, event, groupId) {
       const conds = [base(project), "double4 = 0"];
-      if (event !== undefined) conds.push(`blob4 = ${quoteString(event)}`);
-      if (groupId !== undefined) conds.push(`blob8 = ${quoteString(groupId)}`);
+      if (event !== undefined) conds.push(`blob4 = ${aeString(event)}`);
+      if (groupId !== undefined) conds.push(`blob8 = ${aeString(groupId)}`);
       const rows = await sql(
         `SELECT blob13 AS properties FROM ${table} WHERE ${conds.join(" AND ")} ORDER BY double1 DESC, blob1 DESC LIMIT ${PROPERTY_KEY_SAMPLE}`,
       );

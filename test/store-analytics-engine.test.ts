@@ -7,6 +7,7 @@
  */
 import { afterAll, describe, expect, test } from "vitest";
 import {
+  aeString,
   BLOB_LIMIT,
   createAnalyticsEngineEventStore,
   fromRow,
@@ -166,7 +167,7 @@ describe("analytics engine layout and SQL (mocked)", () => {
       "https://api.cloudflare.com/client/v4/accounts/acc%201/analytics_engine/sql",
     );
     expect(new Headers(calls[0]!.init.headers).get("Authorization")).toBe("Bearer cf");
-    expect(calls[0]!.body).toContain("FROM ds WHERE index1 = 'it\\'s' AND double4 = 0");
+    expect(calls[0]!.body).toContain("FROM ds WHERE index1 = 'it''s' AND double4 = 0");
     expect(calls[0]!.body).toContain("floor(double1 / 86400000) AS k");
     expect(calls[0]!.body.endsWith("\nFORMAT JSON")).toBe(true);
     // a non-UTC zone aggregates 15-minute slots
@@ -179,6 +180,43 @@ describe("analytics engine layout and SQL (mocked)", () => {
       series: [{ event: "$any", math: "total" }],
     });
     expect(calls[1]!.body).toContain("floor(double1 / 900000) AS k");
+  });
+
+  /** Hostile values a filter, a route id or a cursor can carry. */
+  const HOSTILE = ["'", "\\'", "\\\\'", "' OR 1=1 --", "a\\", "\\", "x' OR index1 != '"];
+
+  test("literals: quotes doubled, backslashes escaped, never a backslash-escaped quote", () => {
+    expect(aeString("it's")).toBe(`'it''s'`);
+    expect(aeString("\\'")).toBe(`'\\\\'''`);
+    expect(aeString("' OR 1=1 --")).toBe(`''' OR 1=1 --'`);
+    for (const hostile of HOSTILE) {
+      const body = aeString(hostile).slice(1, -1);
+      // Standard SQL reading: backslash is a plain character and `''` is a quote, so the literal
+      // ends at the last quote only when every inner quote is doubled.
+      expect(body.replace(/''/g, "")).not.toContain("'");
+      // ClickHouse reading: `\\` is one backslash, `''` one quote; no `\'` is ever produced.
+      expect(body.replace(/\\\\/g, "")).not.toContain("\\");
+      expect(body.replace(/\\\\/g, "\\").replace(/''/g, "'")).toBe(hostile);
+    }
+  });
+
+  test("literals: control characters and NUL are a ValidationError, before any request", async () => {
+    for (const bad of ["a\nb", "a\rb", "a\0b", "\t", "\u001b[0m", "\u007f"]) {
+      expect(() => aeString(bad)).toThrow(expect.objectContaining({ name: "ValidationError" }));
+    }
+    const { fetch, calls } = sqlFetch(() => ({ data: [] }));
+    const store = createAnalyticsEngineEventStore({
+      companion: createMemoryEventStore(),
+      datasetName: "ds",
+      accountId: "a",
+      apiToken: "t",
+      fetch,
+    });
+    const error = await store
+      .events({ project: "p", events: ["x\n' OR 1=1 --"] })
+      .catch((e: Error) => e);
+    expect((error as Error).name).toBe("ValidationError");
+    expect(calls).toHaveLength(0);
   });
 
   test("a report over maxRows is a ReportLimitError; SQL API errors carry the status", async () => {
@@ -305,6 +343,27 @@ describe.skipIf(!url)("analytics engine over a fake SQL API (live CLICKHOUSE_URL
   runEventStoreConformance({ describe, test, expect }, make, {
     name: "analytics engine (fake SQL API on ClickHouse)",
     timeout: 60_000,
+  });
+
+  test("hostile filter values match literally and never cross the project predicate", async () => {
+    const s = await make();
+    const p = `ae_${Math.random().toString(36).slice(2, 8)}`;
+    const other = `${p}_other`;
+    const hostile = ["'", "\\'", "\\\\'", "' OR 1=1 --", "a\\", "x' OR index1 != '"];
+    await s.insertEvents([
+      ...hostile.map((name, i) =>
+        event({ project: p, id: `h${i}`, messageId: `h${i}`, event: name, distinctId: name }),
+      ),
+      event({ project: other, id: "o1", messageId: "o1", event: "' OR 1=1 --" }),
+    ]);
+    for (const [i, name] of hostile.entries()) {
+      const byEvent = await s.events({ project: p, events: [name] });
+      expect(byEvent.items.map((e) => e.id)).toEqual([`h${i}`]);
+      const byDistinct = await s.events({ project: p, distinctId: name });
+      expect(byDistinct.items.map((e) => e.id)).toEqual([`h${i}`]);
+      expect(await s.propertyKeys(p, name)).toEqual(["plan"]);
+    }
+    expect((await s.events({ project: other })).items.map((e) => e.id)).toEqual(["o1"]);
   });
 
   test("sampled rows count _sample_interval times in totals and sums, once in uniques", async () => {

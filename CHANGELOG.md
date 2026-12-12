@@ -3,6 +3,14 @@
 All notable changes to `@xtandard/events`. Versions follow ZeroVer (`0.x`); entries are generated
 from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)).
 
+## Unreleased
+
+### 🩹 Fixes
+
+- **store/analytics-engine:** string literals are safe whether the SQL API parses them the
+  ClickHouse or the standard SQL way: quotes are doubled (`''`, never `\'`), backslashes escaped,
+  and control characters refused with a `ValidationError` (`aeString`, exported).
+
 ## v0.4.0
 
 [compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.3.0...v0.4.0)
