@@ -101,6 +101,26 @@
         "default": "./dist/entry-store-sqlite.cjs"
       }
     },
+    "./store/mysql": {
+      "import": {
+        "types": "./dist/entry-store-mysql.d.mts",
+        "default": "./dist/entry-store-mysql.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-store-mysql.d.cts",
+        "default": "./dist/entry-store-mysql.cjs"
+      }
+    },
+    "./store/timescale": {
+      "import": {
+        "types": "./dist/entry-store-timescale.d.mts",
+        "default": "./dist/entry-store-timescale.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-store-timescale.d.cts",
+        "default": "./dist/entry-store-timescale.cjs"
+      }
+    },
     "./store/duckdb": {
       "import": {
         "types": "./dist/entry-store-duckdb.d.mts",
@@ -468,6 +488,8 @@
     "examples:widget": "bun scripts/example.ts widget",
     "examples:clickhouse": "bun scripts/example.ts clickhouse",
     "examples:postgres": "bun scripts/example.ts postgres",
+    "examples:mysql": "bun scripts/example.ts mysql",
+    "examples:timescale": "bun scripts/example.ts timescale",
     "examples:ecosystem": "bun scripts/example.ts ecosystem",
     "examples:duckdb": "bun scripts/example.ts duckdb",
     "examples:demos": "bun scripts/example.ts all --demo"
@@ -533,6 +555,7 @@
     "express": "^4.0.0 || ^5.0.0",
     "hono": "^4.0.0",
     "mongodb": "^5.0.0 || ^6.0.0",
+    "mysql2": "^3.0.0",
     "pg": "^8.0.0",
     "react": "^18.0.0 || ^19.0.0",
     "react-dom": "^18.0.0 || ^19.0.0",
@@ -559,6 +582,9 @@
       "optional": true
     },
     "mongodb": {
+      "optional": true
+    },
+    "mysql2": {
       "optional": true
     },
     "pg": {

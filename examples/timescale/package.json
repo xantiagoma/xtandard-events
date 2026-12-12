@@ -1,0 +1,13 @@
+{
+  "name": "example-timescale",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "bun run src/demo.ts"
+  },
+  "dependencies": {
+    "@xtandard/events": "file:../..",
+    "drizzle-orm": "^0.45.2",
+    "pg": "^8.13.0"
+  }
+}

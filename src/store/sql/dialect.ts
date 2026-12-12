@@ -16,12 +16,13 @@ import { ANY_EVENT } from "../../reports/validate.ts";
 import type { Interval } from "../contract.ts";
 import { NONE_VALUE } from "../contract.ts";
 
-/** The SQL engines the shared store runs on. */
-export type SqlEngine = "pg" | "sqlite" | "duckdb";
+/** The SQL engines the shared Drizzle layer speaks. */
+export type SqlEngine = "pg" | "sqlite" | "duckdb" | "mysql";
 
 const SEGMENT = /^[A-Za-z0-9_$-]+$/;
 
-function checkPath(path: readonly string[]): void {
+/** Throw unless every JSON path segment matches `[A-Za-z0-9_$-]+` (safe to inline). */
+export function checkPath(path: readonly string[]): void {
   if (path.length === 0 || !path.every((s) => SEGMENT.test(s))) {
     throw new Error(`invalid JSON path ${JSON.stringify(path)}`);
   }
@@ -55,7 +56,46 @@ export interface Dialect {
   greatest(a: SQL, b: SQL): SQL;
   /** Top-level keys of a JSON object column, as a table function `alias(key)` to join. */
   jsonKeys(col: SQL, alias: string): SQL;
+  /** Truncating integer division. Default `(a) / (b)` (Postgres / SQLite integer `/`). */
+  idiv?(a: SQL, b: SQL): SQL;
+  /**
+   * The upsert clause after `INSERT … VALUES` / `INSERT … SELECT`: do nothing (`set` null) or
+   * update `set` when the `target` key exists. Default `ON CONFLICT (target) DO …`.
+   */
+  upsert?(target: string, set: SQL | null): SQL;
+  /** The incoming value of `col` inside an upsert's `set`. Default `excluded.col`. */
+  excluded?(col: string): SQL;
+  /** `INSERT … RETURNING` exists. Default `true`; without it the store reads inserted rows back. */
+  returning?: boolean;
+  /** CTEs accept `AS MATERIALIZED`. Default `true`. */
+  materialize?: boolean;
+  /** The type name `CAST(x AS …)` uses for text. Default `"text"`. */
+  textType?: string;
 }
+
+/** Truncating integer division `a / b` in `d`. */
+export const idiv = (d: Dialect, a: SQL, b: SQL): SQL =>
+  d.idiv ? d.idiv(a, b) : sql`(${a}) / (${b})`;
+
+/** The upsert clause of `d` (see {@link Dialect.upsert}). */
+export function onConflict(d: Dialect, target: string, set: SQL | null): SQL {
+  if (d.upsert) return d.upsert(target, set);
+  return set === null
+    ? sql.raw(`ON CONFLICT (${target}) DO NOTHING`)
+    : sql`ON CONFLICT (${sql.raw(target)}) DO UPDATE SET ${set}`;
+}
+
+/** The incoming value of `col` in an upsert of `d`. */
+export const excluded = (d: Dialect, col: string): SQL =>
+  d.excluded ? d.excluded(col) : sql.raw(`excluded.${col}`);
+
+/** `MATERIALIZED ` where `d` has it, else nothing. */
+export const materialized = (d: Dialect): SQL =>
+  d.materialize === false ? sql`` : sql.raw("MATERIALIZED ");
+
+/** `CAST(expr AS <text type>)` in `d`. */
+export const castText = (d: Dialect, expr: SQL): SQL =>
+  sql`CAST(${expr} AS ${sql.raw(d.textType ?? "text")})`;
 
 const pgPath = (path: readonly string[]): SQL => {
   checkPath(path);
@@ -137,7 +177,7 @@ export const sqliteDialect: Dialect = {
 
 const COLUMN_SQL: Record<string, string> = {
   event: "e.event",
-  type: 'e."type"',
+  type: "e.type",
   distinctId: "e.distinct_id",
   userId: "e.user_id",
   anonymousId: "e.anonymous_id",
@@ -173,7 +213,7 @@ export function breakdownExpr(d: Dialect, ref: FieldRef): SQL {
 /** `e` matches an event name (`"$any"`: track / page / screen). */
 export const matchExpr = (name: string): SQL =>
   name === ANY_EVENT
-    ? sql.raw(`e."type" IN (${ACTIVITY_TYPES.map((t) => `'${t}'`).join(", ")})`)
+    ? sql.raw(`e.type IN (${ACTIVITY_TYPES.map((t) => `'${t}'`).join(", ")})`)
     : sql`e.event = ${name}`;
 
 /** The person an event counts for (needs the `i` identities join). */
@@ -183,12 +223,15 @@ export const PERSON_EXPR = sql.raw("COALESCE(i.person_id, e.distinct_id)");
 const pmod = (expr: SQL, m: number): SQL =>
   sql`(((${expr}) % ${sql.raw(String(m))} + ${sql.raw(String(m))}) % ${sql.raw(String(m))})`;
 
-/** Start (epoch ms) of the bucket containing the epoch-ms `expr`. */
-export function bucketExpr(expr: SQL, interval: Interval): SQL {
+/** Start (epoch ms) of the bucket containing the epoch-ms `expr` (integer division per `d`). */
+export function bucketExpr(expr: SQL, interval: Interval, d?: Dialect): SQL {
   const day = sql`((${expr}) - ${pmod(expr, DAY_MS)})`;
   if (interval === "day") return day;
   // Monday of day index d: d − ((d + 3) mod 7)
-  return sql`(${day} - ${pmod(sql`${day} / ${sql.raw(String(DAY_MS))} + 3`, 7)} * ${sql.raw(String(DAY_MS))})`;
+  const dayIndex = d
+    ? idiv(d, day, sql.raw(String(DAY_MS)))
+    : sql`${day} / ${sql.raw(String(DAY_MS))}`;
+  return sql`(${day} - ${pmod(sql`${dayIndex} + 3`, 7)} * ${sql.raw(String(DAY_MS))})`;
 }
 
 /** Render a compiled filter, or `TRUE` when there is none. */

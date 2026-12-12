@@ -13,6 +13,8 @@ export default defineConfig(
       "src/entry-store-memory.ts",
       "src/entry-store-postgres.ts",
       "src/entry-store-sqlite.ts",
+      "src/entry-store-mysql.ts",
+      "src/entry-store-timescale.ts",
       "src/entry-store-duckdb.ts",
       "src/entry-store-clickhouse.ts",
       "src/entry-hooks-log.ts",

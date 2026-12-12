@@ -1,0 +1,73 @@
+name: Stores
+
+# Event stores whose servers the kit's reusable CI doesn't provide (ADR 0013): each job starts the
+# server as a service container and runs only that store's conformance file (and its example
+# demo). MySQL 8 runs in the main CI (the kit's mysql service sets MYSQL_URL).
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  mariadb:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: events
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MARIADB_URL: mysql://root:root@127.0.0.1:3306/events
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Conformance (MariaDB 11)
+        run: bunx vp test run test/store-mysql.test.ts
+      - name: Example demo (MariaDB)
+        run: bun run examples:mysql --demo
+        env:
+          MYSQL_URL: mysql://root:root@127.0.0.1:3306/events
+
+  timescale:
+    runs-on: ubuntu-latest
+    services:
+      timescale:
+        image: timescale/timescaledb:latest-pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: events
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TIMESCALE_URL: postgres://postgres:postgres@localhost:5432/events
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Conformance (TimescaleDB)
+        run: bunx vp test run test/store-timescale.test.ts
+      - name: Example demo (TimescaleDB)
+        run: bun run examples:timescale --demo
