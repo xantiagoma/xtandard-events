@@ -306,6 +306,105 @@ const schemas: Record<string, Schema> = {
     ["steps"],
   ),
   FunnelResult: obj({ overall: ref("FunnelLine"), breakdown: arrayOf("FunnelLine") }, ["overall"]),
+  ExperimentQuery: obj(
+    {
+      flag: { ...str, description: "The flag key (`properties.flag` of the exposures)." },
+      conversion: {
+        oneOf: [str, obj({ event: str, where, label: str }, ["event"])],
+        description: "An event name, or a funnel step.",
+      },
+      from: { ...timeInput, description: "Exposures from (inclusive)." },
+      to: { ...timeInput, description: "Exposures to (exclusive)." },
+      windowMs: { ...int, description: "Conversion window from the exposure. Default 14 days." },
+      control: {
+        ...str,
+        description:
+          "The baseline variant. Default: `control`, `off`, `false` or `baseline` when exposed, else the most exposed.",
+      },
+      unit: { type: "string", enum: ["person", "group"] },
+      exposureEvent: { ...str, description: 'Default `"Experiment Viewed"`.' },
+      maxVariants: { ...int, minimum: 1, maximum: 50 },
+      alpha: { ...num, description: "Significance level (two-sided). Default 0.05." },
+      minDetectableEffect: {
+        ...num,
+        description: "Relative lift for the sample-size guidance. Default 0.1.",
+      },
+      power: { ...num, description: "Power for the sample-size guidance. Default 0.8." },
+    },
+    ["flag", "conversion", "from", "to"],
+  ),
+  Interval: obj({ low: num, high: num }, ["low", "high"]),
+  ExperimentReport: obj(
+    {
+      flag: str,
+      control: nullableStr,
+      alpha: num,
+      exposed: int,
+      variants: {
+        type: "array",
+        items: obj(
+          {
+            variant: str,
+            exposed: int,
+            converted: int,
+            rate: num,
+            interval: { oneOf: [ref("Interval"), { type: "null" }], description: "Wilson score." },
+            avgSecondsToConvert: { type: ["number", "null"] },
+            control: bool,
+            comparison: {
+              oneOf: [
+                obj(
+                  {
+                    absoluteLift: num,
+                    relativeLift: { type: ["number", "null"] },
+                    interval: {
+                      oneOf: [ref("Interval"), { type: "null" }],
+                      description: "Of the absolute lift (normal approximation).",
+                    },
+                    z: { type: ["number", "null"] },
+                    pValue: {
+                      type: ["number", "null"],
+                      description: "Two-sided two-proportion z-test.",
+                    },
+                    significant: bool,
+                  },
+                  ["absoluteLift", "relativeLift", "interval", "z", "pValue", "significant"],
+                ),
+                { type: "null" },
+              ],
+            },
+          },
+          [
+            "variant",
+            "exposed",
+            "converted",
+            "rate",
+            "interval",
+            "avgSecondsToConvert",
+            "control",
+            "comparison",
+          ],
+        ),
+      },
+      sampleSize: {
+        oneOf: [
+          obj(
+            {
+              baselineRate: num,
+              minDetectableEffect: num,
+              alpha: num,
+              power: num,
+              perVariant: { type: ["integer", "null"] },
+              sufficient: bool,
+            },
+            ["baselineRate", "minDetectableEffect", "alpha", "power", "perVariant", "sufficient"],
+          ),
+          { type: "null" },
+        ],
+      },
+    },
+    ["flag", "control", "alpha", "exposed", "variants", "sampleSize"],
+  ),
   RetentionQuery: obj(
     {
       from: timeInput,
@@ -595,7 +694,7 @@ export function buildOpenApiDocument(options: OpenApiOptions = {}): Record<strin
     ...(options.basePath !== undefined ? { basePath: options.basePath } : {}),
     tags: [
       { name: "panel", description: "Bootstrap, health, this document" },
-      { name: "reports", description: "Trends, funnels, retention" },
+      { name: "reports", description: "Trends, funnels, retention, experiments" },
       { name: "events", description: "Event lists, live stream, pickers, NDJSON export" },
       { name: "persons", description: "Persons, timelines, GDPR export and erase" },
       { name: "groups", description: "Accounts (Segment groups)" },

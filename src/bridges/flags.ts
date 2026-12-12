@@ -6,6 +6,8 @@
  *   per (flag, variant, user) so a flag read on every request doesn't flood the store.
  * - {@link experimentFunnel} is the readout: a two-step funnel (exposure → conversion) broken
  *   down by `properties.variant`, one line per variant.
+ * - {@link experimentReport} adds the statistics: rates with Wilson intervals, lift against a
+ *   control, two-proportion z-test p-values, `significant` at α, and sample-size guidance.
  *
  * Both take structural types ({@link FlagEvaluationLike}, {@link ExposureTrackerTarget},
  * {@link FunnelRunner}); this module imports nothing from `@xtandard/flags`.
@@ -37,10 +39,12 @@ import type {
   FunnelLine,
   FunnelQuery,
   FunnelResult,
+  FunnelStep,
   TimeInput,
   Unit,
   Where,
 } from "../store/contract.ts";
+import { minSampleSize, twoProportionTest, wilsonInterval, type Interval } from "./stats.ts";
 
 /** The default exposure event name (Segment's Spec: A/B Testing). */
 export const EXPOSURE_EVENT = "Experiment Viewed";
@@ -255,8 +259,8 @@ const summarize = (line: FunnelLine): ExperimentVariant => {
 /**
  * The experiment readout: `exposure (flag = …) → conversionEvent`, broken down by the variant on
  * the exposure. A unit exposed to several variants counts once, under the variant of its
- * earliest exposure that converted furthest (the funnel's chain rule, ADR 0005). Significance
- * testing is out of scope — the counts are exact, feed them to your stats tool of choice.
+ * earliest exposure that converted furthest (the funnel's chain rule, ADR 0005). For p-values,
+ * intervals and lift against a control, use {@link experimentReport}.
  */
 export async function experimentFunnel(
   events: FunnelRunner,
@@ -291,5 +295,225 @@ export async function experimentFunnel(
     ...result,
     flag: options.flag,
     variants: (result.breakdown ?? []).map(summarize),
+  };
+}
+
+// ─── Experiment report (significance) ──────────────────────────────────────────────────────
+
+/** Variant names tried, in order, when no `control` is given. */
+export const CONTROL_CANDIDATES: readonly string[] = ["control", "off", "false", "baseline"];
+
+/** Options for {@link experimentReport}. */
+export interface ExperimentReportOptions {
+  /** The flag key (`properties.flag` of the exposure). */
+  flag: string;
+  /** The conversion: an event name, or a funnel step (`{ event, where? }`). */
+  conversion: string | FunnelStep;
+  /** Exposure range, inclusive. */
+  from: TimeInput;
+  /** Exposure range, exclusive. */
+  to: TimeInput;
+  /** Conversion window from the exposure, ms. Default 14 days. */
+  windowMs?: number;
+  /**
+   * The baseline variant every other one is compared with. Default: the first of
+   * {@link CONTROL_CANDIDATES} that was exposed, else the most exposed variant.
+   */
+  control?: string;
+  /** Default `"default"`. */
+  project?: string;
+  /** Count persons (default) or accounts. */
+  unit?: Unit;
+  /** The exposure event name. Default {@link EXPOSURE_EVENT}. */
+  exposureEvent?: string;
+  /** Most variants reported before `"$other"`. Default 10. */
+  maxVariants?: number;
+  /** Significance level (two-sided). Default 0.05 (95 % intervals). */
+  alpha?: number;
+  /**
+   * The smallest relative lift worth detecting, for the sample-size guidance. Default 0.1
+   * (+10 % over the control's rate).
+   */
+  minDetectableEffect?: number;
+  /** Power for the sample-size guidance. Default 0.8. */
+  power?: number;
+}
+
+/** A variant compared with the control. */
+export interface ExperimentComparison {
+  /** `rate − control.rate`, in rate points (0.03 = +3 points). */
+  absoluteLift: number;
+  /** `absoluteLift / control.rate`; `null` when the control's rate is 0. */
+  relativeLift: number | null;
+  /** Confidence interval of `absoluteLift` at `1 − alpha` (normal approximation). */
+  interval: Interval | null;
+  /** The two-proportion z statistic; `null` when undefined (no variance). */
+  z: number | null;
+  /** Two-sided p-value of the two-proportion z-test; `null` when undefined. */
+  pValue: number | null;
+  /** `pValue < alpha`. */
+  significant: boolean;
+}
+
+/** One variant of an {@link ExperimentReport}. */
+export interface ExperimentReportVariant {
+  variant: string;
+  /** Units exposed in range. */
+  exposed: number;
+  /** Units that converted within the window after their exposure. */
+  converted: number;
+  /** `converted / exposed` (0 when nobody was exposed). */
+  rate: number;
+  /** Wilson score interval of `rate` at `1 − alpha`; `null` without exposures. */
+  interval: Interval | null;
+  /** Mean seconds from exposure to conversion; `null` without conversions. */
+  avgSecondsToConvert: number | null;
+  /** Whether this is the control. */
+  control: boolean;
+  /** Against the control; `null` for the control itself. */
+  comparison: ExperimentComparison | null;
+}
+
+/** How many units the experiment needs (see {@link minSampleSize}). */
+export interface ExperimentSampleGuidance {
+  /** The control's rate the estimate starts from. */
+  baselineRate: number;
+  /** The relative lift the estimate is for. */
+  minDetectableEffect: number;
+  alpha: number;
+  power: number;
+  /** Units needed per variant; `null` when it can't be estimated (a 0 % or 100 % control). */
+  perVariant: number | null;
+  /** Every variant has at least `perVariant` exposures. */
+  sufficient: boolean;
+}
+
+/** Result of {@link experimentReport}. */
+export interface ExperimentReport {
+  flag: string;
+  /** The control variant; `null` when nobody was exposed. */
+  control: string | null;
+  alpha: number;
+  /** In the funnel's order (most exposed first). */
+  variants: ExperimentReportVariant[];
+  /** Sample-size guidance from the control's rate; `null` without a control. */
+  sampleSize: ExperimentSampleGuidance | null;
+  /** Units exposed in total. */
+  exposed: number;
+}
+
+/** Pick the control: explicit, else a conventional name, else the most exposed. */
+function pickControl(variants: ExperimentVariant[], control: string | undefined): string | null {
+  if (control !== undefined) return control;
+  const names = new Set(variants.filter((v) => v.exposed > 0).map((v) => v.variant));
+  for (const candidate of CONTROL_CANDIDATES) if (names.has(candidate)) return candidate;
+  return variants.find((v) => v.exposed > 0)?.variant ?? null;
+}
+
+/**
+ * The experiment readout with significance: per variant the exposed and converted units, the
+ * conversion rate with its Wilson interval, and against the control the absolute and relative
+ * lift, the confidence interval of the difference (normal approximation), the two-sided
+ * two-proportion z-test p-value and `significant` at `alpha` (default 0.05) — plus how many units
+ * per variant the experiment needs to detect a `minDetectableEffect` lift.
+ *
+ * The counts are {@link experimentFunnel}'s (a unit exposed to several variants counts once).
+ * Each variant is compared with the control on its own: with many variants, expect a false
+ * positive per 1 / alpha comparisons (divide `alpha` by the number of comparisons for a
+ * Bonferroni correction). Peeking daily and stopping at the first significant day inflates false
+ * positives too: fix the sample size first (`sampleSize.perVariant`).
+ *
+ * @example
+ * ```ts
+ * const report = await experimentReport(events, {
+ *   flag: "new-checkout",
+ *   conversion: "Order Completed",
+ *   from: "2026-12-01",
+ *   to: "2026-12-15",
+ * });
+ * report.variants[1]?.comparison; // { absoluteLift: 0.03, relativeLift: 0.3, pValue: 0.035, significant: true, … }
+ * ```
+ */
+export async function experimentReport(
+  events: FunnelRunner,
+  options: ExperimentReportOptions,
+): Promise<ExperimentReport> {
+  const alpha = options.alpha ?? 0.05;
+  if (!(alpha > 0 && alpha < 1)) throw new RangeError("experimentReport: alpha must be in (0, 1)");
+  const step: FunnelStep =
+    typeof options.conversion === "string" ? { event: options.conversion } : options.conversion;
+  const funnel = await experimentFunnel(events, {
+    flag: options.flag,
+    conversionEvent: step.event,
+    ...(step.where?.length ? { conversionWhere: step.where } : {}),
+    from: options.from,
+    to: options.to,
+    ...(options.project !== undefined ? { project: options.project } : {}),
+    ...(options.windowMs !== undefined ? { windowMs: options.windowMs } : {}),
+    ...(options.unit !== undefined ? { unit: options.unit } : {}),
+    ...(options.exposureEvent !== undefined ? { exposureEvent: options.exposureEvent } : {}),
+    ...(options.maxVariants !== undefined ? { maxVariants: options.maxVariants } : {}),
+  });
+  const control = pickControl(funnel.variants, options.control);
+  const base = funnel.variants.find((v) => v.variant === control);
+  const confidence = 1 - alpha;
+
+  const variants = funnel.variants.map((v): ExperimentReportVariant => {
+    const isControl = v.variant === control;
+    let comparison: ExperimentComparison | null = null;
+    if (!isControl && base) {
+      const test = twoProportionTest(
+        { successes: base.converted, trials: base.exposed },
+        { successes: v.converted, trials: v.exposed },
+        confidence,
+      );
+      comparison = {
+        absoluteLift: test.difference,
+        relativeLift: base.conversion > 0 ? test.difference / base.conversion : null,
+        interval: test.interval,
+        z: test.z,
+        pValue: test.pValue,
+        significant: test.pValue !== null && test.pValue < alpha,
+      };
+    }
+    return {
+      variant: v.variant,
+      exposed: v.exposed,
+      converted: v.converted,
+      rate: v.conversion,
+      interval: wilsonInterval(v.converted, v.exposed, confidence),
+      avgSecondsToConvert: v.avgSecondsToConvert,
+      control: isControl,
+      comparison,
+    };
+  });
+
+  let sampleSize: ExperimentSampleGuidance | null = null;
+  if (base) {
+    const minDetectableEffect = options.minDetectableEffect ?? 0.1;
+    const power = options.power ?? 0.8;
+    const perVariant = minSampleSize({
+      baseline: base.conversion,
+      minDetectableEffect,
+      alpha,
+      power,
+    });
+    sampleSize = {
+      baselineRate: base.conversion,
+      minDetectableEffect,
+      alpha,
+      power,
+      perVariant,
+      sufficient: perVariant !== null && variants.every((v) => v.exposed >= perVariant),
+    };
+  }
+
+  return {
+    flag: options.flag,
+    control: base ? control : (options.control ?? null),
+    alpha,
+    variants,
+    sampleSize,
+    exposed: funnel.overall.steps[0]?.count ?? 0,
   };
 }

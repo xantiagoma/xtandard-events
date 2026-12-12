@@ -47,6 +47,8 @@
       "@xtandard/events/bridges/audit": ["../../src/entry-bridges-audit.ts"],
       "@xtandard/events/bridges/webhooks": ["../../src/entry-bridges-webhooks.ts"],
       "@xtandard/events/bridges/flags": ["../../src/entry-bridges-flags.ts"],
+      "@xtandard/events/bridges/entitlements": ["../../src/entry-bridges-entitlements.ts"],
+      "@xtandard/events/bridges/links": ["../../src/entry-bridges-links.ts"],
       "@xtandard/events/react": ["../../src/entry-react.ts"],
       "@xtandard/events/react/embed": ["../../src/entry-react-embed.ts"]
     }

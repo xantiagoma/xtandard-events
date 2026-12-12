@@ -1,6 +1,6 @@
 {
   "name": "@xtandard/events",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Embeddable event tracking and product analytics as a library: a Segment-compatible ingest API, identity resolution for users and accounts, trends, funnels, retention and timelines on your own Postgres or SQLite, an embeddable React dashboard and a per-tenant widget.",
   "keywords": [
     "amplitude-alternative",
@@ -459,6 +459,26 @@
       "require": {
         "types": "./dist/entry-bridges-flags.d.cts",
         "default": "./dist/entry-bridges-flags.cjs"
+      }
+    },
+    "./bridges/entitlements": {
+      "import": {
+        "types": "./dist/entry-bridges-entitlements.d.mts",
+        "default": "./dist/entry-bridges-entitlements.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-bridges-entitlements.d.cts",
+        "default": "./dist/entry-bridges-entitlements.cjs"
+      }
+    },
+    "./bridges/links": {
+      "import": {
+        "types": "./dist/entry-bridges-links.d.mts",
+        "default": "./dist/entry-bridges-links.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-bridges-links.d.cts",
+        "default": "./dist/entry-bridges-links.cjs"
       }
     },
     "./react": {

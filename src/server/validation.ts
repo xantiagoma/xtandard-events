@@ -52,6 +52,33 @@ export const viewerTokenBodySchema = v.object({
 /** A report body (`TrendsQuery` / `FunnelQuery` / `RetentionQuery` without `project`). */
 export const reportBodySchema = v.record(v.string(), v.unknown());
 
+const timeInput = v.union([nonEmpty, v.number()]);
+const probability = v.pipe(v.number(), v.gtValue(0), v.ltValue(1));
+
+/**
+ * `POST /api/projects/:project/experiments`: the `experimentReport` options without `project`.
+ * `conversion` is an event name or a funnel step (`{ event, where? }`); `where` filters are
+ * validated by the engine (like report bodies).
+ */
+export const experimentBodySchema = v.object({
+  flag: nonEmpty,
+  conversion: v.union([
+    nonEmpty,
+    v.object({ event: nonEmpty, where: v.optional(v.array(v.unknown())), label: v.optional(name) }),
+  ]),
+  from: timeInput,
+  to: timeInput,
+  windowMs: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
+  control: v.optional(nonEmpty),
+  unit: v.optional(v.picklist(["person", "group"])),
+  exposureEvent: v.optional(nonEmpty),
+  maxVariants: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(50))),
+  alpha: v.optional(probability),
+  minDetectableEffect: v.optional(v.pipe(v.number(), v.gtValue(0))),
+  power: v.optional(probability),
+});
+
+export type ExperimentBody = v.InferOutput<typeof experimentBodySchema>;
 export type CreateProjectBody = v.InferOutput<typeof createProjectBodySchema>;
 export type UpdateProjectBody = v.InferOutput<typeof updateProjectBodySchema>;
 export type ViewerTokenBody = v.InferOutput<typeof viewerTokenBodySchema>;

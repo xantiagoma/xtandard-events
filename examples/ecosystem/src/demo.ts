@@ -1,13 +1,20 @@
 /**
  * The xtandard ecosystem × @xtandard/events (ADR 0010), with in-memory fakes of the siblings
- * (src/fakes.ts): audit logs for data-rights operations, webhooks destinations, an A/B test read
- * out from flag exposures, and usage metering in an `after("ingest")` hook.
+ * (src/fakes.ts): audit logs for data-rights operations, webhooks destinations (per account, and a
+ * batched Segment-format warehouse stream), usage metering, an A/B test read out from flag
+ * exposures with its significance, and short-link clicks stored as events.
  *
  *   bun run demo     # or, from the repo root: bun run examples:ecosystem --demo
  */
-import { createEvents, type EventsHooks } from "@xtandard/events";
+import { createEvents } from "@xtandard/events";
 import { auditHooks, projectOf } from "@xtandard/events/bridges/audit";
-import { experimentFunnel, flagsExposureTracker } from "@xtandard/events/bridges/flags";
+import { entitlementsMeter } from "@xtandard/events/bridges/entitlements";
+import {
+  experimentFunnel,
+  experimentReport,
+  flagsExposureTracker,
+} from "@xtandard/events/bridges/flags";
+import { linksAnalyticsSink } from "@xtandard/events/bridges/links";
 import { EVENTS_EVENT_TYPES, webhooksHooks } from "@xtandard/events/bridges/webhooks";
 import { createMemoryEventStore } from "@xtandard/events/store/memory";
 import { equal, info, ok, runDemo, step } from "../../shared/demo-kit.ts";
@@ -20,18 +27,6 @@ runDemo("The xtandard ecosystem × @xtandard/events", async () => {
   const entitlements = fakeEntitlements();
   for (const type of EVENTS_EVENT_TYPES) await webhooks.upsertEventType(type);
 
-  // The entitlements bridge is designed for 0.2; until then it is this hook.
-  const metering: EventsHooks = {
-    async after(event) {
-      if (event.type !== "ingest") return;
-      for (const e of event.events) {
-        if (e.event === "Order Completed" && e.groupId) {
-          await entitlements.consume(e.groupId, "orders", 1);
-        }
-      }
-    },
-  };
-
   const events = createEvents({
     store: createMemoryEventStore(),
     hooks: [
@@ -40,7 +35,16 @@ runDemo("The xtandard ecosystem × @xtandard/events", async () => {
         application: (_, stored) => stored?.groupId ?? "internal", // one webhooks app per account
         events: ["Signed Up", "Order Completed"],
       }),
-      metering,
+      // A second stream: every tracked event, as Segment messages, batched for a warehouse.
+      webhooksHooks(webhooks, {
+        application: "warehouse",
+        types: ["ingest"],
+        destinations: [{ name: "warehouse", types: ["track"], format: "segment", batch: true }],
+      }),
+      // Usage metering: each account's orders consume its "orders" meter, once per event.
+      entitlementsMeter(entitlements, {
+        meters: { orders: { event: "Order Completed", subject: (e) => e.groupId } },
+      }),
     ],
     onHookError: (error) => {
       throw error;
@@ -64,7 +68,13 @@ runDemo("The xtandard ecosystem × @xtandard/events", async () => {
   );
   info("idempotency key", tracked[0]!.input.idempotencyKey);
 
-  step("Metering: orders per account");
+  step("Destinations: the same events as one Segment-style batch for the warehouse");
+  const [batch] = webhooks.messages.filter((m) => m.input.eventType === "events.batch");
+  const segment = (batch!.input.payload as { batch: { type: string; event?: string }[] }).batch;
+  ok(segment.length > 0 && segment.every((m) => m.type === "track"), "track calls, batched");
+  info("first message", segment[0]);
+
+  step("Metering: orders per account (idempotent per event)");
   equal(Object.fromEntries(entitlements.usage), { "acme:orders": 2, "globex:orders": 1 }, "usage");
 
   step("Audit: a GDPR erase is recorded with its actor");
@@ -112,4 +122,52 @@ runDemo("The xtandard ecosystem × @xtandard/events", async () => {
   const on = readout.variants.find((v) => v.variant === "on")!;
   const off = readout.variants.find((v) => v.variant === "off")!;
   ok(on.conversion > off.conversion, "the new checkout converts better");
+
+  step("Flags: is the lift significant?");
+  const report = await experimentReport(events, {
+    project: PROJECT,
+    flag: "new-checkout",
+    conversion: "Order Completed",
+    ...RANGE,
+  });
+  const treated = report.variants.find((v) => !v.control)!;
+  info(`${treated.variant} vs ${report.control}:`, {
+    lift: treated.comparison?.absoluteLift,
+    pValue: treated.comparison?.pValue,
+    significant: treated.comparison?.significant,
+  });
+  info("users needed per variant for a +10 % lift", report.sampleSize?.perVariant);
+  ok(report.control === "off", "off is the control");
+
+  step("Links: short-link clicks stored as events, read back by links' analytics");
+  const links = linksAnalyticsSink(events, { project: PROJECT });
+  const clickAt = day(3);
+  await links.ingest([
+    {
+      type: "click",
+      id: "clk_1",
+      at: clickAt,
+      tenant: "acme",
+      linkId: "lnk_launch",
+      domain: "go.acme.test",
+      slug: "launch",
+      destination: "https://acme.test/launch",
+      device: "mobile",
+      os: "iOS",
+      browser: "Safari",
+      referrerHost: "(direct)",
+      visitor: "v_1",
+      country: "US",
+      bot: false,
+      qr: true,
+    },
+  ]);
+  const stats = await links.query({
+    tenant: "acme",
+    from: day(0),
+    to: day(5),
+    groupBy: "country",
+  });
+  equal(stats.totals.clicks, 1, "links counts the click");
+  equal(stats.breakdown?.[0]?.key, "US", "…broken down by country");
 });

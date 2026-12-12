@@ -3,6 +3,48 @@
 All notable changes to `@xtandard/events`. Versions follow ZeroVer (`0.x`); entries are generated
 from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)).
 
+## v0.4.0
+
+[compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.3.0...v0.4.0)
+
+### 🚀 Enhancements
+
+- **identity:** multi-writer-safe identity (ADR 0015): `withProjectLock(project, fn)` on stores
+  that can lock — Postgres / TimescaleDB advisory transaction locks, MySQL / MariaDB a row lock in
+  `<prefix>locks`, SQLite `BEGIN IMMEDIATE` with a busy timeout, MongoDB a lease document — so a
+  batch's identity steps and insert, person erases and project deletes are atomic across processes
+  (`capabilities.identityLocks`, `capabilities.transactions`). Tested with 4 parallel Bun processes
+  per store: with locks off the invariants break, with locks on they hold.
+- **maintenance:** `events.maintenance.reconcilePersons()` and `rebuildRollups()` (ClickHouse and
+  MongoDB, which can't lock) and the CLI `maintenance reconcile | rebuild-rollups`.
+- **bridges/flags:** `experimentReport()` — per variant the rate with its Wilson interval, and
+  against a control the absolute / relative lift, the interval of the lift, the two-sided
+  two-proportion z-test p-value and `significant` at α, plus sample-size guidance
+  (`minSampleSize`); the stats (`normalCdf`, `normalQuantile`, `wilsonInterval`,
+  `twoProportionTest`) are exported, pure TypeScript.
+- **server:** `POST /api/projects/:p/experiments` (`events:read`, group-scoped for viewer tokens)
+  and its OpenAPI schemas.
+- **ui:** an Experiments tab — flags seen in `Experiment Viewed`, the variant table, rate bars with
+  intervals, sample-size guidance.
+- **bridges/webhooks:** destinations — per destination filters (names, call types, `where`,
+  deterministic sampling), `transform`, Segment-format payloads (`toSegmentMessage`) and batching
+  (`events.batch`). Without `destinations` the 0.1 behavior and keys are unchanged.
+- **bridges/entitlements:** `entitlementsMeter()` — an `after("ingest")` hook consuming
+  `@xtandard/entitlements` meters from stored events, idempotent per event × meter.
+- **bridges/links:** `linksAnalyticsSink()` — an `@xtandard/links` `AnalyticsSink` writing clicks,
+  leads and sales as `Link Clicked` / `Lead` / `Sale` events and answering links' analytics
+  queries through trends and event lists; links' sink conformance cases ported.
+
+### ⚠️ Upgrade notes
+
+- MySQL / MariaDB: run `store.migrate()` (or `xtandard-events migrate`) once after upgrading: the
+  identity lock table is new.
+
+### 📖 Documentation
+
+- ADR 0015 (multi-writer identity); IDENTITY.md, DEPLOYMENT.md and STORE.md capability tables.
+- ECOSYSTEM.md: destinations, significance, metering, the links sink; ADR 0010 amendment.
+
 ## v0.3.0
 
 [compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.2.0...v0.3.0)

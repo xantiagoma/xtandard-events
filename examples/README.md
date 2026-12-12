@@ -33,7 +33,7 @@ week-1 cohort of 3 → 2). The server examples share the engine and panel option
 | [`mongodb/`](./mongodb)                   | The MongoDB store on `MONGO_URL`: every report as aggregation pipelines, a plain pipeline, a GDPR erase.              |
 | [`tinybird/`](./tinybird)                 | The Tinybird store with a companion for identities: every report, Query API SQL, a GDPR erase (needs `TINYBIRD_URL`). |
 | [`analytics-engine/`](./analytics-engine) | The Workers Analytics Engine store, emulated on `CLICKHOUSE_URL` (or read-only live): sampled trends, timelines.      |
-| [`ecosystem/`](./ecosystem)               | Webhooks destinations, usage metering, an audited GDPR erase and an A/B test read out from flag exposures.            |
+| [`ecosystem/`](./ecosystem)               | Webhooks destinations, usage metering, an audited GDPR erase, an A/B test with significance, link clicks as events.   |
 
 The HTTP examples (`bun`, `hono`, `express`, `elysia`, `next`) run the same scenario
 ([`shared/scenario.ts`](./shared/scenario.ts)): a Segment batch with the write key (`401` for an

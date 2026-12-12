@@ -146,7 +146,7 @@ Full walkthrough: [Getting started](./docs/GETTING_STARTED.md).
   dropped, geo from your edge's headers, GDPR export and erase per person (rollups included).
 - **Tracking plan** — event names and properties typed from any Standard Schema; unknown events and
   violations allowed, flagged or rejected at ingest. → [Tracking plan](./docs/TRACKING_PLAN.md)
-- **Admin panel** — Insights, Funnels, Retention, People, Accounts, Live and Projects, on the
+- **Admin panel** — Insights, Funnels, Retention, Experiments, People, Accounts, Live and Projects, on the
   family's admin shell, mounted with one line per framework. → [UI](./docs/UI.md)
 - **Per-tenant widget** — show each customer their own usage with a scoped viewer token, no panel
   accounts for them. → [Widget](./docs/WIDGET.md)
@@ -274,26 +274,34 @@ charts. → [React](./docs/REACT.md)
 ```ts
 import { auditHooks } from "@xtandard/events/bridges/audit";
 import { webhooksHooks } from "@xtandard/events/bridges/webhooks";
-import { flagsExposureTracker, experimentFunnel } from "@xtandard/events/bridges/flags";
+import { flagsExposureTracker, experimentReport } from "@xtandard/events/bridges/flags";
+import { entitlementsMeter } from "@xtandard/events/bridges/entitlements";
+import { linksAnalyticsSink } from "@xtandard/events/bridges/links";
 
 createEvents({
   store,
   hooks: [
     auditHooks(audit), // GDPR erase / export, merges, key changes → @xtandard/audit
-    webhooksHooks(webhooks, { application: "my-app", events: ["Order Completed"] }), // destinations
+    webhooksHooks(webhooks, {
+      application: "my-app",
+      destinations: [{ name: "crm", events: ["Signed Up"], format: "segment", batch: true }],
+    }),
+    entitlementsMeter(entitlements, {
+      meters: { "api.calls": { event: "API Called", subject: (e) => e.groupId } },
+    }),
   ],
 });
 createOpenFeatureProvider({ storage, onEvaluation: flagsExposureTracker(events) }); // exposures
-await experimentFunnel(events, {
+const report = await experimentReport(events, {
   flag: "new-checkout",
-  conversionEvent: "Order Completed",
+  conversion: "Order Completed",
   from,
   to,
-});
+}); // lift, intervals, p-values, sample size
+createLinks({ storage, analytics: linksAnalyticsSink(events) }); // link clicks in the same store
 ```
 
-Structural types only — events never imports a sibling at runtime. Entitlements metering and
-`@xtandard/links` clicks are designed for 0.2. → [Ecosystem](./docs/ECOSYSTEM.md)
+Structural types only — events never imports a sibling at runtime. → [Ecosystem](./docs/ECOSYSTEM.md)
 
 ## CLI and Docker
 
@@ -310,18 +318,18 @@ image serves the panel, the API and ingest. → [CLI](./docs/CLI.md) · [Deploym
 
 ## Subpath exports
 
-| Import                                                              | What                                                                                         |
-| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `@xtandard/events`                                                  | `createEvents`, the data model, the store port, ingest helpers, hooks, errors, viewer tokens |
-| `@xtandard/events/catalog`                                          | `defineCatalog` — the tracking plan (browser-safe)                                           |
-| `@xtandard/events/store/{memory,postgres,sqlite}`                   | event stores                                                                                 |
-| `@xtandard/events/storage/*` · `/drizzle/*`                         | config storage drivers and Drizzle KV tables                                                 |
-| `@xtandard/events/{bun,elysia,elysia2,express,hono,next}`           | ingest + query API + admin panel                                                             |
-| `@xtandard/events/auth/{none,basic,delegated}` · `/authorization/*` | panel auth and authorization                                                                 |
-| `@xtandard/events/react` · `/react/embed` · `/react/styles.css`     | data hooks; `<EventsDashboard>` and `<EventsWidget>`                                         |
-| `@xtandard/events/bridges/{audit,webhooks,flags}`                   | `@xtandard/audit`, `@xtandard/webhooks` and `@xtandard/flags` bridges                        |
-| `@xtandard/events/hooks/log`                                        | a logging hook                                                                               |
-| `@xtandard/events/testing`                                          | the event-store conformance suite and hand-computed report fixtures                          |
+| Import                                                               | What                                                                                         |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `@xtandard/events`                                                   | `createEvents`, the data model, the store port, ingest helpers, hooks, errors, viewer tokens |
+| `@xtandard/events/catalog`                                           | `defineCatalog` — the tracking plan (browser-safe)                                           |
+| `@xtandard/events/store/{memory,postgres,sqlite}`                    | event stores                                                                                 |
+| `@xtandard/events/storage/*` · `/drizzle/*`                          | config storage drivers and Drizzle KV tables                                                 |
+| `@xtandard/events/{bun,elysia,elysia2,express,hono,next}`            | ingest + query API + admin panel                                                             |
+| `@xtandard/events/auth/{none,basic,delegated}` · `/authorization/*`  | panel auth and authorization                                                                 |
+| `@xtandard/events/react` · `/react/embed` · `/react/styles.css`      | data hooks; `<EventsDashboard>` and `<EventsWidget>`                                         |
+| `@xtandard/events/bridges/{audit,webhooks,flags,entitlements,links}` | bridges to `@xtandard/audit`, `/webhooks`, `/flags`, `/entitlements` and `/links`            |
+| `@xtandard/events/hooks/log`                                         | a logging hook                                                                               |
+| `@xtandard/events/testing`                                           | the event-store conformance suite and hand-computed report fixtures                          |
 
 The `xtandard-events` bin is the CLI.
 
