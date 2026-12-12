@@ -55,3 +55,9 @@
   (optional methods, gated conformance cases), the engine (`exportParquet` / `importParquet`) and
   the CLI (`--store duckdb:<file>`, `export --format parquet` for any store, `import --format
 parquet`). No `kv()` on DuckDB (no kit DuckDB KV driver): the CLI keeps config in the file driver.
+- Kit 0.1.3 (`server/request-meta`, socket IP as `info.ip`) and 0.1.4 (MariaDB Drizzle KV, truncateIp
+  fail-closed) released from CI by `events-kit`. Events 0.1.1 switched to request-meta (byte-identical
+  IP hashes pinned). Links PR #25 (request-meta) merged by t3k.
+- 0.2.0 released from CI: MySQL/MariaDB, TimescaleDB, DuckDB (+ Parquet), ClickHouse stores — full
+  conformance on each, live in CI. ADR 0013 (store matrix) + Timescale amendment.
+- In progress: MongoDB store (t12m), time zones (t12n, ADR 0014).
