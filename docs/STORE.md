@@ -13,6 +13,7 @@ Events, identities, persons, accounts and daily rollups live behind one port, th
 | `@xtandard/events/store/timescale`  | `createTimescaleEventStore({ db })`   | a Drizzle `pg-core` db on TimescaleDB: the Postgres store on a hypertable    |
 | `@xtandard/events/store/duckdb`     | `createDuckdbEventStore({ path })`    | in-process DuckDB (`@duckdb/node-api`, Node and Bun) + Parquet (0.2)         |
 | `@xtandard/events/store/clickhouse` | `createClickhouseEventStore({ url })` | ClickHouse over its HTTP interface (`fetch`, no driver), 23.3+ / Cloud (0.2) |
+| `@xtandard/events/store/mongodb`    | `createMongoEventStore({ db })`       | MongoDB 6.0+ on the `mongodb` driver; reports as aggregation pipelines (0.2) |
 
 All of them pass the same conformance suite, including report fixtures whose expected numbers were
 computed by hand.
@@ -424,6 +425,137 @@ GROUP BY day, event HAVING n > 0 ORDER BY day, n DESC;
 - Event lists sort by `(timestamp, id)` across the project's rows; the order key favours
   per-event-name reports, not the newest-first timeline.
 
+## MongoDB
+
+```ts
+import { MongoClient } from "mongodb";
+import { createEvents } from "@xtandard/events";
+import { createMongoEventStore } from "@xtandard/events/store/mongodb";
+
+const client = new MongoClient(process.env.MONGO_URL!);
+const store = createMongoEventStore({ db: client.db("app") }); // or { client, dbName } / { url, dbName }
+await store.migrate(); // createIndexes — idempotent
+
+const events = createEvents({ store, storage: store.kv() }); // config in the same database
+```
+
+- **Driver.** The official `mongodb` driver (optional peer, 5.x or 6.x). Pass a `db`, a `client`
+  plus `dbName`, or a `url` (the store then creates the client lazily and `store.close()` closes
+  it; a borrowed client is never closed).
+- **Versions.** MongoDB 6.0+ (`$setWindowFields` range windows, `$getField`, `$top`); CI and local
+  tests run `mongo:7`. Standalone servers work: the store needs no replica set.
+- **Capabilities.** Rollups, trends, funnels, retention, timelines, `exactUniques`. `sql` is
+  `false`: BI tools and agents read the collections through aggregation pipelines instead
+  ([MongoDB query access](#mongodb-query-access)).
+- `collectionPrefix` (default `xtandard_events_`) names the collections; `store.collections` lists
+  them. `store.kv()` is the kit MongoDB KV storage on the same database (`<prefix>kv`).
+
+### MongoDB collections
+
+| Collection (default prefix)     | Indexes                                                                                                                                                                                    | Documents                                                                                                                                      |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `xtandard_events_events`        | unique `(project, messageId)`; `(project, timestamp, id)`, `(project, event, timestamp)`, `(project, distinctId, timestamp)`, `(project, groupId, timestamp)`, `(project, receivedAt, id)` | the `StoredEvent` fields verbatim (camelCase, explicit `null`s); `properties` / `traits` / `context` as BSON documents; times epoch-ms numbers |
+| `xtandard_events_identities`    | unique `(project, distinctId)`; `(project, personId)`                                                                                                                                      | `distinctId`, `personId`, `createdAt` — the merge table                                                                                        |
+| `xtandard_events_persons`       | unique `(project, id)`; `(project, lastSeen, id)`, `(project, firstSeen)`                                                                                                                  | `id`, `traits`, `identified`, `firstSeen`, `lastSeen`, `createdAt`                                                                             |
+| `xtandard_events_groups`        | unique `(project, id)`; `(project, lastSeen, id)`                                                                                                                                          | `id`, `traits`, `firstSeen`, `lastSeen`                                                                                                        |
+| `xtandard_events_group_members` | unique `(project, groupId, personId)`; `(project, personId, lastSeen)`                                                                                                                     | `groupId`, `personId`, `firstSeen`, `lastSeen`                                                                                                 |
+| `xtandard_events_daily_rollups` | unique `(project, day, event)`                                                                                                                                                             | `count` — non-bot track / page / screen events per UTC day (`$inc` upserts; `day` = epoch ms of midnight)                                      |
+
+Every `_id` is an `ObjectId` the server assigns; the natural keys are the unique indexes.
+
+### MongoDB writes and concurrency
+
+No multi-document transactions (they need a replica set), so every write is a single-document
+atomic operation, in an order that keeps the data consistent:
+
+- **Idempotent inserts:** one unordered `insertMany`; duplicate-key errors (E11000 on the unique
+  `(project, messageId)` index) are reported per document as duplicates, then the rollups of the
+  inserted events are `$inc`ed. A crash between the two leaves rollups behind the events (the
+  slow path still answers exactly: add a `where` to bypass the rollups).
+- **`ensurePerson`** inserts the person, then claims the distinct id on the unique identities
+  index; the loser of a race deletes its unclaimed person. Concurrent first sightings — in one
+  process or many — agree on one person.
+- **`updatePerson` / `upsertGroup`** are single pipeline updates (`$mergeObjects`, `$min`,
+  `$max`), so concurrent trait updates don't lose keys. `mergePersons` and `deletePerson` are a
+  few statements each; re-running one after a crash completes it.
+
+### MongoDB query access
+
+The data is plain documents, so a BI tool with a MongoDB connector (or an agent with the shell)
+reads it directly. Same rules as the SQL stores: resolve people through `identities`, skip bots,
+bucket epoch ms with integer arithmetic.
+
+```js
+// Daily unique persons doing anything, March 2026
+db.xtandard_events_events.aggregate([
+  {
+    $match: {
+      project: "default",
+      bot: false,
+      type: { $in: ["track", "page", "screen"] },
+      timestamp: { $gte: 1772323200000, $lt: 1775001600000 },
+    },
+  },
+  {
+    $lookup: {
+      from: "xtandard_events_identities",
+      localField: "distinctId",
+      foreignField: "distinctId",
+      pipeline: [{ $match: { project: "default" } }],
+      as: "i",
+    },
+  },
+  {
+    $group: {
+      _id: {
+        day: { $subtract: ["$timestamp", { $mod: ["$timestamp", 86400000] }] },
+        person: { $ifNull: [{ $first: "$i.personId" }, "$distinctId"] },
+      },
+    },
+  },
+  { $group: { _id: "$_id.day", persons: { $sum: 1 } } },
+  { $sort: { _id: 1 } },
+]);
+
+// Sign-ups by plan
+db.xtandard_events_events.aggregate([
+  { $match: { project: "default", event: "Signed Up", bot: false } },
+  { $group: { _id: { $ifNull: ["$properties.plan", "(none)"] }, n: { $sum: 1 } } },
+  { $sort: { n: -1 } },
+]);
+
+// Event volume per day from the rollups (cheap at any size)
+db.xtandard_events_daily_rollups.find({ project: "default", count: { $gt: 0 } }).sort({ day: 1 });
+```
+
+### How the MongoDB reports run
+
+- Filters render the `@xtandard/lib/filters` AST to an `$expr` with SQL three-valued logic over
+  typed reads (`src/store/mongo/expr.ts`), so `ne`, `notInArray`, `notIlike` and `not` never match
+  a missing value, and a text filter never sees a number — exactly like the reference.
+  `@xtandard/lib/filters/mongo` is not used: its query-language output is two-valued (`$ne` and
+  `$nin` match missing fields) and untyped. Values always go through `$literal`.
+- Trends: `$group` by bucket (`t − t mod 86400000`, ISO weeks by day index), breakdown value and,
+  for uniques, unit — distinct ids are resolved once each with a `$lookup` on `identities`, then
+  deduplicated by person. The rollup fast path reads `daily_rollups`.
+- Funnels reproduce the reference chain rule: first-step candidates and later-step events in one
+  stream (`$unionWith`), and per step one `$setWindowFields` range window
+  (`[key + 1, ∞)` per unit) giving each chain the earliest strictly later step event; `$top` picks
+  each unit's deepest, earliest chain. Persons are resolved once per distinct id (a mapping row
+  per id, joined back by a window).
+- Retention: per person and bucket the latest return time, unioned with the entry rows (person
+  `firstSeen`, or the first `startEvent`), grouped per person and counted in a `$facet`.
+- Breakdown values print numbers exactly as `JSON.stringify` does (`$toString` uses exponents
+  sooner; the store rewrites them).
+
+### MongoDB limits
+
+- Range windows need integer-ms timestamps (the ingest pipeline only writes integers).
+- A `$lookup` per distinct id is the cost of person resolution; on a 50k-event workload every
+  report runs well under a second on `mongo:7` (funnel ~0.6 s, trends ~0.7 s, retention ~0.5 s).
+- Collations: the store relies on the default binary (simple) collation; don't give its
+  collections a case-insensitive default collation.
+
 ## Table layout
 
 Every table carries `project`; every query filters on it first.
@@ -526,7 +658,9 @@ runEventStoreConformance({ describe, test, expect }, async () => myStore, { name
 5. Run the conformance suite on every store: memory, PGlite (`test/store-postgres.test.ts`),
    bun:sqlite (`test/store-sqlite.bun.test.ts`), libsql (`test/store-libsql.test.ts`), DuckDB
    (`test/store-duckdb.test.ts`, `test/store-duckdb.bun.test.ts`), MySQL / MariaDB
-   (`test/store-mysql.test.ts`, live) and TimescaleDB (`test/store-timescale.test.ts`).
+   (`test/store-mysql.test.ts`, live), TimescaleDB (`test/store-timescale.test.ts`) and MongoDB
+   (`test/store-mongodb.test.ts`, live; `src/store/mongodb.ts` is a separate implementation in
+   aggregation pipelines).
    Dialect-specific SQL lives in the dialect (`src/store/sql/dialect-mysql.ts` for MySQL), not in
    the report SQL.
 

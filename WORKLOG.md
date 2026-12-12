@@ -47,6 +47,16 @@
 - Known gap closed: the Next example runs under real `next dev` (Next 16.5.1, Turbopack): ingest
   `POST /events/v1/batch` → 200, `/api/checkout` in-process track, panel and `/config` 200.
 
+## 2026-12-11 — store/mongodb (worker events-mongo)
+
+- `store/mongodb` on the `mongodb` driver (MongoDB 6.0+, tested on `mongo:7`): every report an
+  aggregation pipeline; funnels via one `$setWindowFields` range window per step; filters to
+  `$expr` with SQL three-valued logic (not `@xtandard/lib/filters/mongo`, two-valued — ADR 0013
+  amendment); breakdown numbers rewritten to `JSON.stringify` text. Full conformance plus a seeded
+  differential test against the memory store. Persons resolve once per distinct id (a per-row
+  `$lookup` costs ~30 µs on Mongo 7); 50k-event perf workload: funnel ~0.6 s, trends ~0.7 s,
+  retention ~0.5 s. `store.kv()` = the kit Mongo KV on the same db.
+
 ## 2026-12-11 — store/duckdb (worker events-duckdb)
 
 - `store/duckdb` on `@duckdb/node-api` (Node and Bun; conformance green on DuckDB 2.0.1 and 1.4.5
