@@ -18,14 +18,22 @@ import {
   referenceEvents,
   referenceExport,
   referenceFunnel,
+  referencePaths,
   referenceRetention,
   referenceTrends,
   type ReportData,
 } from "../reports/reference.ts";
+import {
+  cohortMemberSet,
+  normalizeCohortFilter,
+  normalizeCohortMembers,
+  referenceCohortMembers,
+} from "../reports/cohorts.ts";
 import { dayStart } from "../reports/time.ts";
 import {
   ANY_EVENT,
   validateFunnel,
+  validatePaths,
   validateRetention,
   validateTrends,
   type NormalizedTrends,
@@ -45,6 +53,8 @@ import {
   type JsonObject,
   type Page,
   type Person,
+  type PathsQuery,
+  type PathsResult,
   type PersonListQuery,
   type PersonPatch,
   type RetentionQuery,
@@ -60,6 +70,7 @@ import {
   newPersonId,
   NON_ACTIVITY_EVENTS,
   PROPERTY_KEY_SAMPLE,
+  REPORTS_0_2,
 } from "./shared.ts";
 
 /** Options for {@link createMemoryEventStore}. */
@@ -131,6 +142,7 @@ export function createMemoryEventStore(options: MemoryEventStoreOptions = {}): E
   const capabilities: EventStoreCapabilities = {
     ...DEFAULT_CAPABILITIES,
     timeZones: true,
+    ...REPORTS_0_2,
     ...options.capabilities,
   };
   const newId = options.generateId ?? newPersonId;
@@ -158,6 +170,7 @@ export function createMemoryEventStore(options: MemoryEventStoreOptions = {}): E
     events: s.events,
     personOf: (d) => s.identities.get(d)?.personId,
     persons: [...s.persons.values()],
+    inGroup: (personId, groupId) => s.members.get(groupId)?.has(personId) ?? false,
   });
 
   const distinctIdsOf = (s: ProjectState, personId: string): string[] =>
@@ -447,6 +460,28 @@ export function createMemoryEventStore(options: MemoryEventStoreOptions = {}): E
     async retention(query: RetentionQuery): Promise<RetentionResult> {
       const q = validateRetention(query, capabilities);
       return referenceRetention(q, reportData(state(q.project)));
+    },
+
+    async paths(query: PathsQuery): Promise<PathsResult> {
+      const q = validatePaths(query, capabilities);
+      return referencePaths(q, reportData(state(q.project)));
+    },
+
+    async cohortMembers(project, filter, options) {
+      const f = normalizeCohortFilter(filter, capabilities.maxRangeDays);
+      const q = normalizeCohortMembers(options, now());
+      return referenceCohortMembers(f, q, reportData(state(project)));
+    },
+
+    async cohortCount(project, filter, options) {
+      const f = normalizeCohortFilter(filter, capabilities.maxRangeDays);
+      const q = normalizeCohortMembers(options, now());
+      const data = reportData(state(project));
+      let n = 0;
+      for (const id of cohortMemberSet(f, q.asOf, data)) {
+        if (q.groupId === null || data.inGroup!(id, q.groupId)) n++;
+      }
+      return n;
     },
 
     async eventNames(project): Promise<EventNameStat[]> {

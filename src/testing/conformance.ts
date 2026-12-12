@@ -9,8 +9,20 @@
  */
 
 import type { EventType, StoredEvent } from "../schema.ts";
-import type { EventStore, FunnelLine, Page, TrendsLine } from "../store/contract.ts";
-import { loadReportFixtures, reportFixtures } from "./fixtures.ts";
+import type {
+  CohortFilter,
+  EventStore,
+  FunnelLine,
+  Page,
+  PathsResult,
+  TrendsLine,
+} from "../store/contract.ts";
+import {
+  loadCohortFixtures,
+  loadReportFixtures,
+  reportFixtures,
+  reportFixtures2,
+} from "./fixtures.ts";
 import { loadZoneFixtures, zoneFixtures } from "./zone-fixtures.ts";
 
 /** The matchers the suite uses. vitest's and `bun:test`'s `expect` both satisfy it. */
@@ -93,6 +105,12 @@ const roundFunnel = (l: FunnelLine): FunnelLine => ({
     stepConversion: round(s.stepConversion)!,
     avgSecondsFromPrevious: round(s.avgSecondsFromPrevious),
   })),
+});
+
+/** Paths averages rounded to 6 decimals. */
+const roundPaths = (r: PathsResult): PathsResult => ({
+  ...r,
+  links: r.links.map((l) => ({ ...l, avgSeconds: round(l.avgSeconds)! })),
 });
 
 const roundTrends = (lines: TrendsLine[]): TrendsLine[] =>
@@ -1160,6 +1178,237 @@ export function runEventStoreConformance(
         expect(
           await errorName(() => s.retention({ ...base, timeZone: "Europe/Berlin", periods: 2 })),
         ).toBe(s.capabilities.timeZones ? "none" : "ReportLimitError");
+      });
+    });
+
+    describe("unordered funnels (capabilities.unorderedFunnels, ADR 0016)", () => {
+      for (const c of reportFixtures2.unorderedFunnels) {
+        test(`funnel: ${c.name}`, async (s) => {
+          const p = freshProject("uf");
+          if (!s.capabilities.unorderedFunnels) {
+            expect(await errorName(() => s.funnel({ ...c.query, project: p }))).toBe(
+              "ReportLimitError",
+            );
+            return;
+          }
+          await loadReportFixtures(s, p);
+          await loadReportFixtures(s, freshProject("noise"));
+          const r = await s.funnel({ ...c.query, project: p });
+          expect(roundFunnel(r.overall)).toEqual(roundFunnel(c.expected.overall));
+          if (c.expected.breakdown) {
+            expect(r.breakdown?.map(roundFunnel)).toEqual(c.expected.breakdown.map(roundFunnel));
+          } else expect(r.breakdown).toBe(undefined);
+        });
+      }
+
+      test("order is validated", async (s) => {
+        const q = {
+          project: freshProject("ufv"),
+          from: "2026-03-02",
+          to: "2026-03-09",
+          steps: [{ event: "A" }, { event: "B" }],
+        };
+        expect(await errorName(() => s.funnel({ ...q, order: "sideways" as never }))).toBe(
+          "ValidationError",
+        );
+        expect(await errorName(() => s.funnel({ ...q, order: "ordered" }))).toBe("none");
+      });
+    });
+
+    describe("paths (capabilities.paths, ADR 0016)", () => {
+      for (const c of reportFixtures2.paths) {
+        test(`paths: ${c.name}`, async (s) => {
+          if (!s.capabilities.paths || !s.paths) return;
+          const p = freshProject("pa");
+          await loadReportFixtures(s, p);
+          await loadReportFixtures(s, freshProject("noise"));
+          expect(roundPaths(await s.paths({ ...c.query, project: p }))).toEqual(
+            roundPaths(c.expected),
+          );
+        });
+      }
+
+      test("empty project; malformed queries and limits", async (s) => {
+        if (!s.capabilities.paths || !s.paths) return;
+        const paths = s.paths.bind(s);
+        const q = { project: freshProject("pv"), from: "2026-03-02", to: "2026-03-09" };
+        expect(await paths(q)).toEqual({ direction: "after", units: 0, nodes: [], links: [] });
+        expect(await paths({ ...q, end: "A" })).toEqual({
+          direction: "before",
+          units: 0,
+          nodes: [],
+          links: [],
+        });
+        const err = (x: Record<string, unknown>) => errorName(() => paths({ ...q, ...x }));
+        expect(await err({ start: "A", end: "B" })).toBe("ValidationError");
+        expect(await err({ start: "A", exclude: ["A"] })).toBe("ValidationError");
+        expect(await err({ steps: 1 })).toBe("ValidationError");
+        expect(await err({ steps: 7 })).toBe("ReportLimitError");
+        expect(await err({ windowMs: 31 * 86_400_000 })).toBe("ReportLimitError");
+        expect(await err({ limit: 51 })).toBe("ReportLimitError");
+        expect(await err({ exclude: "A" })).toBe("ValidationError");
+        expect(
+          await err({
+            where: [{ field: "nope", filter: { kind: "text", operator: "eq", value: "x" } }],
+          }),
+        ).toBe("ValidationError");
+        expect(await err({ to: "2028-01-01" })).toBe("ReportLimitError");
+      });
+    });
+
+    describe("cohorts (capabilities.cohorts, ADR 0016)", () => {
+      const sorted = (xs: string[]) => [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+      for (const c of reportFixtures2.cohorts) {
+        test(`members: ${c.name}`, async (s) => {
+          if (!s.capabilities.cohorts || !s.cohortMembers || !s.cohortCount) return;
+          const p = freshProject("co");
+          const ids = await loadCohortFixtures(s, p);
+          await loadCohortFixtures(s, freshProject("noise"));
+          const options = { asOf: c.asOf, ...(c.groupId ? { groupId: c.groupId } : {}) };
+          const page = await s.cohortMembers(p, c.filter, options);
+          const expected = sorted(c.expected.map((d) => ids[d]!));
+          expect(page).toEqual({ items: expected, next: null });
+          expect(await s.cohortCount(p, c.filter, options)).toBe(expected.length);
+        });
+      }
+
+      test("members: keyset paging without gaps or duplicates", async (s) => {
+        if (!s.capabilities.cohorts || !s.cohortMembers) return;
+        const p = freshProject("cop");
+        const ids = await loadCohortFixtures(s, p);
+        const filter = { type: "did" as const, event: "$any" };
+        const seen: string[] = [];
+        let cursor: string | undefined;
+        for (let i = 0; i < 10; i++) {
+          const page = await s.cohortMembers(p, filter, {
+            asOf: "2026-03-23",
+            limit: 3,
+            ...(cursor ? { cursor } : {}),
+          });
+          seen.push(...page.items);
+          if (!page.next) break;
+          cursor = page.next;
+        }
+        expect(seen).toEqual(sorted(Object.values(ids)));
+        expect(await errorName(() => s.cohortMembers!(p, filter, { cursor: "nope!" }))).toBe(
+          "ValidationError",
+        );
+        expect(await errorName(() => s.cohortMembers!(p, filter, { limit: 1001 }))).toBe(
+          "ValidationError",
+        );
+      });
+
+      test("malformed filters are ValidationErrors", async (s) => {
+        if (!s.capabilities.cohorts || !s.cohortCount) return;
+        const p = freshProject("cov");
+        const bad: unknown[] = [
+          null,
+          { type: "nope" },
+          { type: "did" },
+          { type: "did", event: "A", atLeast: 0 },
+          { type: "didNot", event: "A", atLeast: 2 },
+          { type: "did", event: "A", within: 0.5 },
+          { type: "did", event: "A", within: 367 },
+          { type: "and", filters: [] },
+          { type: "traits", where: [] },
+          {
+            type: "traits",
+            where: [
+              { field: "properties.plan", filter: { kind: "text", operator: "eq", value: "x" } },
+            ],
+          },
+          {
+            type: "or",
+            filters: [
+              {
+                type: "or",
+                filters: [
+                  {
+                    type: "or",
+                    filters: [
+                      {
+                        type: "or",
+                        filters: [{ type: "or", filters: [{ type: "did", event: "A" }] }],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          { type: "or", filters: Array.from({ length: 21 }, () => ({ type: "did", event: "A" })) },
+        ];
+        for (const f of bad) {
+          expect(await errorName(() => s.cohortCount!(p, f as CohortFilter))).toBe(
+            "ValidationError",
+          );
+        }
+      });
+
+      const reportCase = async (
+        s: EventStore,
+        run: (p: string) => Promise<unknown>,
+        expected: unknown,
+      ): Promise<void> => {
+        const p = freshProject("cor");
+        if (!s.capabilities.cohorts) {
+          expect(await errorName(() => run(p))).toBe("ReportLimitError");
+          return;
+        }
+        await loadCohortFixtures(s, p);
+        await loadCohortFixtures(s, freshProject("noise"));
+        expect(await run(p)).toEqual(expected);
+      };
+
+      for (const c of reportFixtures2.cohortTrends) {
+        test(`trends: ${c.name}`, async (s) => {
+          await reportCase(
+            s,
+            async (p) => {
+              const r = await s.trends({ ...c.query, project: p });
+              return { lines: roundTrends(r.lines), fromRollups: r.fromRollups ?? false };
+            },
+            { lines: roundTrends(c.expected), fromRollups: false },
+          );
+        });
+      }
+      for (const c of reportFixtures2.cohortFunnels) {
+        test(`funnel: ${c.name}`, async (s) => {
+          await reportCase(
+            s,
+            async (p) => roundFunnel((await s.funnel({ ...c.query, project: p })).overall),
+            roundFunnel(c.expected.overall),
+          );
+        });
+      }
+      for (const c of reportFixtures2.cohortRetention) {
+        test(`retention: ${c.name}`, async (s) => {
+          await reportCase(s, (p) => s.retention({ ...c.query, project: p }), c.expected);
+        });
+      }
+      for (const c of reportFixtures2.cohortPaths) {
+        test(`paths: ${c.name}`, async (s) => {
+          if (!s.capabilities.paths || !s.paths) return;
+          await reportCase(
+            s,
+            async (p) => roundPaths(await s.paths!({ ...c.query, project: p })),
+            roundPaths(c.expected),
+          );
+        });
+      }
+
+      test("a cohort id (unresolved) is a ValidationError for a store", async (s) => {
+        if (!s.capabilities.cohorts) return;
+        const q = {
+          project: freshProject("coi"),
+          from: "2026-03-02",
+          to: "2026-03-09",
+          interval: "day" as const,
+          series: [{ event: "$any", math: "total" as const }],
+          cohort: "coh_123",
+        };
+        expect(await errorName(() => s.trends(q))).toBe("ValidationError");
       });
     });
   });

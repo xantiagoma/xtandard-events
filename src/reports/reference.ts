@@ -15,7 +15,7 @@
  * @module
  */
 
-import { ACTIVITY_TYPES, type StoredEvent } from "../schema.ts";
+import { ACTIVITY_TYPES, type JsonObject, type StoredEvent } from "../schema.ts";
 import {
   NONE_VALUE,
   OTHER_VALUE,
@@ -23,17 +23,22 @@ import {
   type FunnelResult,
   type FunnelStepResult,
   type Page,
+  type PathLink,
+  type PathNode,
+  type PathsResult,
   type RetentionResult,
   type TrendsLine,
   type TrendsResult,
   type Unit,
 } from "../store/contract.ts";
+import { cohortMemberSet, type CohortScope } from "./cohorts.ts";
 import { compareKeyset, encodeCursor, type Keyset } from "./cursor.ts";
 import { breakdownValue, filterPredicate, numericValue, type FieldRef } from "./fields.ts";
 import type { NormalizedEventList, NormalizedExport } from "./list.ts";
 import {
   ANY_EVENT,
   type NormalizedFunnel,
+  type NormalizedPaths,
   type NormalizedRetention,
   type NormalizedSeries,
   type NormalizedTrends,
@@ -45,8 +50,30 @@ export interface ReportData {
   events: readonly StoredEvent[];
   /** The person a distinct id currently maps to (the `identities` table). */
   personOf(distinctId: string): string | undefined;
-  /** The project's persons (retention's default cohort reads `firstSeen`). */
-  persons: readonly { id: string; firstSeen: number }[];
+  /**
+   * The project's persons (retention's default cohort reads `firstSeen`; cohort filters read
+   * `traits`).
+   */
+  persons: readonly { id: string; firstSeen: number; traits?: JsonObject }[];
+  /** Whether a person is a member of an account (cohort member lists by `groupId`). */
+  inGroup?(personId: string, groupId: string): boolean;
+}
+
+/**
+ * The data a cohort-restricted report reads (ADR 0016): only events whose person is a member
+ * as of `cohort.asOf`, and only member persons. Unchanged without a cohort.
+ */
+export function withCohort(cohort: CohortScope | null, data: ReportData): ReportData {
+  if (cohort === null) return data;
+  const members = cohortMemberSet(cohort.filter, cohort.asOf, data);
+  return {
+    ...data,
+    events: data.events.filter((e) => {
+      const p = data.personOf(e.distinctId);
+      return p !== undefined && members.has(p);
+    }),
+    persons: data.persons.filter((p) => members.has(p.id)),
+  };
 }
 
 /** Whether an event matches a step / series name (`"$any"`: any activity event). */
@@ -117,7 +144,8 @@ function trendsLine(
  * each and the rest are computed together as one `"$other"` line. Lines sort by series, then
  * total desc, then breakdown value asc.
  */
-export function referenceTrends(q: NormalizedTrends, data: ReportData): TrendsResult {
+export function referenceTrends(q: NormalizedTrends, all: ReportData): TrendsResult {
+  const data = withCohort(q.cohort, all);
   const lines: TrendsLine[] = [];
   q.series.forEach((s, index) => {
     const pass = filterPredicate(s.where);
@@ -176,7 +204,9 @@ const byTimeThenId = (a: StoredEvent, b: StoredEvent): number =>
  * Each unit's best chain (see {@link referenceFunnel}). Exported for stores that compute chains
  * themselves and want to compare.
  */
-export function funnelChains(q: NormalizedFunnel, data: ReportData): Map<string, Chain> {
+export function funnelChains(q: NormalizedFunnel, all: ReportData): Map<string, Chain> {
+  const data = withCohort(q.cohort, all);
+  if (q.order === "unordered") return unorderedChains(q, data);
   const preds = q.steps.map((s) => filterPredicate(s.where));
   const n = q.steps.length;
   // per unit, per step: matching events sorted by (timestamp, id)
@@ -207,6 +237,48 @@ export function funnelChains(q: NormalizedFunnel, data: ReportData): Map<string,
         times.push(next.timestamp);
       }
       // candidates come in (t1, id) order, so a strictly deeper chain is the only upgrade
+      if (!best || times.length > best.times.length) best = { times, first };
+    }
+    if (best) chains.set(unit, best);
+  }
+  return chains;
+}
+
+/**
+ * Unordered chains (ADR 0016): every event in `[from, to)` matching any step anchors a window
+ * `[ta, ta + windowMs]`; step k is completed by its first matching event in the window (an
+ * event may complete several steps). The chain is the completed steps' times sorted (ties by
+ * step index); the unit keeps its deepest anchor, ties by earliest `ta`, then smallest id.
+ */
+function unorderedChains(q: NormalizedFunnel, data: ReportData): Map<string, Chain> {
+  const preds = q.steps.map((s) => filterPredicate(s.where));
+  const n = q.steps.length;
+  const perUnit = new Map<string, { lists: StoredEvent[][]; anchors: Map<string, StoredEvent> }>();
+  for (const e of data.events) {
+    if (e.bot) continue;
+    for (let k = 0; k < n; k++) {
+      if (!matchesEvent(e, q.steps[k]!.event) || !preds[k]!(e)) continue;
+      const unit = unitKey(data, e, q.unit);
+      if (unit === null) break;
+      let u = perUnit.get(unit);
+      if (!u) perUnit.set(unit, (u = { lists: q.steps.map(() => []), anchors: new Map() }));
+      u.lists[k]!.push(e);
+      if (e.timestamp >= q.from && e.timestamp < q.to) u.anchors.set(e.id, e);
+    }
+  }
+  const chains = new Map<string, Chain>();
+  for (const [unit, { lists, anchors }] of perUnit) {
+    for (const l of lists) l.sort(byTimeThenId);
+    let best: Chain | null = null;
+    for (const first of [...anchors.values()].sort(byTimeThenId)) {
+      const ta = first.timestamp;
+      const done: { t: number; k: number }[] = [];
+      for (let k = 0; k < n; k++) {
+        const hit = lists[k]!.find((e) => e.timestamp >= ta && e.timestamp <= ta + q.windowMs);
+        if (hit) done.push({ t: hit.timestamp, k });
+      }
+      done.sort((a, b) => a.t - b.t || a.k - b.k);
+      const times = done.map((d) => d.t);
       if (!best || times.length > best.times.length) best = { times, first };
     }
     if (best) chains.set(unit, best);
@@ -301,7 +373,8 @@ export const byFirstCountThenValue = (a: FunnelLine, b: FunnelLine): number =>
  * is `[cohortStart + k·P, cohortStart + (k+1)·P)`, P = one interval).
  * Every cohort bucket of the range is listed, empty ones with size 0.
  */
-export function referenceRetention(q: NormalizedRetention, data: ReportData): RetentionResult {
+export function referenceRetention(q: NormalizedRetention, all: ReportData): RetentionResult {
+  const data = withCohort(q.cohort, all);
   const pass = filterPredicate(q.where);
   const entry = new Map<string, number>();
   if (q.startEvent === null) {
@@ -340,6 +413,156 @@ export function referenceRetention(q: NormalizedRetention, data: ReportData): Re
       counts: cells[i]!.map((s) => s.size),
     })),
   };
+}
+
+// ─── Paths ──────────────────────────────────────────────────────────────────────────────────
+
+/** One link's raw aggregate (before the top-N relabeling). */
+export interface RawPathLink {
+  step: number;
+  from: string;
+  to: string;
+  count: number;
+  /** Summed `|t(step+1) − t(step)|`, ms. */
+  sumMs: number;
+}
+
+/**
+ * Build a paths result from raw aggregates: the anchors' events with their unit counts (step 0)
+ * and the raw links. Nodes at step k ≥ 1 are the sums of their incoming links. Per step, events
+ * rank by node count (desc, then name) and those past `limit` become one `"$other"` node (links
+ * summed). Shared by every store, so the relabeling is identical.
+ */
+export function buildPaths(
+  q: Pick<NormalizedPaths, "steps" | "limit" | "direction">,
+  step0: ReadonlyMap<string, number>,
+  rawLinks: readonly RawPathLink[],
+): PathsResult {
+  const raw: Map<string, number>[] = Array.from({ length: q.steps }, () => new Map());
+  for (const [event, count] of step0) raw[0]!.set(event, count);
+  for (const l of rawLinks) {
+    const m = raw[l.step + 1];
+    if (m) m.set(l.to, (m.get(l.to) ?? 0) + l.count);
+  }
+  const names = raw.map((m) => {
+    const ranked = [...m.entries()].sort((a, b) => b[1] - a[1] || cmpStr(a[0], b[0]));
+    const keep = new Set(ranked.slice(0, q.limit).map(([e]) => e));
+    return (event: string) => (keep.has(event) ? event : OTHER_VALUE);
+  });
+  const nodes = new Map<string, PathNode>();
+  const node = (step: number, event: string): PathNode => {
+    const key = `${step}\u0000${event}`;
+    let n = nodes.get(key);
+    if (!n) nodes.set(key, (n = { step, event, count: 0, dropOff: 0 }));
+    return n;
+  };
+  raw.forEach((m, step) => {
+    for (const [event, count] of m) node(step, names[step]!(event)).count += count;
+  });
+  const links = new Map<
+    string,
+    { step: number; from: string; to: string; count: number; sumMs: number }
+  >();
+  for (const l of rawLinks) {
+    if (l.step + 1 >= q.steps) continue;
+    const from = names[l.step]!(l.from);
+    const to = names[l.step + 1]!(l.to);
+    const key = `${l.step}\u0000${from}\u0000${to}`;
+    const x = links.get(key);
+    if (x) {
+      x.count += l.count;
+      x.sumMs += l.sumMs;
+    } else links.set(key, { step: l.step, from, to, count: l.count, sumMs: l.sumMs });
+  }
+  const out = new Map<string, number>();
+  for (const l of links.values()) {
+    const key = `${l.step}\u0000${l.from}`;
+    out.set(key, (out.get(key) ?? 0) + l.count);
+  }
+  for (const n of nodes.values()) {
+    n.dropOff = n.step === q.steps - 1 ? 0 : n.count - (out.get(`${n.step}\u0000${n.event}`) ?? 0);
+  }
+  return {
+    direction: q.direction,
+    units: [...step0.values()].reduce((a, b) => a + b, 0),
+    nodes: [...nodes.values()].sort(
+      (a, b) => a.step - b.step || b.count - a.count || cmpStr(a.event, b.event),
+    ),
+    links: [...links.values()]
+      .map(
+        (l): PathLink => ({
+          step: l.step,
+          from: l.from,
+          to: l.to,
+          count: l.count,
+          avgSeconds: l.sumMs / l.count / 1000,
+        }),
+      )
+      .sort(
+        (a, b) =>
+          a.step - b.step || b.count - a.count || cmpStr(a.from, b.from) || cmpStr(a.to, b.to),
+      ),
+  };
+}
+
+/**
+ * Paths (ADR 0016). A unit's **path events** are its non-bot activity events matching `where`
+ * and not excluded, ordered by `(timestamp, id)`. The anchor is its first path event in
+ * `[from, to)` (named `anchor` when set). The sequence is the anchor, then the path events after
+ * it within `ta + windowMs` (`direction: "after"`), or before it within `ta − windowMs`, newest
+ * first (`"before"`); `collapseRepeats` drops an event equal to the previous one kept; the first
+ * `steps` events are kept. See {@link buildPaths} for the aggregation.
+ */
+export function referencePaths(q: NormalizedPaths, all: ReportData): PathsResult {
+  const data = withCohort(q.cohort, all);
+  const pass = filterPredicate(q.where);
+  const excluded = new Set(q.exclude);
+  const perUnit = new Map<string, StoredEvent[]>();
+  for (const e of data.events) {
+    if (e.bot || !ACTIVITY_TYPES.includes(e.type) || excluded.has(e.event) || !pass(e)) continue;
+    const u = unitKey(data, e, q.unit);
+    if (u === null) continue;
+    const list = perUnit.get(u);
+    if (list) list.push(e);
+    else perUnit.set(u, [e]);
+  }
+  const step0 = new Map<string, number>();
+  const links = new Map<string, RawPathLink>();
+  for (const list of perUnit.values()) {
+    list.sort(byTimeThenId);
+    const i = list.findIndex(
+      (e) =>
+        e.timestamp >= q.from &&
+        e.timestamp < q.to &&
+        (q.anchor === null || matchesEvent(e, q.anchor)),
+    );
+    if (i < 0) continue;
+    const ta = list[i]!.timestamp;
+    const window =
+      q.direction === "after"
+        ? list.slice(i).filter((e) => e.timestamp <= ta + q.windowMs)
+        : list
+            .slice(0, i + 1)
+            .reverse()
+            .filter((e) => e.timestamp >= ta - q.windowMs);
+    const seq: StoredEvent[] = [];
+    for (const e of window) {
+      if (q.collapseRepeats && seq.length > 0 && seq.at(-1)!.event === e.event) continue;
+      seq.push(e);
+      if (seq.length === q.steps) break;
+    }
+    step0.set(seq[0]!.event, (step0.get(seq[0]!.event) ?? 0) + 1);
+    for (let k = 0; k + 1 < seq.length; k++) {
+      const a = seq[k]!;
+      const b = seq[k + 1]!;
+      const key = `${k}\u0000${a.event}\u0000${b.event}`;
+      const l = links.get(key) ?? { step: k, from: a.event, to: b.event, count: 0, sumMs: 0 };
+      l.count++;
+      l.sumMs += Math.abs(b.timestamp - a.timestamp);
+      links.set(key, l);
+    }
+  }
+  return buildPaths(q, step0, [...links.values()]);
 }
 
 // ─── Event lists ────────────────────────────────────────────────────────────────────────────

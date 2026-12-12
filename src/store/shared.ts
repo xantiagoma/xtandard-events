@@ -9,6 +9,9 @@ import { SPECIAL_EVENTS, type EventType } from "../schema.ts";
 import { DAY_MS } from "../reports/time.ts";
 import { ANY_EVENT, type NormalizedTrends } from "../reports/validate.ts";
 
+/** The ADR 0016 report flags every bundled store sets. */
+export const REPORTS_0_2 = { unorderedFunnels: true, cohorts: true, paths: true } as const;
+
 /** How many recent events `propertyKeys()` samples. */
 export const PROPERTY_KEY_SAMPLE = 1000;
 
@@ -28,6 +31,7 @@ export function canUseRollups(q: NormalizedTrends): boolean {
   return (
     q.grid.utc &&
     q.breakdown === null &&
+    q.cohort === null &&
     q.from % DAY_MS === 0 &&
     q.to % DAY_MS === 0 &&
     q.series.every(
