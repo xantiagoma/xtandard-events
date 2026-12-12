@@ -101,6 +101,16 @@
         "default": "./dist/entry-store-sqlite.cjs"
       }
     },
+    "./store/duckdb": {
+      "import": {
+        "types": "./dist/entry-store-duckdb.d.mts",
+        "default": "./dist/entry-store-duckdb.mjs"
+      },
+      "require": {
+        "types": "./dist/entry-store-duckdb.d.cts",
+        "default": "./dist/entry-store-duckdb.cjs"
+      }
+    },
     "./storage/memory": {
       "import": {
         "types": "./dist/entry-storage-memory.d.mts",
@@ -448,6 +458,7 @@
     "examples:widget": "bun scripts/example.ts widget",
     "examples:postgres": "bun scripts/example.ts postgres",
     "examples:ecosystem": "bun scripts/example.ts ecosystem",
+    "examples:duckdb": "bun scripts/example.ts duckdb",
     "examples:demos": "bun scripts/example.ts all --demo"
   },
   "dependencies": {
@@ -458,6 +469,7 @@
   },
   "devDependencies": {
     "@base-ui-components/react": "1.0.0-rc.0",
+    "@duckdb/node-api": "^2.0.1-r.1",
     "@electric-sql/pglite": "^0.2.0",
     "@libsql/client": "0.15.15",
     "@playwright/test": "^1.49.0",
@@ -503,6 +515,7 @@
     "vite-plus": "^0.1.22"
   },
   "peerDependencies": {
+    "@duckdb/node-api": ">=1.4.0-r.1",
     "@libsql/client": "0.15.15",
     "drizzle-orm": ">=0.44.0 || >=1.0.0-0",
     "elysia": "^1.0.0 || ^2.0.0-0",
@@ -516,6 +529,9 @@
     "unstorage": "^1.0.0"
   },
   "peerDependenciesMeta": {
+    "@duckdb/node-api": {
+      "optional": true
+    },
     "@libsql/client": {
       "optional": true
     },
