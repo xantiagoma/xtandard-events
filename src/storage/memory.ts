@@ -14,7 +14,7 @@ import * as kit from "@xtandard/kit/storage/memory";
 export type MemoryStorageOptions = kit.MemoryStorageOptions;
 
 /** The memory storage: watchable and compare-and-swap capable. */
-export type MemoryEventsStorage = kit.MemoryKvStorage;
+export interface MemoryEventsStorage extends kit.MemoryKvStorage {}
 
 /**
  * Create an in-memory storage implementing both `watch` (callbacks fire on the

@@ -18,6 +18,7 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import type { DrizzleKvTable } from "../drizzle/table.ts";
 import type { EventStoreCapabilities } from "./contract.ts";
 import type { DrizzleEventStore } from "./drizzle-types.ts";
 import { pgDialect } from "./sql/dialect.ts";
@@ -27,17 +28,8 @@ import { createSqlEventStore } from "./sql/store.ts";
 
 const ms = (name: string) => bigint(name, { mode: "number" });
 
-/**
- * The store's tables as Drizzle `pg-core` schema (same layout `migrate()` creates). Add them to
- * your schema to manage them with drizzle-kit.
- *
- * @example
- * ```ts
- * import { eventsPgSchema } from "@xtandard/events/store/postgres";
- * export const { events, identities, persons, groups, groupMembers, dailyRollups, kv } = eventsPgSchema();
- * ```
- */
-export function eventsPgSchema(tablePrefix: string = DEFAULT_TABLE_PREFIX) {
+/** The `pg-core` tables, without the KV table (typed by {@link EventsPgSchema}). */
+function pgTables(tablePrefix: string) {
   const t = tableNames(tablePrefix);
   const events = pgTable(
     t.events,
@@ -141,8 +133,45 @@ export function eventsPgSchema(tablePrefix: string = DEFAULT_TABLE_PREFIX) {
     },
     (x) => [primaryKey({ columns: [x.project, x.day, x.event] })],
   );
-  const kv = pgKvTable(t.kv);
-  return { events, identities, persons, groups, groupMembers, dailyRollups, kv };
+  return { events, identities, persons, groups, groupMembers, dailyRollups };
+}
+
+type PgTables = ReturnType<typeof pgTables>;
+
+/**
+ * What {@link eventsPgSchema} returns: the store's tables as Drizzle `pg-core` tables. A named
+ * interface, so a host that emits declarations (`export const schema = eventsPgSchema()`) can name
+ * it through `@xtandard/events/store/postgres`.
+ */
+export interface EventsPgSchema {
+  /** `<prefix>events`: the immutable event log, keyed `(project, id)`, unique `message_id`. */
+  events: PgTables["events"];
+  /** `<prefix>identities`: distinct id → person (the merge table). */
+  identities: PgTables["identities"];
+  /** `<prefix>persons`: persons and their traits. */
+  persons: PgTables["persons"];
+  /** `<prefix>groups`: groups (accounts) and their traits. */
+  groups: PgTables["groups"];
+  /** `<prefix>group_members`: person ↔ group membership. */
+  groupMembers: PgTables["groupMembers"];
+  /** `<prefix>daily_rollups`: per-day event counts. */
+  dailyRollups: PgTables["dailyRollups"];
+  /** `<prefix>kv`: project config (the kit Drizzle KV storage's table). */
+  kv: DrizzleKvTable;
+}
+
+/**
+ * The store's tables as Drizzle `pg-core` schema (same layout `migrate()` creates). Add them to
+ * your schema to manage them with drizzle-kit.
+ *
+ * @example
+ * ```ts
+ * import { eventsPgSchema } from "@xtandard/events/store/postgres";
+ * export const { events, identities, persons, groups, groupMembers, dailyRollups, kv } = eventsPgSchema();
+ * ```
+ */
+export function eventsPgSchema(tablePrefix: string = DEFAULT_TABLE_PREFIX): EventsPgSchema {
+  return { ...pgTables(tablePrefix), kv: pgKvTable(tableNames(tablePrefix).kv) };
 }
 
 /** Options for {@link createPostgresEventStore}. */

@@ -4,7 +4,7 @@
  * @module
  */
 
-import type { DrizzleKvStorage } from "@xtandard/kit/storage/drizzle";
+import type { DrizzleEventsStorage } from "../storage/drizzle.ts";
 import type { EventStore } from "./contract.ts";
 import type { TableNames } from "./sql/schema.ts";
 
@@ -16,7 +16,7 @@ export interface DrizzleEventStore extends EventStore {
    * The kit Drizzle KV storage on the same database (table `<prefix>kv`, created by `migrate()`),
    * for `createEvents({ storage })` so one database holds everything (ADR 0002 §4).
    */
-  kv(): DrizzleKvStorage;
+  kv(): DrizzleEventsStorage;
 }
 
-export type { TableNames };
+export type { DrizzleEventsStorage, TableNames };

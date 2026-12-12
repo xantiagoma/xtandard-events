@@ -18,7 +18,7 @@ import { pgKvTable, textC } from "@xtandard/kit/drizzle/pg";
 import { bigint, boolean, index, jsonb, pgTable, primaryKey, text } from "drizzle-orm/pg-core";
 import type { EventStoreCapabilities } from "./contract.ts";
 import type { DrizzleEventStore, TableNames } from "./drizzle-types.ts";
-import { eventsPgSchema } from "./postgres.ts";
+import { eventsPgSchema, type EventsPgSchema } from "./postgres.ts";
 import { pgDialect } from "./sql/dialect.ts";
 import { pgExecutor, pgProjectLock, type PgLikeDatabase } from "./sql/exec.ts";
 import { DEFAULT_TABLE_PREFIX, ddl, tableNames } from "./sql/schema.ts";
@@ -114,20 +114,9 @@ export function timescaleDdl(t: TimescaleTableNames, options: TimescaleDdlOption
   ];
 }
 
-/**
- * The Timescale layout as Drizzle `pg-core` schema: {@link eventsPgSchema} with the events table
- * keyed `(project, timestamp, id)` (no unique message index) and the `messageIds` table. drizzle-kit
- * does not create hypertables: run `create_hypertable` yourself (see `docs/STORE.md`).
- *
- * @example
- * ```ts
- * import { eventsTimescaleSchema } from "@xtandard/events/store/timescale";
- * export const { events, messageIds, identities, persons } = eventsTimescaleSchema();
- * ```
- */
-export function eventsTimescaleSchema(tablePrefix: string = DEFAULT_TABLE_PREFIX) {
+/** The tables Timescale changes or adds (typed by {@link EventsTimescaleSchema}). */
+function timescaleTables(tablePrefix: string) {
   const t = timescaleTableNames(tablePrefix);
-  const pg = eventsPgSchema(tablePrefix);
   const events = pgTable(
     t.events,
     {
@@ -165,7 +154,39 @@ export function eventsTimescaleSchema(tablePrefix: string = DEFAULT_TABLE_PREFIX
     { project: textC("project").notNull(), messageId: textC("message_id").notNull() },
     (x) => [primaryKey({ columns: [x.project, x.messageId] })],
   );
-  return { ...pg, events, messageIds };
+  return { events, messageIds };
+}
+
+type TimescaleTables = ReturnType<typeof timescaleTables>;
+
+/**
+ * What {@link eventsTimescaleSchema} returns: {@link EventsPgSchema} with the Timescale events
+ * table and the `messageIds` table. A named interface, so a host that emits declarations
+ * (`export const schema = eventsTimescaleSchema()`) can name it through
+ * `@xtandard/events/store/timescale`.
+ */
+export interface EventsTimescaleSchema extends Omit<EventsPgSchema, "events"> {
+  /** `<prefix>events`: the event log as a hypertable, keyed `(project, timestamp, id)`. */
+  events: TimescaleTables["events"];
+  /** `<prefix>message_ids`: the `messageId` dedup set (a hypertable cannot hold that unique index). */
+  messageIds: TimescaleTables["messageIds"];
+}
+
+/**
+ * The Timescale layout as Drizzle `pg-core` schema: {@link eventsPgSchema} with the events table
+ * keyed `(project, timestamp, id)` (no unique message index) and the `messageIds` table. drizzle-kit
+ * does not create hypertables: run `create_hypertable` yourself (see `docs/STORE.md`).
+ *
+ * @example
+ * ```ts
+ * import { eventsTimescaleSchema } from "@xtandard/events/store/timescale";
+ * export const { events, messageIds, identities, persons } = eventsTimescaleSchema();
+ * ```
+ */
+export function eventsTimescaleSchema(
+  tablePrefix: string = DEFAULT_TABLE_PREFIX,
+): EventsTimescaleSchema {
+  return { ...eventsPgSchema(tablePrefix), ...timescaleTables(tablePrefix) };
 }
 
 /** Options for {@link createTimescaleEventStore}. */

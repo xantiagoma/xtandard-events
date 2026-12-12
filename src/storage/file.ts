@@ -31,7 +31,7 @@ export { clearFileStorage, decodeSegment, encodeSegment } from "@xtandard/kit/st
 export type FileStorageOptions = kit.FileStorageOptions;
 
 /** The file storage: watchable and (in-process) compare-and-swap capable. */
-export type FileEventsStorage = kit.FileKvStorage;
+export interface FileEventsStorage extends kit.FileKvStorage {}
 
 /**
  * Create a file-backed {@link FileEventsStorage}. `watch` is implemented

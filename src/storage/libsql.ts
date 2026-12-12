@@ -39,7 +39,7 @@ export type { LibsqlClientLike } from "@xtandard/kit/storage/libsql";
 export type LibsqlStorageOptions = kit.LibsqlStorageOptions;
 
 /** A compare-and-swap capable storage backed by libSQL/Turso, plus `close()`. */
-export type LibsqlEventsStorage = kit.LibsqlKvStorage;
+export interface LibsqlEventsStorage extends kit.LibsqlKvStorage {}
 
 /**
  * Create a libSQL/Turso-backed {@link LibsqlEventsStorage}. The table is
