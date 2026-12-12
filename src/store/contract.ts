@@ -42,6 +42,17 @@ export interface EventStoreCapabilities {
   maxFunnelSteps: number;
   /** Longest report range in days (0.1: 366). */
   maxRangeDays: number;
+  /** `exportParquet()` / `importParquet()` are implemented (ADR 0013). Default `false`. */
+  parquet?: boolean;
+  /**
+   * Who keeps persons, identities and groups: the store itself (`"native"`, the default) or a
+   * companion `EventStore` (write-optimized stores such as Tinybird, ADR 0013).
+   */
+  identity?: "native" | "companion";
+  /** Reports accept a `timeZone` other than UTC (ADR 0014). Default `false`. */
+  timeZones?: boolean;
+  /** The store samples events (counts are estimates). Default `false`. */
+  sampled?: boolean;
 }
 
 /** The 0.1 defaults every bundled store reports (stores may lower them). */
@@ -55,6 +66,10 @@ export const DEFAULT_CAPABILITIES: EventStoreCapabilities = {
   sql: true,
   maxFunnelSteps: 6,
   maxRangeDays: 366,
+  parquet: false,
+  identity: "native",
+  timeZones: false,
+  sampled: false,
 };
 
 // ─── Shared query pieces ────────────────────────────────────────────────────────────────────

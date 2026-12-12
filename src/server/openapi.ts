@@ -126,6 +126,10 @@ const schemas: Record<string, Schema> = {
       sql: bool,
       maxFunnelSteps: int,
       maxRangeDays: int,
+      parquet: bool,
+      identity: { type: "string", enum: ["native", "companion"] },
+      timeZones: bool,
+      sampled: bool,
     },
     [
       "rollups",
