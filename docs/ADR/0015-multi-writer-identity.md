@@ -1,6 +1,6 @@
 # ADR 0015 — Multi-writer identity: per-store project locks, repair where there are none
 
-**Status:** Accepted (0.3)
+**Status:** Accepted
 
 ## Context
 

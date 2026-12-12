@@ -45,7 +45,7 @@ interface EventStore {
 
 `capabilities` says what a store can do (`rollups`, `trends`, `funnels`, `retention`, `timelines`,
 `exactUniques`, `sql`, `maxFunnelSteps`, `maxRangeDays`, and from 0.2 `parquet`, `identity`,
-`timeZones`, `sampled`, from 0.3 `identityLocks`, `transactions`); the engine, the API and the UI
+`timeZones`, `sampled`, then `identityLocks`, `transactions` (ADR 0015)); the engine, the API and the UI
 adapt to it. Every bundled store reports the 0.1 defaults (`DEFAULT_CAPABILITIES`): 6 funnel steps, 366-day
 ranges, plus `timeZones: true` (the default stays `false`, so a third-party store that spreads
 `DEFAULT_CAPABILITIES` must opt in). Pass `capabilities: { … }` to any factory to lower a limit or
