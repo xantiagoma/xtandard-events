@@ -6,11 +6,11 @@
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
 | `bridges/audit`        | `after` hooks: `person.delete`, `person.merge`, `person.export`, `project.*`, `key.*` → `audit.record(...)`                                                                | 0.1   |
 | `bridges/webhooks`     | destinations fan-out: `after("ingest")` → `webhooks.send("events.tracked", …)` per stored event, filterable by event name                                                  | 0.1   |
-| ↳ destinations         | per destination: names / call types / `where` / deterministic sampling, `transform`, Segment-format payloads, `events.batch` batching                                      | 0.3   |
+| ↳ destinations         | per destination: names / call types / `where` / deterministic sampling, `transform`, Segment-format payloads, `events.batch` batching                                      | 0.4   |
 | `bridges/flags`        | `flagsExposureTracker(events)`: flags' evaluation hook → `Experiment Viewed { flag, variant }`; `experimentFunnel()` = a 2-step funnel broken down by `properties.variant` | 0.1   |
-| ↳ significance         | `experimentReport()`: Wilson intervals, lift vs control, two-proportion z-test, sample size; `POST …/experiments`; the panel's Experiments tab                             | 0.3   |
-| `bridges/entitlements` | metering: `entitlementsMeter()` — `after("ingest")` maps events to meters, `entitlements.consume(subject, meter, qty, { idempotencyKey })` (key = the `messageId`)         | 0.3   |
-| `bridges/links`        | `linksAnalyticsSink()`: an `AnalyticsSink` for `@xtandard/links` writing clicks / leads / sales as `Link Clicked` / `Lead` / `Sale` and answering its queries via trends   | 0.3   |
+| ↳ significance         | `experimentReport()`: Wilson intervals, lift vs control, two-proportion z-test, sample size; `POST …/experiments`; the panel's Experiments tab                             | 0.4   |
+| `bridges/entitlements` | metering: `entitlementsMeter()` — `after("ingest")` maps events to meters, `entitlements.consume(subject, meter, qty, { idempotencyKey })` (key = the `messageId`)         | 0.4   |
+| `bridges/links`        | `linksAnalyticsSink()`: an `AnalyticsSink` for `@xtandard/links` writing clicks / leads / sales as `Link Clicked` / `Lead` / `Sale` and answering its queries via trends   | 0.4   |
 
 Event names emitted to the audit / webhooks bridges: `events.person_deleted`, `events.person_merged`,
 `events.person_exported`, `events.project_created`, `events.key_created`, `events.key_revoked`,
@@ -18,7 +18,7 @@ Event names emitted to the audit / webhooks bridges: `events.person_deleted`, `e
 `events.person_merge_refused`, `events.project_updated`, `events.project_deleted` (the webhooks
 bridge publishes with `webhooks.publish(application, …)`; see [ECOSYSTEM](../ECOSYSTEM.md)).
 
-## Amendment (0.3): the 0.2-documented bridges ship, and two extensions
+## Amendment (0.4): the 0.2-documented bridges ship, and two extensions
 
 - **Entitlements.** `entitlements` has no `record()`: metering calls `consume()` with the event's
   `messageId` as the idempotency key (`events.<project>.<messageId>.<meter>`), exactly-once within

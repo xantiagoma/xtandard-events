@@ -8,10 +8,10 @@ them in, and any object with the right method (a fake in a test, your own logger
 | Bridge                                  | Does                                                                                                       | Ships |
 | --------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ----- |
 | `@xtandard/events/bridges/audit`        | identity merges, GDPR erase / access, project and key changes → `@xtandard/audit`                          | 0.1   |
-| `@xtandard/events/bridges/webhooks`     | stored events (and engine changes) → `@xtandard/webhooks` endpoints; filtered, batched destinations (0.3)  | 0.1   |
-| `@xtandard/events/bridges/flags`        | `@xtandard/flags` evaluations → `Experiment Viewed`; the readout as a funnel, with significance (0.3)      | 0.1   |
-| `@xtandard/events/bridges/entitlements` | usage events → `@xtandard/entitlements` meters, idempotent per event                                       | 0.3   |
-| `@xtandard/events/bridges/links`        | `@xtandard/links` clicks, leads, sales → `Link Clicked` / `Lead` / `Sale` here; links' analytics from them | 0.3   |
+| `@xtandard/events/bridges/webhooks`     | stored events (and engine changes) → `@xtandard/webhooks` endpoints; filtered, batched destinations (0.4)  | 0.1   |
+| `@xtandard/events/bridges/flags`        | `@xtandard/flags` evaluations → `Experiment Viewed`; the readout as a funnel, with significance (0.4)      | 0.1   |
+| `@xtandard/events/bridges/entitlements` | usage events → `@xtandard/entitlements` meters, idempotent per event                                       | 0.4   |
+| `@xtandard/events/bridges/links`        | `@xtandard/links` clicks, leads, sales → `Link Clicked` / `Lead` / `Sale` here; links' analytics from them | 0.4   |
 
 The audit and webhooks bridges are `after` hooks: pass them in `createEvents({ hooks })` (an array
 composes). They run once the write is committed, and their errors are isolated and reported via
