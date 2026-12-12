@@ -72,6 +72,12 @@ export interface SqlEventStoreOptions {
   now?: () => number;
   /** The statements `migrate()` runs. Default: `ddl(dialect.engine, tables)`. */
   ddl?: readonly string[];
+  /**
+   * Keep the `(project, message_id)` idempotency keys in this table (`PRIMARY KEY (project,
+   * message_id)`) instead of a unique index on the events table — for layouts whose events table
+   * can't carry one (TimescaleDB hypertables). Needs `RETURNING`.
+   */
+  messageKeysTable?: string;
 }
 
 type Row = Record<string, unknown>;
@@ -137,6 +143,7 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
     groups: sql.raw(tables.groups),
     members: sql.raw(tables.groupMembers),
     rollups: sql.raw(tables.dailyRollups),
+    ...(options.messageKeysTable ? { messageKeys: sql.raw(options.messageKeysTable) } : {}),
   };
   const chunkRows = d.engine === "sqlite" ? 40 : 500;
   const mat = materialized(d);
@@ -358,6 +365,9 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
     return sql`SELECT ${u} AS u, e.timestamp AS t${extra} FROM ${T.events} e ${unit === "person" ? identityJoin : sql``} WHERE e.project = ${project} AND ${notBot} AND ${matchExpr(event)} AND ${filterExpr(d, where)} AND ${range}${unitCond}`;
   }
 
+  const rowValues = (e: StoredEvent): SQL =>
+    sql`(${e.id}, ${e.project}, ${e.messageId}, ${e.type}, ${e.event}, ${e.distinctId}, ${e.userId}, ${e.anonymousId}, ${e.groupId}, ${e.timestamp}, ${e.receivedAt}, ${e.sentAt}, ${d.json(e.properties ?? {})}, ${e.traits === null || e.traits === undefined ? null : d.json(e.traits)}, ${d.json(e.context ?? {})}, ${e.ip}, ${e.country}, ${e.region}, ${e.city}, ${d.bool(e.bot === true)})`;
+
   const store: EventStore = {
     capabilities,
 
@@ -385,15 +395,33 @@ export function createSqlEventStore(options: SqlEventStoreOptions): EventStore {
         for (let i = 0; i < fresh.length; i += chunkRows) {
           const chunk = fresh.slice(i, i + chunkRows);
           const values = sql.join(
-            chunk.map(
-              (e) =>
-                sql`(${e.id}, ${e.project}, ${e.messageId}, ${e.type}, ${e.event}, ${e.distinctId}, ${e.userId}, ${e.anonymousId}, ${e.groupId}, ${e.timestamp}, ${e.receivedAt}, ${e.sentAt}, ${d.json(e.properties ?? {})}, ${e.traits === null || e.traits === undefined ? null : d.json(e.traits)}, ${d.json(e.context ?? {})}, ${e.ip}, ${e.country}, ${e.region}, ${e.city}, ${d.bool(e.bot === true)})`,
-            ),
+            chunk.map((e) => rowValues(e)),
             sql`, `,
           );
-          const insert = sql`INSERT INTO ${T.events} (id, project, message_id, type, event, distinct_id, user_id, anonymous_id, group_id, timestamp, received_at, sent_at, properties, traits, context, ip, country, region, city, bot) VALUES ${values} ${onConflict(d, "project, message_id", null)}`;
+          const columns = sql`INSERT INTO ${T.events} (id, project, message_id, type, event, distinct_id, user_id, anonymous_id, group_id, timestamp, received_at, sent_at, properties, traits, context, ip, country, region, city, bot) VALUES`;
+          const insert = sql`${columns} ${values} ${onConflict(d, "project, message_id", null)}`;
           let rows: Row[];
-          if (d.returning !== false) {
+          if (T.messageKeys) {
+            // Claim the keys first; only the claimed events are inserted (same transaction).
+            rows = await ex.all(
+              sql`INSERT INTO ${T.messageKeys} (project, message_id) VALUES ${sql.join(
+                chunk.map((e) => sql`(${e.project}, ${e.messageId})`),
+                sql`, `,
+              )} ${onConflict(d, "project, message_id", null)} RETURNING project, message_id`,
+            );
+            const claimed = new Set(
+              rows.map((r) => `${String(r.project)}\u0000${String(r.message_id)}`),
+            );
+            const mine = chunk.filter((e) => claimed.has(`${e.project}\u0000${e.messageId}`));
+            if (mine.length > 0) {
+              await ex.all(
+                sql`${columns} ${sql.join(
+                  mine.map((e) => rowValues(e)),
+                  sql`, `,
+                )}`,
+              );
+            }
+          } else if (d.returning !== false) {
             rows = await ex.all(sql`${insert} RETURNING project, message_id`);
           } else {
             // No RETURNING: an event row is ours when it carries our id (ids are unique ULIDs).
@@ -894,6 +922,12 @@ SELECT z.cs, z.k, COUNT(*) AS n FROM (SELECT DISTINCT c.u, c.cs, ${idiv(d, sql`r
           }
           if (rows.length)
             await ex.all(sql`DELETE FROM ${T.rollups} WHERE project = ${project} AND count <= 0`);
+        }
+        if (T.messageKeys) {
+          // Forget the erased events' keys too (a resend may insert them again, as elsewhere).
+          await ex.all(
+            sql`DELETE FROM ${T.messageKeys} WHERE project = ${project} AND message_id IN (SELECT e.message_id FROM ${T.events} e WHERE e.project = ${project} AND e.distinct_id IN ${ids})`,
+          );
         }
         await ex.all(
           sql`DELETE FROM ${T.events} WHERE project = ${project} AND distinct_id IN ${ids}`,
