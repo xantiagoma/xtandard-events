@@ -293,3 +293,20 @@ At most 3 workers at a time. Heavy jobs go through `/Users/santi/Projects/xtanda
 | 0010 | Ecosystem bridges                                                                              |
 | 0011 | Tracking plan (typed event catalog)                                                            |
 | 0012 | Non-goals for 0.1                                                                              |
+| 0013 | The 0.2+ event-store matrix (built, partial, skipped)                                          |
+
+## 0.2+ scope (owner, via t1r — `.briefs/0.2-scope.md`)
+
+Order: kit follow-ups first (`server/request-meta` + socket IP in kit 0.1.3; events 0.1.1 switches
+to them; links follow-up PR), then waves of at most 3 workers. Each wave lands as a minor released
+from CI.
+
+| Wave | Scope                                                                                                                                                                                                   | Release |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| A    | Stores: Drizzle MySQL/MariaDB + Timescale; DuckDB (+ Parquet export/read); ClickHouse (ADR 0013)                                                                                                        | 0.2.0   |
+| B    | MongoDB store; time-zone buckets per project / per query (ADR 0014); multi-writer-safe identity (ADR 0015: per-store transactions / advisory locks, tested with parallel writers)                       | 0.3.0   |
+| C    | Reports: saved cohorts, paths / flows, unordered funnels (ADR 0016); Parquet export over HTTP/CLI                                                                                                       | 0.4.0   |
+| D    | Bridges: flags experiment report (variant funnels + significance), webhooks destinations, entitlements metering, links clicks into the store; Tinybird and Analytics Engine stores (companion identity) | 0.5.0   |
+
+Every store runs `runEventStoreConformance` with the same hand-computed fixtures; new report types
+add hand-computed fixtures first, then the reference, then each store.

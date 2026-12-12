@@ -38,3 +38,11 @@
 - Release prep: build, publint and `npm pack --dry-run` clean (359 files, 4.4 MB); every example
   demo exits 0. `chore(release): v0.1.0` (version + CHANGELOG), untagged — the first publish is by
   hand (t1r, 2FA), then the tag runs `release.yml`.
+
+## 2026-12-11 (after 0.1.0)
+
+- t1r: 0.1.0 is on npm, GitHub Release out, ecosystem rows merged in 14 repos. Follow-ups: kit
+  `server/request-meta` + socket-IP forwarding (worker `events-kit`, t12f; the kit lead t12c
+  confirmed no file overlap), then switch events and open the links PR (agent t3k).
+- Known gap closed: the Next example runs under real `next dev` (Next 16.5.1, Turbopack): ingest
+  `POST /events/v1/batch` → 200, `/api/checkout` in-process track, panel and `/config` 200.
