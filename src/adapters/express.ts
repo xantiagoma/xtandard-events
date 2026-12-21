@@ -1,7 +1,9 @@
 /**
  * Express adapter. {@link eventsPanel} bridges Node's `req` / `res` to the web-standard handler
  * (the kit's Node bridge) and passes `req.ip` (which honours Express's `trust proxy` setting) as
- * the client IP. No `express` import at runtime, only its types.
+ * the client IP. The request carries `req` as its framework context, so a `delegatedAuth`
+ * provider reads what your middleware resolved (`req.user`). No `express` import at runtime, only
+ * its types.
  *
  * Mount it before body-parser middleware (or let the bridge re-serialise parsed bodies):
  *
@@ -15,7 +17,12 @@
  */
 
 import { expressConnectionInfo } from "@xtandard/kit/adapters/express";
-import { toWebRequest, writeWebResponse, type NodeRequest } from "@xtandard/kit/adapters/node";
+import {
+  setRequestContext,
+  toWebRequest,
+  writeWebResponse,
+  type NodeRequest,
+} from "@xtandard/kit/adapters/node";
 import type { NextFunction, Request as ExRequest, Response as ExResponse } from "express";
 import type { Catalog } from "../catalog.ts";
 import {
@@ -42,7 +49,10 @@ export function eventsPanel<C extends Catalog | undefined = Catalog | undefined>
   const handler = createFetchHandler(options);
   const middleware = (req: ExRequest, res: ExResponse, next: NextFunction): void => {
     void (async () => {
-      const request = await toWebRequest(req as unknown as NodeRequest);
+      const request = setRequestContext(await toWebRequest(req as unknown as NodeRequest), {
+        adapter: "express",
+        ctx: req,
+      });
       const response = await handler.fetch(request, expressConnectionInfo(req));
       await writeWebResponse(res, response, request);
     })().catch(next);

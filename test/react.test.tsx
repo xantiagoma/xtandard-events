@@ -93,6 +93,19 @@ describe("createEventsClient", () => {
     });
   });
 
+  test("a bodyless POST carries the CSRF header (the panel's check, kit 0.1.7); JSON and GET don't", async () => {
+    const { fn, calls } = mockFetch(() => json({ ok: true }));
+    const client = createEventsClient({ apiBaseUrl: "", fetch: fn });
+    await client.request("app", "keys", { method: "POST" });
+    await client.request("app", "trends", { body: {} });
+    await client.request("app", "events");
+    const header = (i: number) =>
+      (calls[i]!.init.headers as Record<string, string>)["x-xtandard-csrf"];
+    expect(header(0)).toBe("1");
+    expect(header(1)).toBeUndefined();
+    expect(header(2)).toBeUndefined();
+  });
+
   test("a non-JSON error body falls back to the status text", async () => {
     const { fn } = mockFetch(
       () => new Response("boom", { status: 502, statusText: "Bad Gateway" }),

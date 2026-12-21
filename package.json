@@ -549,7 +549,7 @@
     "examples:demos": "bun scripts/example.ts all --demo"
   },
   "dependencies": {
-    "@xtandard/kit": "^0.1.5",
+    "@xtandard/kit": "^0.1.7",
     "@xtandard/lib": ">=0.9.0 <1",
     "valibot": "^1.0.0",
     "wouter": "^3.10.0"

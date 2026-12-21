@@ -5,6 +5,7 @@
  * @module
  */
 
+import { setRequestContext } from "@xtandard/kit/adapters/node";
 import type { Catalog } from "../catalog.ts";
 import {
   createFetchHandler,
@@ -56,7 +57,8 @@ export interface ElysiaPassContext {
 
 /**
  * The plugin's pieces: the handler and the catch-all, which passes the **untouched** request
- * (`parse: "none"`, so ingest reads the raw body) and the socket IP from Elysia's `server`.
+ * (`parse: "none"`, so ingest reads the raw body) and the socket IP from Elysia's `server`, with
+ * Elysia's handler context (what `derive` / `resolve` added) as the request's framework context.
  */
 export function createElysiaPass<C extends Catalog | undefined>(
   options: EventsElysiaOptions<C>,
@@ -70,7 +72,7 @@ export function createElysiaPass<C extends Catalog | undefined>(
   const handler = createFetchHandler({ ...rest, basePath: options.basePath ?? prefix });
   const pass = (ctx: ElysiaPassContext): Promise<Response> => {
     const info: ConnectionInfo = ctx.server ?? undefined;
-    return handler.fetch(ctx.request, info);
+    return handler.fetch(setRequestContext(ctx.request, { adapter: "elysia", ctx }), info);
   };
   return { prefix, handler, pass };
 }

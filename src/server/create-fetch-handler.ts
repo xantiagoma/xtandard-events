@@ -22,6 +22,7 @@ import {
   resolveUiDir,
   stripBasePath,
   type CorsOptions,
+  type CsrfOptions,
   type PanelHandler,
 } from "@xtandard/kit/server";
 import { durationToMs } from "@xtandard/kit/util";
@@ -72,6 +73,15 @@ export interface EventsPanelOptions<
   uiDir?: string;
   /** CORS for the panel's API (a cross-origin widget). The ingest routes always allow `*`. */
   cors?: EventsCorsOptions;
+  /**
+   * The CSRF check on the panel's mutations (the kit's `checkCsrf`): a cross-site form-style
+   * request (a form post, a bodyless `POST`) without a bearer token answers `403`, unless its
+   * `Origin` is in `allowedOrigins` or allowed by `cors`. JSON bodies, `PUT` / `PATCH` / `DELETE`,
+   * bearer tokens (viewer tokens included) and non-browser clients pass. **On by default**;
+   * `false` turns it off. Never applies to the Segment ingest routes (`/v1/*`, public by design:
+   * the write key is the credential).
+   */
+  csrf?: CsrfOptions | false;
   /** Read the client IP from forwarding headers (behind a proxy only). Default `false`. */
   trustProxy?: boolean;
   /** Public URL of this mount, for the analytics.js settings' `apiHost`. Default: per request. */
@@ -107,6 +117,7 @@ const PANEL_KEYS = new Set([
   "logoUrl",
   "uiDir",
   "cors",
+  "csrf",
   "trustProxy",
   "publicUrl",
   "ingest",
@@ -191,6 +202,7 @@ export function createFetchHandler<C extends Catalog | undefined = Catalog | und
     globalName: "__EVENTS_CONFIG__",
     uiDir,
     ...(options.cors ? { cors: options.cors } : {}),
+    ...(options.csrf !== undefined ? { csrf: options.csrf } : {}),
     api: router.handle,
     openapi,
   });

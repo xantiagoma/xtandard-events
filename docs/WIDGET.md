@@ -72,6 +72,9 @@ createFetchHandler({
 });
 ```
 
+The widget sends a bearer token, so the panel's [CSRF check](./HTTP_API.md#csrf) passes it; with
+cookie auth on a cross-origin embed, trust the host with `cors` (or `csrf.allowedOrigins`).
+
 Without `viewer`, `POST …/viewer-tokens` answers `501` and `Bearer evt_…` is not recognised. The
 standalone server and the CLI enable it with `VIEWER_SECRET`.
 

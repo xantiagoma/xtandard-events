@@ -5,6 +5,7 @@
 import { Elysia } from "elysia";
 import { describe, expect, test } from "vitest";
 import { eventsElysia, eventsPanel } from "../src/adapters/elysia2.ts";
+import { delegatedAuth } from "../src/auth/delegated.ts";
 import { KEY, basic, setupEngine } from "./server-helpers.ts";
 
 const track = (base: string, userId: string) =>
@@ -46,5 +47,21 @@ describe("elysia 2 adapter", () => {
     );
     expect((await app.handle(track("http://localhost/m", "mount-user"))).status).toBe(200);
     expect((await events.query.events({ project: "app" })).items).toHaveLength(1);
+  });
+
+  test("delegatedAuth receives Elysia's handler context (what derive added)", async () => {
+    const seen: string[] = [];
+    const auth = delegatedAuth<{ user?: string }>({
+      authenticate: (_request, ctx, context) => {
+        seen.push(context?.adapter ?? "none");
+        return ctx?.user ? { id: ctx.user } : null;
+      },
+    });
+    const app = new Elysia()
+      .derive({ as: "global" }, () => ({ user: "e2-admin" }))
+      .use(eventsElysia({ events: setupEngine(), auth, uiDir: "/no/such/ui" }));
+    const r = await app.handle(new Request("http://localhost/events/api/projects"));
+    expect(r.status).toBe(200);
+    expect(seen).toContain("elysia");
   });
 });

@@ -66,6 +66,23 @@ const viaDrizzle = createDrizzleStorage({ db: drizzle(pool), table: eventsKv });
 const events = createEvents({ store: createMemoryEventStore(), storage });
 ```
 
+`createDrizzleStorage({ run })` routes every operation through your runner: each `getItem`,
+`setItem`, `compareAndSwap`… is one `run(fn)` call, and its statements run on the `db` handed to
+`fn`. Use it for a transaction that sets the tenant first (`SET LOCAL`, for row-level security), a
+replica router or a retry wrapper:
+
+```ts
+const storage = createDrizzleStorage({
+  db,
+  table: eventsKv,
+  run: (fn) =>
+    db.transaction(async (tx) => {
+      await tx.execute(sql`select set_config('app.tenant', ${currentTenant()}, true)`);
+      return fn(tx);
+    }),
+});
+```
+
 The table factories are named `*EventsKvTable` (not `*EventsTable`) because the Drizzle event
 stores own tables for the events themselves.
 
