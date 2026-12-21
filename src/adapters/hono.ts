@@ -3,7 +3,8 @@
  * fetch handler (`app.route(path, panel)`), passing the socket IP: on Bun `c.env` is the server
  * (`requestIP`), on `@hono/node-server` `c.env.incoming` is the Node request, on Deno `c.env.remoteAddr`
  * (the kit's `honoConnectionInfo`). On Workers there is
- * no socket: use `trustProxy` (Cloudflare sets `CF-Connecting-IP`).
+ * no socket: use `trustProxy` (Cloudflare sets `CF-Connecting-IP`). The request carries `c` as its
+ * framework context, so a `delegatedAuth` provider reads what a middleware set (`c.get("user")`).
  *
  * ```ts
  * import { eventsPanel } from "@xtandard/events/hono";
@@ -15,6 +16,7 @@
  */
 
 import { honoConnectionInfo } from "@xtandard/kit/adapters/hono";
+import { setRequestContext } from "@xtandard/kit/adapters/node";
 import { Hono, type Context } from "hono";
 import type { Catalog } from "../catalog.ts";
 import {
@@ -57,7 +59,9 @@ export function eventsPanel<C extends Catalog | undefined = Catalog | undefined>
 ): HonoEventsPanel<C> {
   const handler = createFetchHandler(options);
   const app = new Hono();
-  app.all("*", (c) => handler.fetch(c.req.raw, honoConnectionInfo(c)));
+  app.all("*", (c) =>
+    handler.fetch(setRequestContext(c.req.raw, { adapter: "hono", ctx: c }), honoConnectionInfo(c)),
+  );
   return Object.assign(app, {
     events: handler.events,
     openapi: handler.openapi,

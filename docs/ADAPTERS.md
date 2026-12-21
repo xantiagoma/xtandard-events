@@ -14,6 +14,10 @@ framework's socket. The options are `createFetchHandler`'s; set `basePath` to th
 | Elysia 2.x    | `@xtandard/events/elysia2` | the same                                                     | Elysia's `server`            |
 | Anything else | `@xtandard/events`         | `createFetchHandler(…).fetch(request, { ip })`               | what you pass                |
 
+The Hono, Express and Elysia adapters also attach the framework context (`c`, `req`, Elysia's
+handler context) to the request, for a `delegatedAuth` that reuses the user your app resolved
+([AUTHORIZATION.md](./AUTHORIZATION.md#reuse-the-principal-your-framework-resolved)).
+
 Behind a load balancer or CDN the socket is the proxy: set `trustProxy: true` so the first
 `X-Forwarded-For` hop (or `CF-Connecting-IP`, `X-Real-IP`…) is used, and only then — anyone can send
 those headers to a server that is reachable directly.

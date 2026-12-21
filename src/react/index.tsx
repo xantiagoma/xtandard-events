@@ -105,10 +105,16 @@ export function createEventsClient(options: EventsClientOptions): EventsClient {
       const headers: Record<string, string> = { accept: "application/json" };
       if (init.body !== undefined) headers["content-type"] = "application/json";
       if (options.token) headers.authorization = `Bearer ${options.token}`;
+      const method = init.method ?? (init.body === undefined ? "GET" : "POST");
+      // A bodyless POST is a "simple" request: the header gets it preflighted cross-origin and
+      // through the panel's CSRF check (the kit's `CSRF_HEADER`, inlined: no server import here).
+      if (method.toUpperCase() === "POST" && init.body === undefined) {
+        headers["x-xtandard-csrf"] = "1";
+      }
       const doFetch =
         options.fetch ?? ((input: RequestInfo | URL, i?: RequestInit) => fetch(input, i));
       const res = await doFetch(`${base}/api/projects/${encodeURIComponent(project)}/${path}`, {
-        method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+        method,
         headers,
         credentials: options.credentials ?? "same-origin",
         ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),

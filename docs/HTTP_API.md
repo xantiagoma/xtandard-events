@@ -38,12 +38,42 @@ wraps it ([ADAPTERS.md](./ADAPTERS.md)); the CLI's `serve` and the Docker image 
 | `publicUrl`                               | per request        | The public URL of this mount, advertised as analytics.js' `apiHost` in `/v1/projects/:key/settings`.                                                        |
 | `ingest`                                  | `true`             | `false` leaves `/v1/*` alone (serve ingest elsewhere with `createIngestHandler`).                                                                           |
 | `cors`                                    | off                | CORS for `/api/*` (a cross-origin widget or dashboard). Ingest always answers `*`.                                                                          |
+| `csrf`                                    | on                 | The CSRF check on `/api/*` mutations ([below](#csrf)); `{ allowedOrigins }` trusts more origins, `false` turns it off.                                      |
 | `title`, `logoUrl`, `uiDir`               | —                  | The SPA's title and logo; where the built UI is served from.                                                                                                |
 
 **The client IP.** The handler takes it from its second argument: Bun's server (`requestIP`) or
 `{ ip }` from an adapter (every `@xtandard/events` and `@xtandard/kit` adapter, and the CLI's
 server, pass it). With `trustProxy`, the forwarding headers win. Without either (Next.js route
 handlers without `trustProxy`), events carry no IP (and no IP-based geo).
+
+### CSRF
+
+The panel checks every `/api/*` request that is not `GET`, `HEAD` or `OPTIONS` before it runs (the
+kit's [CSRF check](https://me.xantiagoma.com/xtandard-kit/), **on by default**): with cookie
+sessions, a page on another site could otherwise post a form to `POST …/keys` and the browser would
+attach the cookies. A cross-site _form-style_ request (a form post, a bodyless `POST`, a
+`text/plain` body) without a bearer token answers `403 { code: "CSRF" }`.
+
+What passes: JSON bodies, `PUT` / `PATCH` / `DELETE`, the `X-Xtandard-Csrf` header (all of these
+need a CORS preflight cross-origin), `Authorization: Bearer …` (viewer tokens, your API keys),
+same-origin requests, and non-browser clients (no `Origin`, no `Sec-Fetch-Site`: curl, servers,
+the CLI). `Basic` credentials are checked like cookies, because browsers replay them.
+
+```ts
+createFetchHandler({
+  events,
+  csrf: { allowedOrigins: ["https://app.example.com"] }, // or (origin) => boolean
+  // csrf: false,                                        // off (e.g. bearer-only APIs)
+});
+```
+
+Origins allowed by `cors` are trusted too. The panel UI, the React embed and the widget send
+`X-Xtandard-Csrf: 1` on their bodyless `POST`s, so they keep working cross-origin; if your
+framework answers the CORS preflight instead of the panel, allow that header there.
+
+**Ingest is never checked.** `/v1/*` is public by design (the write key is the credential, and
+analytics.js sends `text/plain` beacons from every site), so it is answered before the panel and
+the check.
 
 ### Ingest only
 
@@ -187,7 +217,7 @@ JSON `{ error, code?, … }`, mapped by error **name** (so a custom store's erro
 | ------ | ------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | 400    | `VALIDATION`, `REPORT_LIMIT`, `CATALOG_VIOLATION` | Bad body or query; a report over its limits; tracking plan                            |
 | 401    | — / `VIEWER_TOKEN`                                | No or bad credentials (with the auth's challenge); an invalid or expired viewer token |
-| 403    | —                                                 | Authorization said no: `{ error: "Forbidden", action }`                               |
+| 403    | — / `CSRF`                                        | Authorization said no: `{ error: "Forbidden", action }`; a cross-site form post       |
 | 404    | `NOT_FOUND`, `UNKNOWN_PROJECT`                    | No such person / account / key; no such project                                       |
 | 405    | —                                                 | Wrong method (`Allow` lists the right ones)                                           |
 | 413    | `PAYLOAD_TOO_LARGE`                               | Body over the limit                                                                   |

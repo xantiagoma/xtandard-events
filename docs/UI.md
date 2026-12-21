@@ -96,7 +96,9 @@ import "@xtandard/events/react/styles.css";
 
 `react` and `react-dom` are peers; everything else is bundled. The stylesheet is scoped under
 `.xtandard-events` (`xtandard-kit scope-embed-css`), so it never restyles the host; dialogs and
-popovers portal inside the wrapper and take its theme. The widget — the same app with a viewer
+popovers portal inside the wrapper and take its theme. Its bodyless `POST`s carry
+`X-Xtandard-Csrf: 1` for the panel's [CSRF check](./HTTP_API.md#csrf): a cross-origin cookie embed
+whose CORS your framework answers must allow that header. The widget — the same app with a viewer
 token — is on [WIDGET.md](./WIDGET.md).
 
 ![Embedded dashboard](./assets/screenshots/ui-embed-dark.png)

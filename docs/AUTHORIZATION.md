@@ -103,6 +103,48 @@ auth: delegatedAuth({
 }),
 ```
 
+#### Reuse the principal your framework resolved
+
+`authenticate(request, ctx, context)` also receives the framework context the request came in
+with, so a user your app already resolved is not resolved twice. Every `@xtandard/events` adapter
+attaches it:
+
+| Adapter                                       | `ctx`                                                          |
+| --------------------------------------------- | -------------------------------------------------------------- |
+| `eventsElysia` (`/elysia`, `/elysia2`)        | Elysia's handler context, with what `derive` / `resolve` added |
+| `eventsPanel` from `/hono`                    | `c`: `c.get("user")`, `c.var`                                  |
+| `eventsPanel` from `/express`                 | `req`: `req.user` (passport), `req.res.locals`                 |
+| `/bun`, `/next`, `Elysia.mount`, a bare fetch | `undefined`                                                    |
+
+`context` is `{ adapter, ctx }` (`adapter` is `"elysia"`, `"hono"`, `"express"`…). Type `ctx` with
+the generic:
+
+```ts
+import { Elysia } from "elysia";
+import { eventsElysia } from "@xtandard/events/elysia";
+import { delegatedAuth } from "@xtandard/events/auth/delegated";
+
+const app = new Elysia()
+  .derive({ as: "global" }, async ({ headers }) => ({ user: await sessionUser(headers.cookie) }))
+  .use(
+    eventsElysia({
+      events,
+      auth: delegatedAuth<{ user: { id: string; roles: string[] } | null }>({
+        authenticate: (_request, ctx) => ctx?.user ?? null,
+      }),
+    }),
+  );
+
+// Hono: a middleware sets `c.set("user", …)` before `app.route("/events", eventsPanel(…))`
+auth: delegatedAuth<Context>({ authenticate: (_request, c) => c?.get("user") ?? null }),
+
+// Express: passport (or any middleware) sets `req.user` before `app.use("/events", eventsPanel(…))`
+auth: delegatedAuth<Request>({ authenticate: (_request, req) => req?.user ?? null }),
+```
+
+A custom adapter that builds its own `Request` attaches the context with `setRequestContext(request,
+{ adapter, ctx })` from `@xtandard/kit/adapters/node` before calling `handler.fetch`.
+
 ## Viewer tokens
 
 A `Bearer evt_…` viewer token ([WIDGET.md](./WIDGET.md)) bypasses `auth` and `authorization`: the
