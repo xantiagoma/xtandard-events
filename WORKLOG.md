@@ -127,3 +127,13 @@ parquet`). No `kv()` on DuckDB (no kit DuckDB KV driver): the CLI keeps config i
 - 0.6.0: Parquet export over HTTP (`export?format=parquet`). The 0.2+ scope
   (`.briefs/0.2-scope.md`) is complete: every store in ADR 0013 except the two skipped with
   reasons (BigQuery, Snowflake).
+
+## 2026-12-21
+
+- t12c: adopt kit 0.1.7. PR #28 bumps to `^0.1.7`, adds the `csrf` panel option (forwarded to
+  `createPanelHandler`, on by default; ingest `/v1/*` is answered before the panel and stays
+  public by design), wires `setRequestContext` into our own Hono / Express / Elysia adapters for
+  `delegatedAuth`'s framework context, and sends `X-Xtandard-Csrf` from the `/react` client on
+  bodyless POSTs. Docs: HTTP_API#csrf, AUTHORIZATION (context), STORAGE (`run`). Tests:
+  `test/csrf.test.ts` (10), Elysia 2 context, React header. Released **v0.6.1** from CI (#29, tag);
+  docker.yml re-run with `refresh-kit: true` green.
