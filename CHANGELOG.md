@@ -3,6 +3,31 @@
 All notable changes to `@xtandard/events`. Versions follow ZeroVer (`0.x`); entries are generated
 from conventional commits with `changelogen` (see [Releases](./docs/RELEASES.md)).
 
+## v0.6.1
+
+[compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.6.0...v0.6.1)
+
+### 🔒 Security
+
+- **server:** adopt `@xtandard/kit` 0.1.7: the panel's CSRF check is **on by default**. A
+  cross-site form-style mutation of `/api/*` (a form post, a bodyless `POST`, `text/plain`) without
+  a bearer token answers `403 { code: "CSRF" }`; JSON, `PUT` / `PATCH` / `DELETE`, bearer and
+  viewer tokens, same-origin and non-browser clients pass. New `csrf` panel option
+  (`{ allowedOrigins }` or `false`). Segment ingest (`/v1/*`) stays public by design.
+
+### 🚀 Enhancements
+
+- **adapters:** the Hono, Express and Elysia adapters attach the framework context (`c`, `req`,
+  Elysia's handler context): `delegatedAuth`'s `authenticate(request, ctx, context)` reuses the user
+  your app resolved.
+- **react:** the client sends `X-Xtandard-Csrf` on bodyless `POST`s; the panel UI and the React
+  embed are rebuilt with the kit client that does the same.
+
+### 📖 Documentation
+
+- CSRF (HTTP API), the framework context (authorization), `createDrizzleStorage({ run })` for a
+  tenant transaction / RLS (storage).
+
 ## v0.6.0
 
 [compare changes](https://github.com/xantiagoma/xtandard-events/compare/v0.5.0...v0.6.0)
